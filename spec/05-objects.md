@@ -4,6 +4,11 @@ Status: **normative**. This chapter answers one question: what is the best way
 to model a domain in a language that must serve beginners and systems
 programmers alike? The answer is four declarations and no inheritance.
 
+> **Design proposal.** [SYNTAX-REDESIGN.md](../SYNTAX-REDESIGN.md) proposes that
+> `type X = { }` name a **structural** record and that nominal identity come
+> only from `distinct`. It is not adopted, and the nominal rule below is
+> unchanged.
+
 ## 5.1 The four declarations
 
 | Declaration | Kind | Semantics | Cost |

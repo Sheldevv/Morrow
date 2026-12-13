@@ -1,0 +1,18 @@
+// JSON is a first-class type: parse, read, stringify, then decode to a record.
+type User = {
+    name: Text,
+    age: Int,
+    email: Text? = .None
+}
+
+fn main() throws JsonError {
+    let text = """{ "name": "Morrow", "version": 1, "released": false }"""
+
+    let data = Json.parse(text)?
+    print(data["name"].asText() ?? "?")
+    print(Json.stringify(data, pretty: true))
+
+    let user = Json.decode<User>("""{ "name": "Ada", "age": 36 }""")?
+    print("{user.name} is {user.age}, email {user.email ?? \"unknown\"}")
+    print(Json.encode(user))
+}

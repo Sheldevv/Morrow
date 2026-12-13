@@ -5,6 +5,11 @@ Status: **normative** for v0.1. The companion EBNF is
 grammar is the tie-breaker for parsing questions and this chapter is the
 tie-breaker for meaning.
 
+> **Design proposal.** [SYNTAX-REDESIGN.md](../SYNTAX-REDESIGN.md) recommends a
+> different surface syntax: `view T` instead of `&T`, JSON-shaped data literals,
+> structural records, a first-class `Json` type, `T?` and `0..n`. It is not
+> adopted and this chapter is unchanged.
+
 ## 1.1 Source form
 
 - Source is UTF-8. A single file is a **module** (§1.9).

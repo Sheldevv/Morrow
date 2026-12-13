@@ -3,6 +3,11 @@
 Status: **normative** except where marked unresolved. Rule identifiers (`T-1`,
 `T-2`, …) are referenced from later chapters and from compiler tests.
 
+> **Design proposal.** [SYNTAX-REDESIGN.md](../SYNTAX-REDESIGN.md) proposes
+> structural record types, `T?` as sugar for `Option<T>`, and a narrow
+> literal-only conversion to `Json`. It is not adopted, and the rules below are
+> unchanged.
+
 ## 2.1 What the type system is for
 
 A type system earns its complexity in three currencies: it must **prevent

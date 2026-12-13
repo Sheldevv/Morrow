@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased — design proposal
+
+No compiler change. Documents only.
+
+### Added
+
+- `SYNTAX-REDESIGN.md`: three syntax directions, an evaluation, a recommended
+  direction, a JSON-inspired data model, updated EBNF, implementation impact
+  and a migration plan.
+- `examples/data.morrow` and `examples/json.morrow`: nested records, arrays and
+  a `Json` round trip in the proposed syntax.
+
+### Changed
+
+- `examples/` is rewritten in the proposed syntax. The v0.1 programs are kept in
+  `examples/v0.1/`.
+
 ## 0.1.0 — 2026-12-13
 
 First working reference toolchain.

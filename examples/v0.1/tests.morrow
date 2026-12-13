@@ -1,0 +1,12 @@
+// `morrow test examples/tests.morrow` runs each function marked `@test`.
+fn add(a: Int, b: Int) -> Int = a + b
+
+@test
+fn addWorks() {
+    assert(add(2, 3) == 5, "2 + 3 must be 5")
+}
+
+@test
+fn addHandlesNegatives() {
+    assert(add(-2, 3) == 1, "-2 + 3 must be 1")
+}
