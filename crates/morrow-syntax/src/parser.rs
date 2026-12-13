@@ -456,6 +456,7 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        let mut is_pure = self.eat_kw("pure");
         let mut throws = Vec::new();
         if self.eat_kw("throws") {
             loop {
@@ -465,6 +466,7 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        is_pure |= self.eat_kw("pure");
         if self.eat_kw("where") {
             // Bounds are parsed by skipping to the body; trait solving is not
             // implemented yet.
@@ -487,6 +489,7 @@ impl<'a> Parser<'a> {
             ensures.push(self.parse_expr());
             self.skip_newlines();
         }
+        is_pure |= self.eat_kw("pure");
         let body = if self.eat_punct(Punct::Eq) {
             FnBody::Expr(Box::new(self.parse_expr()))
         } else if self.at_punct(Punct::LBrace) {
@@ -507,7 +510,7 @@ impl<'a> Parser<'a> {
             ret,
             throws,
             body,
-            is_pure: false,
+            is_pure,
             is_unsafe,
             is_comptime,
             requires,
@@ -2858,6 +2861,16 @@ fn area(shape: &Shape) -> Float {
         let result = parse(source);
         assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
         assert_eq!(result.program.items.len(), 3);
+    }
+
+    #[test]
+    fn parses_pure_functions() {
+        let result = parse("fn identity(value: Int) -> Int pure { return value }\n");
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let ItemKind::Function(function) = &result.program.items[0].kind else {
+            panic!("expected a function");
+        };
+        assert!(function.is_pure);
     }
 
     #[test]

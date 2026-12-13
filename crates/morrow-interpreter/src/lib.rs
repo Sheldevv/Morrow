@@ -127,7 +127,8 @@ pub fn run_tests(program: &Program, types: &HashMap<usize, Ty>) -> Vec<TestOutco
             continue;
         };
         let mut interpreter = Interpreter::new(program, types, Vec::new());
-        let result = interpreter.call_decl(function, Vec::new(), None);
+        let write_backs = vec![None; function.params.len()];
+        let result = interpreter.call_decl(function, Vec::new(), write_backs);
         let (passed, message) = match result {
             Ok(_) => (true, None),
             Err(signal) => (false, Some(interpreter.signal_message(&signal))),
@@ -248,7 +249,8 @@ impl<'a> Interpreter<'a> {
                 }
             }
         }
-        match self.call_decl(&main, values, None) {
+        let write_backs = vec![None; main.params.len()];
+        match self.call_decl(&main, values, write_backs) {
             Ok(_) => RunResult {
                 stdout: self.stdout.clone(),
                 stderr: self.stderr.clone(),
@@ -778,7 +780,9 @@ impl<'a> Interpreter<'a> {
                     _ => {}
                 }
                 if let Some(function) = self.functions.get(name).cloned() {
-                    return self.call_decl(&function, values, None);
+                    let (values, write_backs) =
+                        self.prepare_call(&function.params, args, values)?;
+                    return self.call_decl(&function, values, write_backs);
                 }
                 if let Some(decl) = self.structs.get(name).cloned() {
                     return self.construct_struct(&decl, values);
@@ -836,7 +840,8 @@ impl<'a> Interpreter<'a> {
                     .get(&name)
                     .cloned()
                     .ok_or_else(|| Signal::Panic(format!("unknown function `{name}`")))?;
-                self.call_decl(&function, values, None)
+                let write_backs = vec![None; function.params.len()];
+                self.call_decl(&function, values, write_backs)
             }
             Value::Closure(closure) => self.call_closure(&closure, values, span),
             other => Err(Signal::Panic(format!(
@@ -881,17 +886,29 @@ impl<'a> Interpreter<'a> {
         if let Some(result) =
             self.eval_builtin_method(&mut receiver_value, name, values.clone(), expr)
         {
-            if let Some((root, accessors)) = place {
+            if let Some((root, accessors)) = place.clone() {
                 self.assign_root(&root, &accessors, receiver_value)?;
             }
             return result;
         }
         let type_name = value_type_name(&receiver_value);
         if let Some(method) = self.methods.get(&(type_name, name.to_string())).cloned() {
-            let mut args = vec![receiver_value.clone()];
-            args.extend(values);
-            let result = self.call_decl(&method, args, place.clone());
-            return result;
+            let (argument_values, argument_write_backs) =
+                self.prepare_call(&method.params[1..], args, values)?;
+            let mut call_values = vec![receiver_value.clone()];
+            call_values.extend(argument_values);
+            let receiver_write_back = if method
+                .params
+                .first()
+                .is_some_and(|param| param.mode == ParamMode::Write)
+            {
+                place
+            } else {
+                None
+            };
+            let mut write_backs = vec![receiver_write_back];
+            write_backs.extend(argument_write_backs);
+            return self.call_decl(&method, call_values, write_backs);
         }
         Err(Signal::Panic(format!(
             "no method `{name}` for {}",
@@ -1368,7 +1385,10 @@ impl<'a> Interpreter<'a> {
 
     fn eval_unary(&mut self, op: UnOp, value: Value) -> Eval {
         match (op, value) {
-            (UnOp::Neg, Value::Int(value)) => Ok(Value::Int(value.wrapping_neg())),
+            (UnOp::Neg, Value::Int(value)) => value
+                .checked_neg()
+                .map(Value::Int)
+                .ok_or_else(|| Signal::Panic("integer overflow in unary `-`".into())),
             (UnOp::Neg, Value::Float(value)) => Ok(Value::Float(-value)),
             (UnOp::Not, Value::Bool(value)) => Ok(Value::Bool(!value)),
             (UnOp::BitNot, Value::Int(value)) => Ok(Value::Int(!value)),
@@ -1682,11 +1702,59 @@ impl<'a> Interpreter<'a> {
     // Functions
     // ------------------------------------------------------------------
 
+    /// Map source arguments to parameter order, applying defaults and
+    /// collecting write-view places. Named arguments are reordered here.
+    fn prepare_call(
+        &mut self,
+        params: &[Param],
+        args: &[Arg],
+        values: Vec<Value>,
+    ) -> Result<(Vec<Value>, Vec<Option<(String, Vec<Accessor>)>>), Signal> {
+        let mut assigned: Vec<Option<usize>> = vec![None; params.len()];
+        let mut next_positional = 0usize;
+        for (arg_index, arg) in args.iter().enumerate() {
+            let index = if let Some(name) = &arg.name {
+                params.iter().position(|param| param.name == *name)
+            } else {
+                while next_positional < params.len() && assigned[next_positional].is_some() {
+                    next_positional += 1;
+                }
+                let index = (next_positional < params.len()).then_some(next_positional);
+                next_positional += 1;
+                index
+            };
+            if let Some(index) = index {
+                if assigned[index].is_none() {
+                    assigned[index] = Some(arg_index);
+                }
+            }
+        }
+        let mut ordered = Vec::with_capacity(params.len());
+        let mut write_backs = Vec::with_capacity(params.len());
+        for (index, param) in params.iter().enumerate() {
+            if let Some(arg_index) = assigned[index] {
+                ordered.push(values.get(arg_index).cloned().unwrap_or(Value::Unit));
+                write_backs.push(if param.mode == ParamMode::Write {
+                    self.resolve_place(&args[arg_index].value)
+                } else {
+                    None
+                });
+            } else if let Some(default) = &param.default {
+                ordered.push(self.eval_expr(default)?);
+                write_backs.push(None);
+            } else {
+                ordered.push(Value::Unit);
+                write_backs.push(None);
+            }
+        }
+        Ok((ordered, write_backs))
+    }
+
     fn call_decl(
         &mut self,
         function: &FnDecl,
         values: Vec<Value>,
-        write_back: Option<(String, Vec<Accessor>)>,
+        write_backs: Vec<Option<(String, Vec<Accessor>)>>,
     ) -> Eval {
         if self.depth > DEPTH_LIMIT {
             return Err(Signal::Panic("call depth limit reached".into()));
@@ -1757,33 +1825,22 @@ impl<'a> Interpreter<'a> {
                 }
             }
         }
-        // Write back a `mut` receiver or parameter before leaving the call.
-        let final_result = match result {
-            Ok(value) => {
-                if let Some((root, accessors)) = &write_back {
-                    let param_value = function
-                        .params
-                        .first()
-                        .and_then(|param| self.lookup(&param.name))
-                        .unwrap_or_else(|| value.clone());
-                    self.assign_root(root, accessors, param_value)?;
-                }
-                Ok(value)
+        // Write every `mut` parameter back to its caller place, on normal exit,
+        // early return, contract failure or error propagation.
+        for (index, write_back) in write_backs.iter().enumerate() {
+            let Some((root, accessors)) = write_back else {
+                continue;
+            };
+            let Some(param) = function.params.get(index) else {
+                continue;
+            };
+            if let Some(param_value) = self.lookup(&param.name) {
+                let _ = self.assign_root(root, accessors, param_value);
             }
-            Err(signal) => {
-                if let Some((root, accessors)) = &write_back {
-                    if let Some(param) = function.params.first() {
-                        if let Some(param_value) = self.lookup(&param.name) {
-                            let _ = self.assign_root(root, accessors, param_value);
-                        }
-                    }
-                }
-                Err(signal)
-            }
-        };
+        }
         self.pop_scope();
         self.depth -= 1;
-        final_result
+        result
     }
 
     // ------------------------------------------------------------------
@@ -1977,21 +2034,34 @@ fn set_accessor(value: &mut Value, accessors: &[Accessor], new_value: Value) -> 
 
 fn eval_binary_values(op: BinOp, left: Value, right: Value) -> Eval {
     match (op, left, right) {
-        (BinOp::Add, Value::Int(a), Value::Int(b)) => Ok(Value::Int(a.wrapping_add(b))),
-        (BinOp::Sub, Value::Int(a), Value::Int(b)) => Ok(Value::Int(a.wrapping_sub(b))),
-        (BinOp::Mul, Value::Int(a), Value::Int(b)) => Ok(Value::Int(a.wrapping_mul(b))),
+        (BinOp::Add, Value::Int(a), Value::Int(b)) => a
+            .checked_add(b)
+            .map(Value::Int)
+            .ok_or_else(|| Signal::Panic("integer overflow in `+`".into())),
+        (BinOp::Sub, Value::Int(a), Value::Int(b)) => a
+            .checked_sub(b)
+            .map(Value::Int)
+            .ok_or_else(|| Signal::Panic("integer overflow in `-`".into())),
+        (BinOp::Mul, Value::Int(a), Value::Int(b)) => a
+            .checked_mul(b)
+            .map(Value::Int)
+            .ok_or_else(|| Signal::Panic("integer overflow in `*`".into())),
         (BinOp::Div, Value::Int(a), Value::Int(b)) => {
             if b == 0 {
                 Err(Signal::Panic("integer division by zero".into()))
             } else {
-                Ok(Value::Int(a.wrapping_div(b)))
+                a.checked_div(b)
+                    .map(Value::Int)
+                    .ok_or_else(|| Signal::Panic("integer overflow in `/`".into()))
             }
         }
         (BinOp::Rem, Value::Int(a), Value::Int(b)) => {
             if b == 0 {
                 Err(Signal::Panic("integer remainder by zero".into()))
             } else {
-                Ok(Value::Int(a.wrapping_rem(b)))
+                a.checked_rem(b)
+                    .map(Value::Int)
+                    .ok_or_else(|| Signal::Panic("integer overflow in `%`".into()))
             }
         }
         (BinOp::Add, Value::Float(a), Value::Float(b)) => Ok(Value::Float(a + b)),
@@ -2532,6 +2602,37 @@ fn main() {
 "#;
         let result = execute(source);
         assert_eq!(result.stdout, "number 3\nbody\ndeferred\n");
+    }
+
+    #[test]
+    fn mut_parameters_write_back() {
+        let source = r#"
+fn bump(value: mut Int) {
+    value += 1
+}
+
+fn add(value: mut Int, amount: Int) {
+    value += amount
+}
+
+fn main() {
+    var x = 1
+    bump(x)
+    add(value: x, amount: 4)
+    print(x)
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "6\n");
+    }
+
+    #[test]
+    fn integer_overflow_panics() {
+        let source = "fn main() {\n    print(9223372036854775807 + 1)\n}\n";
+        let result = execute(source);
+        assert_eq!(result.exit_code, 101);
+        assert!(result.stderr.contains("overflow"), "{}", result.stderr);
     }
 
     #[test]

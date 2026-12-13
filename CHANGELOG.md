@@ -13,13 +13,16 @@ First working reference toolchain.
 - Recursive-descent parser for functions, types, enums, `extend`, `const`,
   `use`, attributes and the full expression/statement core.
 - Type checker with nominal types, structs, enums, `distinct`, aliases,
-  `Option`/`Result`, error sets, move checking, write-view rules, capability
-  types, purity checks and match exhaustiveness.
-- Tree-walking interpreter with value semantics, recursion, closures, methods,
-  `mut` write-back, `defer`, `catch`/`?`, patterns, lists, maps, text methods,
-  contracts and capability-backed `Fs`/`Args`/`Clock`.
+  `Option`/`Result`, error sets, copy semantics, write-view rules with
+  direct-root alias rejection, capability types, purity checks and match
+  exhaustiveness.
+- Tree-walking interpreter with value semantics, checked integer arithmetic,
+  recursion, closures, methods, per-parameter `mut` write-back, `defer`,
+  `catch`/`?`, patterns, lists, maps, text methods, contracts and
+  capability-backed `Fs`/`Args`/`Clock`.
 - `morrow new`, `init`, `run`, `check`, `test`, `doc`, `audit`, `clean`.
-- 50 tests, including CLI end-to-end tests and ten executable examples.
+- 58 tests, including CLI end-to-end tests, nine executable examples and a test
+  file.
 
 ### Known limits
 

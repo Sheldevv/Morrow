@@ -24,17 +24,21 @@ set is empty returns `T` directly.
 
 There is no unary `&` in Morrow, so views enter a program only through parameter
 types and method receivers. Until a real borrow checker exists, `&T` parameters
-are checked for immutability and passed by value, and `mut T` parameters are
-copied in and written back. This is sound for the single-threaded interpreter
-and does **not** claim to implement aliasing analysis. Listed as incomplete in
-`IMPLEMENTATION_STATUS.md`.
+are passed by value, and every `mut T` parameter is copied in and written back
+to the caller's place on return, early return, contract failure or error. Calls
+that pass the same direct root as a write view and another argument are
+rejected (`M030`). This is sound for the single-threaded interpreter but is
+**not** a full alias analysis: aliases hidden behind other calls or nested
+views are not tracked. Listed as incomplete in `IMPLEMENTATION_STATUS.md`.
 
 ## D4 — Containers have value semantics by deep copy
 
 `let b = a` copies the value. The specification asks for copy-on-write with O(1)
 copies; the interpreter copies eagerly to keep the semantics correct while the
-runtime is missing. Behaviour is observationally the same for the supported
-programs; performance is not.
+runtime is missing. Because the semantic model is value semantics, `Text`,
+`List`, `Map`, and products whose fields are all copyable remain usable after
+assignment; the checker follows that rule. Only current types that cannot be
+copied are future affine resources, so no user-visible move error exists yet.
 
 ## D5 — One file is one module
 
@@ -74,9 +78,10 @@ process. They are implementation limits, not language rules.
 
 ## D11 — Purity is a conservative subset
 
-`pure` rejects `print`, `eprintln`, `assert`, `panic`, `Fs` methods, and calls to
-non-pure user functions. Full effect inference (`alloc`, `suspend`, `block`,
-`panic`, `unsafe`) is planned.
+A function may write `pure` after its return or `throws` clause, before the
+body, as the specification examples do. A pure function cannot call `print`,
+`eprintln`, `assert`, `panic`, `Fs` methods, or a non-pure user function. Full
+effect inference (`alloc`, `suspend`, `block`, `panic`, `unsafe`) is planned.
 
 ## D12 — Contracts run at the boundary
 
@@ -94,3 +99,17 @@ not a runnable program.
 No native code generator exists yet. `morrow run` executes the interpreter.
 There is no executable that pretends to be native. Cranelift is the next
 milestone.
+
+## D15 — Alias checking is syntactic
+
+`M030` compares the root binding of argument places and write receivers. It
+catches `touch(p, p)` and `p.touch(p)`. It is conservative — it can reject two
+disjoint fields of the same root — and it does not track aliases created
+earlier, aliases through view-returning functions, or aliases across tasks.
+Those need the real borrow checker and are documented as incomplete.
+
+## D16 — Multi-error `catch` bindings are opaque
+
+`catch` over `throws A, B` binds the error value, but `match` on it with typed
+variant patterns is not implemented; the binding can be printed or passed to a
+function. Single-error sets and `Option`/`Result` match normally.

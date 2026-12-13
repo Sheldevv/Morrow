@@ -29,31 +29,32 @@ Parsing a construct is not support.
 | Diagnostics | stable codes, source span, caret excerpt, notes and help | `morrow-diagnostics` |
 | Types | `Int`, `Float`, `Bool`, `Char`, `Text`, `Bytes`, `Unit`, tuples, arrays, slices, `List<T>`, `Map<K,V>`, `Option<T>`, `Result<T,E>`, functions, named structs/enums, `distinct`, aliases | `morrow-semantics` |
 | Type checking | nominal type identity, generics for built-in containers, field/variant checks, call and method resolution, named arguments, defaults, contract typing, exhaustiveness for booleans and enums | `check.rs` |
-| Moves | use-after-move for non-`Copy` values, `Copy` scalars, reassignment, const bindings | `check.rs` |
-| Views | `&T` read parameters and `mut T` write parameters, write-view receiver rules, no assignment through a read view | `check.rs`, interpreter |
-| Errors | `throws` sets, `throw`, `?` widening rules, `catch`, `Result`/`Option` values and matching | checker + interpreter |
-| Capabilities | `Fs`, `Args`, `Clock` values supplied by the runtime to `main`; `Fs` file read/write/exists; no global file access | interpreter |
-| Purity | `pure` calls are rejected inside effectful functions; effectful built-ins rejected in pure functions | `check.rs` |
+| Copy semantics | scalars and COW values (`Text`, `List`, `Map`) stay usable after assignment; products and enums are copyable when every field is; move infrastructure (`M010`) awaits affine resource types | `check.rs` |
+| Views | `&T` read and `mut T` write parameters, write-back for every `mut` parameter and receiver, no assignment through a read view, direct-root alias rejection for calls and method receivers (`M030`) | `check.rs`, interpreter |
+| Errors | `throws` sets, `throw`, `?` widening rules, `catch`, `Result`/`Option` values and matching; matching a catch binding from a multi-type set is not implemented | checker + interpreter |
+| Capabilities | `Fs`, `Args`, `Clock` values supplied by the runtime to `main`; source cannot create one (`T033`); `Fs` file read/write/exists | interpreter |
+| Purity | `pure` is parsed and enforced; pure functions cannot call effectful functions or built-ins | `parser.rs`, `check.rs` |
 | Interpreter | functions, recursion, closures, structs, enums, methods, mutation through `mut`, patterns, lists/maps, `defer`, `??`, interpolation, contracts at run time | `morrow-interpreter` |
 | Test runner | `@test` functions run in a fresh interpreter; pass/fail summary | interpreter + CLI |
 | CLI | `new`, `init`, `run`, `check`, `test`, `doc`, `audit`, `clean`, `help`, `version` | `morrow-cli` |
-| Examples | ten executable example programs, plus a test file | `examples/` |
-| Tests | 50 unit and CLI integration tests | `cargo test` |
+| Examples | nine executable example programs, plus a test file | `examples/` |
+| Tests | 58 unit and CLI integration tests | `cargo test` |
 
 ## Implemented but incomplete
 
 | Area | Current behaviour | Missing |
 |---|---|---|
 | Value semantics | deep copies on assignment; lists and maps are copied, not shared | copy-on-write, uniqueness elision, O(1) copy |
-| Views | parameter modes only; a `mut` parameter copies in and writes back | first-class views, borrow checking of aliases, view-returning functions |
+| Views | parameter modes only; a `mut` parameter copies in and writes back; alias checks compare direct roots | first-class views, full borrow checking, view-returning functions |
 | Regions | `region`/`scope` are lexical blocks | arena allocation, region labels in types, escape checking |
 | Capabilities | `Fs`, `Args`, `Clock`; other names bind but have no methods | sandbox policy derived from the set |
 | Effects | `pure` rejects obvious effectful calls | `alloc`, `suspend`, `block`, `panic`, `unsafe` effect inference and profiles |
+| Integer overflow | checked arithmetic panics (`+`, `-`, `*`, `/`, `%`, unary `-`) | overflow semantics per sized integer type |
 | Contracts | `requires`/`ensures` are checked at run time | static verification |
 | `unsafe` | parsed and executed as a normal block | the eight unsafe operations, `SAFETY` lint, pointer types |
 | Modules | one file; `std.*` imports are accepted and ignored | multi-file modules, packages, manifests, resolver |
 | Closures | capture every visible binding by value | minimal per-field capture, views, `move` distinction |
-| Integers | one 64-bit `Int`; suffixes are accepted | `i8`…`u128`, overflow semantics per type |
+| Integers | one 64-bit `Int`; suffixes are accepted | `i8`…`u128`, sized overflow rules |
 | Formatting | common specs only | the complete format grammar |
 | Diagnostics | codes, spans, help for some errors | machine-applicable fix-its |
 

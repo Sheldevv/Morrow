@@ -160,11 +160,6 @@ impl<'a> Checker<'a> {
             .push(Diagnostic::error(code, message, span));
     }
 
-    fn warning(&mut self, code: &'static str, message: impl Into<String>, span: Span) {
-        self.diagnostics
-            .push(Diagnostic::warning(code, message, span));
-    }
-
     fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
     }
@@ -1023,6 +1018,15 @@ impl<'a> Checker<'a> {
                     self.expect(&value_ty, &target, value.span);
                     target
                 } else if let Some(annotation) = annotation {
+                    if !self.has_default_value(&annotation) {
+                        self.error(
+                            "T033",
+                            format!(
+                                "`{annotation}` has no default value; add an initializer (a capability cannot be created in source)"
+                            ),
+                            *name_span,
+                        );
+                    }
                     annotation
                 } else {
                     self.error(
@@ -1241,6 +1245,68 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Copy semantics follow the specification: scalars are copied, COW
+    /// containers behave as values, and a product or sum type is copyable when
+    /// every field is copyable. Affine resource types (absent from this
+    /// milestone) are the only non-copyable values.
+    fn is_copy_ty(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Unit
+            | Ty::Never
+            | Ty::Int
+            | Ty::Float
+            | Ty::Bool
+            | Ty::Char
+            | Ty::Text
+            | Ty::Bytes
+            | Ty::Range
+            | Ty::Capability(_)
+            | Ty::Function(_, _)
+            | Ty::ErrorSet(_)
+            | Ty::Slice(_)
+            | Ty::Unknown => true,
+            Ty::List(inner) => self.is_copy_ty(inner),
+            Ty::Map(key, value) => self.is_copy_ty(key) && self.is_copy_ty(value),
+            Ty::Option(inner) => self.is_copy_ty(inner),
+            Ty::Result(inner, _) => self.is_copy_ty(inner),
+            Ty::Tuple(items) => items.iter().all(|item| self.is_copy_ty(item)),
+            Ty::Array(inner, _) => self.is_copy_ty(inner),
+            Ty::Named(name) => {
+                if let Some(info) = self.structs.get(name) {
+                    info.fields.iter().all(|field| self.is_copy_ty(&field.ty))
+                } else if let Some(info) = self.enums.get(name) {
+                    info.variants.iter().all(|variant| {
+                        variant
+                            .fields
+                            .iter()
+                            .all(|field| self.is_copy_ty(&field.ty))
+                    })
+                } else {
+                    true
+                }
+            }
+        }
+    }
+
+    fn has_default_value(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Unit
+            | Ty::Int
+            | Ty::Float
+            | Ty::Bool
+            | Ty::Char
+            | Ty::Text
+            | Ty::Bytes
+            | Ty::Range
+            | Ty::List(_)
+            | Ty::Map(_, _)
+            | Ty::Option(_) => true,
+            Ty::Tuple(items) => items.iter().all(|item| self.has_default_value(item)),
+            Ty::Array(inner, _) => self.has_default_value(inner),
+            _ => false,
+        }
+    }
+
     fn is_mutable_place(&self, expr: &Expr) -> bool {
         match &expr.kind {
             ExprKind::Path(segments) if segments.len() == 1 => self
@@ -1257,9 +1323,9 @@ impl<'a> Checker<'a> {
         match &expr.kind {
             ExprKind::Path(segments) if segments.len() == 1 => {
                 let name = &segments[0];
-                let is_copy = self.lookup(name).map(|var| var.ty.is_copy());
-                if let Some(is_copy) = is_copy {
-                    if !is_copy {
+                let ty = self.lookup(name).map(|var| var.ty.clone());
+                if let Some(ty) = ty {
+                    if !self.is_copy_ty(&ty) {
                         if let Some(var) = self.lookup_mut(name) {
                             if !var.moved {
                                 var.moved = true;
@@ -2390,6 +2456,39 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_alias_conflict(
+        &mut self,
+        params: &[ParamInfo],
+        assigned: &[Option<usize>],
+        args: &[Arg],
+    ) {
+        for (index, param) in params.iter().enumerate() {
+            if param.mode != Mode::Write {
+                continue;
+            }
+            let Some(arg_index) = assigned[index] else {
+                continue;
+            };
+            let Some(root) = place_root(&args[arg_index].value) else {
+                continue;
+            };
+            for (other_index, other) in args.iter().enumerate() {
+                if other_index == arg_index {
+                    continue;
+                }
+                if place_root(&other.value) == Some(root) {
+                    self.error(
+                        "M030",
+                        format!(
+                            "`{root}` is passed as a write view and also as another argument; the views would alias"
+                        ),
+                        other.value.span,
+                    );
+                }
+            }
+        }
+    }
+
     fn check_signature_call(
         &mut self,
         sig: &FnSig,
@@ -2450,6 +2549,7 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        self.check_alias_conflict(params, &assigned, args);
         for (index, param) in params.iter().enumerate() {
             let arg = assigned[index].and_then(|arg_index| args.get(arg_index));
             if let Some(arg) = arg {
@@ -2598,6 +2698,19 @@ impl<'a> Checker<'a> {
                                 receiver.span,
                             );
                         }
+                        if let Some(root) = place_root(receiver) {
+                            for arg in args {
+                                if place_root(&arg.value) == Some(root) {
+                                    self.error(
+                                        "M030",
+                                        format!(
+                                            "`{root}` is the write receiver and also another argument; the views would alias"
+                                        ),
+                                        arg.value.span,
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2739,7 +2852,7 @@ impl<'a> Checker<'a> {
                 self.no_args(args, name, span);
                 Ty::list((**element).clone())
             }
-            (Ty::List(element), "reverse") => {
+            (Ty::List(_element), "reverse") => {
                 self.no_args(args, name, span);
                 is_mut = true;
                 Ty::Unit
@@ -3075,6 +3188,16 @@ impl<'a> Checker<'a> {
     }
 }
 
+/// The root binding of a place expression, used for simple alias checks.
+fn place_root(expr: &Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::Path(segments) if segments.len() == 1 => Some(&segments[0]),
+        ExprKind::Field { base, .. } => place_root(base),
+        ExprKind::Index { base, .. } => place_root(base),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3120,10 +3243,74 @@ mod tests {
     }
 
     #[test]
-    fn rejects_use_after_move() {
-        let result =
-            check_source("fn main() {\n    let a = \"one\"\n    let b = a\n    print(a)\n}\n");
-        assert!(has_error(&result, "M010"));
+    fn cow_values_can_be_used_after_assignment() {
+        let source = r#"
+type Pair = { left: Text, right: Int }
+fn main() {
+    let a = "one"
+    let b = a
+    let pair = Pair { left: a, right: 2 }
+    print(a)
+    print(b)
+    print(pair.left)
+}
+"#;
+        let result = check_source(source);
+        assert!(
+            !result.diagnostics.iter().any(|d| d.is_error()),
+            "{:?}",
+            result.diagnostics
+        );
+    }
+
+    #[test]
+    fn rejects_a_forged_capability() {
+        let result = check_source(
+            "fn forge() -> Fs {\n    var fake: Fs\n    return fake\n}\nfn main() {}\n",
+        );
+        assert!(has_error(&result, "T033"));
+    }
+
+    #[test]
+    fn rejects_aliasing_a_write_view() {
+        let source = r#"
+type P = { x: Int }
+fn touch(a: mut P, b: &P) {}
+fn main() {
+    var p = P { x: 1 }
+    touch(p, p)
+}
+"#;
+        let result = check_source(source);
+        assert!(has_error(&result, "M030"));
+    }
+
+    #[test]
+    fn rejects_aliasing_a_method_receiver() {
+        let source = r#"
+type P = { x: Int }
+extend P {
+    fn touch(self: mut P, other: &P) {}
+}
+fn main() {
+    var p = P { x: 1 }
+    p.touch(p)
+}
+"#;
+        let result = check_source(source);
+        assert!(has_error(&result, "M030"), "{:?}", result.diagnostics);
+    }
+
+    #[test]
+    fn enforces_purity() {
+        let bad = check_source("fn bad() pure {\n    print(\"no\")\n}\nfn main() {}\n");
+        assert!(has_error(&bad, "E010"));
+        let good = check_source("fn total(a: Int) -> Int pure { return a + 1 }\nfn main() {}\n");
+        assert!(
+            !good.diagnostics.iter().any(|d| d.is_error()),
+            "{:?}",
+            good.diagnostics
+        );
     }
 
     #[test]

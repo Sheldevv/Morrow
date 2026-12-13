@@ -122,12 +122,12 @@ fn check_reports_unknown_name_with_code() {
 }
 
 #[test]
-fn check_reports_use_after_move() {
+fn check_rejects_a_forged_capability() {
     let directory = temp_project();
-    let path = directory.join("move.morrow");
+    let path = directory.join("forge.morrow");
     std::fs::write(
         &path,
-        "fn main() {\n    let a = \"one\"\n    let b = a\n    print(a)\n}\n",
+        "fn forge() -> Fs {\n    var fake: Fs\n    return fake\n}\nfn main() {}\n",
     )
     .unwrap();
     let output = morrow()
@@ -135,7 +135,25 @@ fn check_reports_use_after_move() {
         .output()
         .expect("check");
     assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("M010"), "{}", stderr(&output));
+    assert!(stderr(&output).contains("T033"), "{}", stderr(&output));
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn check_rejects_aliased_views() {
+    let directory = temp_project();
+    let path = directory.join("alias.morrow");
+    std::fs::write(
+        &path,
+        "type P = { x: Int }\nfn touch(a: mut P, b: &P) {}\nfn main() {\n    var p = P { x: 1 }\n    touch(p, p)\n}\n",
+    )
+    .unwrap();
+    let output = morrow()
+        .args(["check", path.to_str().unwrap()])
+        .output()
+        .expect("check");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("M030"), "{}", stderr(&output));
     let _ = std::fs::remove_dir_all(directory);
 }
 

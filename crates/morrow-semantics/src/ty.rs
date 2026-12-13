@@ -48,8 +48,9 @@ impl Ty {
         Ty::Result(Box::new(inner), errors)
     }
 
-    /// Copy semantics. `Text` and all containers own storage and are moved;
-    /// scalars, ranges, functions and capabilities are copied.
+    /// Copy semantics without a checker context. Scalars, functions,
+    /// capabilities, `Text` and COW containers are copyable. A named type is
+    /// decided by the checker, which can inspect its fields.
     pub fn is_copy(&self) -> bool {
         match self {
             Ty::Unit
@@ -58,13 +59,21 @@ impl Ty {
             | Ty::Float
             | Ty::Bool
             | Ty::Char
+            | Ty::Text
+            | Ty::Bytes
             | Ty::Range
             | Ty::Capability(_)
             | Ty::Function(_, _)
-            | Ty::ErrorSet(_) => true,
+            | Ty::ErrorSet(_)
+            | Ty::Slice(_)
+            | Ty::Unknown => true,
+            Ty::List(inner) => inner.is_copy(),
+            Ty::Map(key, value) => key.is_copy() && value.is_copy(),
+            Ty::Option(inner) => inner.is_copy(),
+            Ty::Result(inner, _) => inner.is_copy(),
             Ty::Tuple(items) => items.iter().all(Ty::is_copy),
             Ty::Array(inner, _) => inner.is_copy(),
-            _ => false,
+            Ty::Named(_) => false,
         }
     }
 
@@ -220,8 +229,9 @@ mod tests {
     fn copy_types_are_the_documented_ones() {
         assert!(Ty::Int.is_copy());
         assert!(Ty::Capability("Fs".into()).is_copy());
-        assert!(!Ty::Text.is_copy());
-        assert!(!Ty::list(Ty::Int).is_copy());
+        // COW containers have value semantics; both names stay usable.
+        assert!(Ty::Text.is_copy());
+        assert!(Ty::list(Ty::Int).is_copy());
         assert!(Ty::Tuple(vec![Ty::Int, Ty::Bool]).is_copy());
     }
 }

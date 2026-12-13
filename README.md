@@ -36,11 +36,12 @@ fn main() {
 }
 ```
 
-Implemented: lexer, parser, type checker, moves, error sets, capabilities,
-owner-await-free methods, closures, patterns, `defer`, `List`/`Map`, `Fs` file
+Implemented: lexer, parser, type checker, copy semantics, error sets,
+capabilities, methods, closures, patterns, `defer`, `List`/`Map`, `Fs` file
 access, a test runner and a CLI. Not implemented yet: native code generation,
-copy-on-write, regions, traits, user generics, modules, concurrency, GC and FFI.
-The interpreter is the semantic reference; there is no hidden native backend.
+copy-on-write storage, regions, traits, user generics, modules, concurrency, GC
+and FFI. The interpreter is the semantic reference; there is no hidden native
+backend.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) and [DECISIONS.md](DECISIONS.md).
 
