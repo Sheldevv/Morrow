@@ -1,0 +1,265 @@
+# 11 — Interoperability
+
+Status: **normative** for the C ABI and the safety rules; **design sketch** for
+binding generators and the plugin ABI.
+
+## 11.1 The boundary principle
+
+> Foreign code is where the compiler stops believing you. The syntax should make
+> that boundary obvious, narrow, and easy to audit.
+
+Three rules follow:
+
+1. **All foreign calls are `unsafe` unless a wrapper has been declared safe.**
+   The wrapper is a promise by its author, listed by `morrow audit --trust`.
+2. **Ownership crossing the boundary is explicit.** A foreign pointer is not a
+   Morrow value; it is a `Foreign<T>` handle with an owner and a drop function.
+3. **The ABI is C.** Every foreign language is reached through C or through an
+   embedding API. There is no illusion of a shared object model.
+
+## 11.2 C
+
+```morrow
+@link("raylib")
+extern c "raylib.h" as rl {
+    type WindowHandle                       // opaque: layout never seen
+
+    @own(UnloadImage)                       // destructor for Foreign<ImageHandle>
+    type ImageHandle
+
+    fn InitWindow(width: Int, height: Int, title: CStr)
+    fn WindowShouldClose() -> Bool
+    fn BeginDrawing()
+    fn EndDrawing()
+    fn CloseWindow()
+
+    fn LoadImage(fileName: CStr) -> Foreign<ImageHandle>
+    fn UnloadImage(image: Foreign<ImageHandle>)
+}
+```
+
+- `extern c "header.h"` declares a header to bind. `morrow bindgen` parses it
+  with libclang and generates the declarations; the block can also be written by
+  hand, and the two are checked for agreement.
+- `@link("raylib")` records the native library. The build system reports a
+  missing library with the platform-specific package name.
+- **X-1.** A call to an `extern` function is an unsafe operation. Safe code
+  reaches it through a wrapper. `@own(freeFn)` on an `extern` type names the C
+  destructor used when a `Foreign<T>` handle is dropped; a handle without
+  `@own` is affine and the wrapper must free it explicitly:
+
+```morrow
+// The window is process-global state, not an owned resource, so it gets an
+// explicit close rather than a destructor: a destructor could run after the
+// graphics context is gone, and close would then touch freed state.
+// `Box` is affine, so `Window` cannot be copied; `close` consumes it and a
+// second close is a compile error rather than a use-after-free.
+type WindowToken = distinct Unit
+pub type Window = { token: Box<WindowToken> }
+
+pub fn open(width: Int, height: Int, title: &Text) -> Window {
+    let cTitle = CStr.from(title)            // allocates; freed by the CStr value
+    unsafe {
+        // SAFETY: InitWindow is called once per process; the title outlives the
+        // call; raylib documents that it does not retain the pointer.
+        rl.InitWindow(width, height, cTitle)
+    }
+    return Window { token: Box.new(WindowToken(())) }
+}
+
+pub fn loadImage(path: &Text) -> Foreign<ImageHandle> {
+    let cPath = CStr.from(path)
+    unsafe {
+        // SAFETY: cPath is NUL-terminated and valid for the call; LoadImage
+        // returns a handle owned by the caller, freed by @own(UnloadImage).
+        return rl.LoadImage(cPath)
+    }
+}
+
+pub fn close(window: Window) {
+    // SAFETY: `window` is a token produced by a successful `open`, and it is
+    // consumed here, so no second close can use it.
+    unsafe { rl.CloseWindow() }
+}
+```
+
+The wrapper is the unit of trust. Its documentation states the invariant, and
+`morrow audit --trust` lists it with the `unsafe` block it contains.
+
+### Type mapping
+
+| C | Morrow | Notes |
+|---|---|---|
+| `int8_t` … `uint64_t` | `i8` … `u64` | `int`/`long` are target-dependent; bindgen inserts the target check |
+| `size_t` | `usize` | |
+| `float`, `double` | `f32`, `f64` | |
+| `_Bool` | `Bool` | values other than 0/1 are UB at the boundary; bindgen inserts a normalisation |
+| `char*` | `CStr` (NUL-terminated view) | not `Text`; conversion is explicit and fallible (`Text.fromUtf8`) |
+| `uint8_t*`, `len` | `&[u8]` | the slice is valid for the call only |
+| `void*` | `Foreign<Unit>` or `Ptr<u8>` | |
+| `struct` | `@layout(c) type` | layout checked by `morrow check --abi` |
+| `enum` | `@layout(c) enum` with explicit discriminants | |
+| function pointer | `extern fn(..) -> ..` | non-null; `Option` for nullable |
+| union | `union` type, fields accessible only in `unsafe` | |
+
+**X-2.** `Text` is UTF-8 and not NUL-terminated; `CStr` is NUL-terminated and not
+necessarily UTF-8. There is no implicit conversion in either direction, because
+the conversion can fail and can allocate.
+
+**X-3.** `@layout(c)` types are checked field by field against the platform C
+ABI, including padding and alignment. `morrow check --abi --target=...` runs the
+check for every target in the build matrix; a mismatch is an error, not a
+warning.
+
+### Nullability and out-parameters
+
+C pointers are nullable; Morrow pointers are not. The binding is explicit:
+
+```morrow
+extern c {
+    fn getenv(name: CStr) -> Option<CStr>            // NULL → None
+    fn snprintf(buf: mut [u8], size: usize, fmt: CStr, ...) -> Int
+    fn init(config: Option<&Config>) -> Bool
+}
+```
+
+`Option<&T>` is ABI-identical to a nullable pointer. Variadic C functions are
+declared with `...` and called only in `unsafe`; the compiler cannot check the
+argument types, so every variadic call is documented as such.
+
+### Structs with pointers
+
+A C struct containing pointers is not `mobile` and not `shareable`; the binding
+generator marks it. Passing it across a task boundary requires `unsafe` and a
+documented external synchronisation argument.
+
+## 11.3 C++
+
+C++ interop is deliberately not automatic. There is no stable ABI, templates
+cannot be instantiated from the outside, and exceptions must not cross.
+
+- `morrow bindgen cpp` parses headers with libclang and generates a **C shim**
+  for the subset it can express: free functions, methods on non-template
+  classes, plain structs, `std::string`/`std::vector` by value through generated
+  converters. Templates must be instantiated in the shim.
+- The shim is C++ source generated into `build/cpp/`, compiled by the C++
+  toolchain, and linked like any C library.
+- C++ exceptions are caught inside the shim and converted to an error code; the
+  shim never lets an exception escape into Morrow.
+- C++ ownership follows the C rules: raw pointers need an explicit owner, and
+  `std::unique_ptr<T>` maps to `Foreign<T>` with `delete`.
+
+**X-4.** "C++ interoperability" means "a generated C ABI for the parts you
+declared". It is not a promise that arbitrary C++ types work.
+
+## 11.4 Callbacks
+
+```morrow
+@c-callback
+fn onEvent(event: CEvent, user: Foreign<Unit>) -> Int { ... }
+
+extern c {
+    fn setCallback(cb: extern fn(CEvent, Foreign<Unit>) -> Int, user: Foreign<Unit>)
+}
+```
+
+- A `@c-callback` function MUST NOT panic or unwind across the boundary. The
+  compiler wraps it in a catch-and-abort shim (`abort-on-unwind`), so a panic in a
+  callback terminates the process rather than corrupting the C caller.
+- The callback must be `extern`-ABI compatible: `@layout(c)` arguments, no
+  generics, no `throws`, no `Text` by value.
+- A callback that outlives the registration is a use-after-free; the wrapper type
+  owns the registration and unregisters in `Drop`. This is the only safe
+  pattern, and the docs show it.
+
+## 11.5 Rust, Swift, Java, Python, JavaScript, Wasm
+
+| Language | Mechanism | What is guaranteed |
+|---|---|---|
+| **Rust** | `extern "C"` on both sides; `#[no_mangle]` exports; C ABI types only | layout of `@layout(c)`; no unwinding across; ownership by explicit free |
+| **Swift** | `@_cdecl` exports and C ABI; `@layout(c)` structs | same as C |
+| **C++** | generated C shim (§11.3) | declared subset |
+| **Java / Kotlin** | JNI through generated bindings; Morrow as a library loaded by the JVM, or the JVM embedded as a host | object lifetimes are explicit handles; no shared GC |
+| **Python** | embedding API ([10 §10.7](10-runtime.md#107-embeds-and-hosts)); or a C extension module that embeds the runtime | GIL is not shared; conversions are explicit |
+| **JavaScript** | Wasm module with a typed JS wrapper; or Node-API bindings to the embedding API | memory is copied at the boundary unless shared memory is requested |
+| **WebAssembly** | `--target wasm32`, imports/exports via the component model | no threads by default; no `block` |
+
+**X-5.** No transparent interop with a managed runtime is promised. A managed
+object is not a Morrow value; the boundary is a function call with explicit
+conversions. The alternative (a shared object model) would force Morrow to adopt
+another runtime's semantics, which contradicts the entire premise.
+
+### Wasm
+
+```morrow
+extern wasm "./math.wasm" as math {
+    fn det(a: f64, b: f64, c: f64, d: f64) -> f64
+}
+```
+
+Wasm imports and exports are typed; the linker validates the module's function
+signatures at load time. The component model's resource types map to `Foreign<T>`
+with explicit destruction. `profile wasm` forbids `block`, `Process`, `Dyn`, and
+defaults to a single-threaded scheduler.
+
+## 11.6 Plugin ABI
+
+Dynamic plugins need a stable ABI; the language ABI is not stable
+([20 §20.5](20-evolution.md#205-abi-policy)). Morrow therefore defines a small one:
+
+```c
+// morrow-abi v1 — C, stable within a major version.
+typedef struct MorrowPluginV1 {
+    uint32_t abi_version;
+    const char* name;
+    const char* version;
+    MorrowCapSet caps;                  // what the plugin was granted
+    MorrowValue (*invoke)(MorrowValue* args, uint32_t n);
+    void (*release)(MorrowValue v);
+    MorrowError (*last_error)(void);
+} MorrowPluginV1;
+```
+
+- `morrow-abi` is generated from a schema in the compiler repository, versioned
+  independently, and frozen per major version. It covers: scalars, `Text`
+  (length-prefixed UTF-8), byte slices, structs of those, and opaque handles.
+- The host grants a capability set per plugin. The plugin cannot obtain more
+  authority than the ABI hands it, and the OS sandbox enforces the same set.
+- A version mismatch is detected from `abi_version` before any plugin code runs.
+- Plugins are loaded only through `Dyn`, which also enforces a policy: allowed
+  paths, maximum heap, maximum tasks, and whether `unsafe` code is permitted
+  (checked by re-verifying the plugin's interface metadata).
+
+**X-6.** Plugins that contain `unsafe` blocks are marked in their package
+metadata. A host can refuse them (`Dyn.policy(require_no_unsafe: true)`), which is
+the only practical way to load third-party native code with a bounded trust
+budget.
+
+## 11.7 Binding generation
+
+```bash
+morrow bindgen c --header include/foo.h --out src/foo_bindings.morrow \
+    --link foo --allowlist foo_.* --overrides foo.overrides.toml
+```
+
+- Generated bindings are ordinary source, committed to the repository and
+  reviewed. Regeneration is deterministic: same header, same output.
+- `--overrides` supplies ownership (`@own(free)`), nullability, array lengths,
+  and safety annotations that C headers cannot express.
+- The generator refuses to guess: an unknown pointer becomes `Ptr<u8>` with a
+  `TODO` comment and a compile error until annotated. Silent guesses are how FFI
+  layers become unsound.
+- **X-7.** Bindings are checked by `morrow check --abi` against the target's C
+  ABI, and the check is part of the default test suite of every package that
+  declares native dependencies.
+
+## 11.8 Safety summary
+
+| Boundary | Guarantee | Who owns the proof |
+|---|---|---|
+| Safe Morrow | full ([03 §3.9](03-memory.md#39-guarantees-and-where-they-stop)) | compiler |
+| `unsafe` block | as documented by its `SAFETY:` comment | author, audited |
+| Safe FFI wrapper | as documented by its API contract | author, audited, listed by `--trust` |
+| Raw FFI call | none | caller |
+| Plugin ABI | ABI-level type safety and capability limits | compiler + host + OS sandbox |
+| Managed-runtime embedding | conversions only | host integrator |

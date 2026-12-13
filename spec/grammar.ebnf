@@ -1,0 +1,204 @@
+(*
+ * Morrow surface grammar — v0.1. This file is the ONLY normative grammar;
+ * the EBNF fragments quoted in chapter 01 are excerpts that must agree with it.
+ *
+ * This is a readable EBNF. Terminals are quoted; `{ x }` is zero or more,
+ * `[ x ]` is optional, `( x | y )` is alternation. Comments use (* *).
+ * Commas are optional wherever a newline can separate items; the notation
+ * `,?` records that.
+ *
+ * Whitespace and newlines are insignificant to the parser. The
+ * statement-terminator transform described in 01 §1.1 inserts VIRTUAL_SEMI
+ * tokens before parsing. The indentation transform inserts LBRACE/RBRACE.
+ *)
+
+program        = { item } EOF ;
+
+item           = { attribute } visibility? item_kind ;
+
+visibility     = [ "pub" [ "(" "package" ")" ] ] ;
+attribute      = "@" path [ "(" [ attr_args ] ")" ] ;
+attr_args      = expr { "," expr } ;
+path           = ident { "." ident } ;
+
+item_kind      = use_decl | const_decl | static_decl | type_decl
+               | enum_decl | trait_decl | extend_decl | fn_decl
+               | extern_decl | region_decl ;
+
+(* ---------- modules ---------- *)
+
+use_decl       = "use" use_path [ "as" ident ] ;
+use_path       = path [ "." "{" ident [ "as" ident ] { "," ident [ "as" ident ] } "}" ] ;
+
+(* ---------- constants and statics ---------- *)
+
+const_decl     = "const" ident [ ":" type ] "=" expr ;
+static_decl    = "static" ident ":" type "=" expr ;
+
+(* ---------- types ---------- *)
+
+type_decl      = "type" ident [ "<" generic_params ">" ] "=" type_body ;
+type_body      = "{" [ field { field } ] "}"          (* product type   *)
+               | "distinct" type                      (* newtype        *)
+               | type                                 (* alias          *) ;
+
+field          = { attribute } visibility? ident ":" type [ "=" expr ] ,? ;
+
+enum_decl      = "enum" ident [ "<" generic_params ">" ]
+                 "{" variant { variant } "}" ;
+variant        = { attribute } ident
+                 [ "(" [ variant_field { "," variant_field } ] ")"
+                 | "{" [ field { field } ] "}" ] ,? ;
+variant_field  = ident ":" type ;
+
+(* ---------- traits ---------- *)
+
+trait_decl     = [ "unsafe" ] "trait" ident [ "<" generic_params ">" ] [ ":" bounds ]
+                 "{" { trait_item } "}" ;
+trait_item     = { attribute } visibility? trait_kind ;
+trait_kind     = fn_decl
+               | "type" ident [ ":" bounds ]
+               | "const" ident ":" type [ "=" expr ] ;
+
+extend_decl    = "extend" type [ ":" type { "," type } ] "{" { fn_decl } "}" ;
+
+(* ---------- functions and generics ---------- *)
+
+fn_decl        = visibility [ "unsafe" ] [ "comptime" ] "fn" ident
+                 [ "<" generic_params ">" ]
+                 "(" [ params ] ")"
+                 [ "->" type ]
+                 [ "throws" type { "," type } ]
+                 [ "where" bound { "," bound } ]
+                 { "requires" expr }
+                 { "ensures" expr }
+                 ( block | "=" expr ) ;
+
+generic_params = generic_param { "," generic_param } ;
+generic_param  = lifetime_param | const_param | type_param ;
+lifetime_param = "'" ident [ ":" "'" ident { "+" "'" ident } ] ;
+const_param    = "const" ident ":" type [ "=" expr ] ;
+type_param     = ident [ ":" bounds ] [ "=" type ] ;
+
+params         = param { "," param } ;
+param          = [ "move" ] ident ":" param_type
+               | "..." ident ":" type | "..." type ;
+param_type     = type | "mut" type ;
+
+bounds         = bound { "+" bound } ;
+bound          = type | "pure" ;
+
+(* ---------- extern ---------- *)
+
+extern_decl    = "extern" ident string [ "as" ident ] "{" { extern_item } "}" ;
+extern_item    = { attribute } ( fn_decl | type_decl | opaque_decl ) ;
+opaque_decl    = "type" ident ;
+
+(* ---------- regions ---------- *)
+
+region_decl    = "region" ident "{" block_body "}" ;
+
+(* ---------- types ---------- *)
+
+type           = type_atom [ "@" "'" ident ] ;
+
+type_atom      = "&" type
+               | "mut" type
+               | "dyn" bounds
+               | "fn" "(" [ type { "," type } ] ")" [ "->" type ]
+                 [ "throws" type { "," type } ] [ "pure" ]
+               | "(" [ type { "," type } ] ")"            (* tuple / unit *)
+               | "[" type ";" expr "]"                    (* array *)
+               | "[" type "]"                             (* slice, only behind a view *)
+               | path [ "<" type_args ">" ] ;
+
+type_args      = type_arg { "," type_arg } ;
+type_arg       = type | "'" ident | expr ;               (* expr = const argument *)
+
+(* ---------- statements ---------- *)
+
+block          = "{" { statement } [ expr ] "}" ;
+block_body     = { statement } [ expr ] ;
+
+statement      = let_stmt | var_stmt | defer_stmt | assign_stmt
+               | region_stmt | scope_stmt | expr_stmt | item ;
+
+let_stmt       = "let" pattern [ ":" type ] "=" expr ;
+var_stmt       = "var" ident [ ":" type ] [ "=" expr ] ;
+defer_stmt     = "defer" block ;
+region_stmt    = "region" ident block ;
+scope_stmt     = "scope" [ ident ] block ;
+assign_stmt    = place ( "=" | "+=" | "-=" | "*=" | "/=" | "%="
+                       | "&=" | "|=" | "^=" | "<<=" | ">>=" ) expr ;
+expr_stmt      = expr ;
+
+(* ---------- patterns ---------- *)
+
+pattern        = "_"
+               | literal
+               | range_pattern
+               | ident [ "@" pattern ]
+               | "." ident [ "(" [ pattern { "," pattern } ] ")" ]
+               | path "." ident [ "(" [ pattern { "," pattern } ] ")" ]
+               | "(" pattern { "," pattern } ")"
+               | "[" [ pattern { "," pattern } ] [ "," ".." [ ident ] ] "]"
+               | path "{" [ field_pattern { "," field_pattern } ] [ "," ".." ] "}"
+               | path "(" [ pattern { "," pattern } ] ")" ;
+field_pattern  = ident [ ":" pattern ] ;
+range_pattern  = literal ( "..<" | "..=" ) literal ;
+
+(* ---------- expressions ---------- *)
+
+expr           = assign_expr ;
+assign_expr    = catch_expr ;
+catch_expr     = coalesce_expr { "catch" "(" ident [ ":" type ] ")" block } ;
+coalesce_expr  = or_expr { "??" or_expr } ;
+or_expr        = and_expr { "||" and_expr } ;
+and_expr       = cmp_expr { "&&" cmp_expr } ;
+cmp_expr       = bitor_expr [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" | "is" ) bitor_expr ] ;
+bitor_expr     = bitxor_expr { "|" bitxor_expr } ;
+bitxor_expr    = bitand_expr { "^" bitand_expr } ;
+bitand_expr    = shift_expr { "&" shift_expr } ;
+shift_expr     = range_expr { ( "<<" | ">>" ) range_expr } ;
+range_expr     = additive [ ( "..<" | "..=" ) additive ] ;
+additive       = multiplicative { ( "+" | "-" ) multiplicative } ;
+multiplicative = cast_expr { ( "*" | "/" | "%" ) cast_expr } ;
+cast_expr      = unary { "as" type } ;
+unary          = ( "-" | "!" | "~" | "*" ) unary | postfix ;   (* * dereferences a view *)
+postfix        = primary { call_suffix | index_suffix | field_suffix | "?" } ;
+call_suffix    = "(" [ args ] ")" ;
+index_suffix   = "[" expr { "," expr } "]" ;
+field_suffix   = "." ident [ "<" type_args ">" ] [ "(" [ args ] ")" ] ;
+args           = arg { "," arg } ;
+arg            = [ ident ":" ] expr ;
+
+primary        = literal
+               | "(" [ expr { "," expr } ] ")"
+               | "[" [ expr { "," expr } ] "]"
+               | "[" expr ";" expr "]"
+               | path [ "{" [ field_init { "," field_init } ] "}" ]
+               | "." ident [ "(" [ args ] ")" ]
+               | closure
+               | "if" [ "let" pattern "=" ] expr block [ "else" ( block | if_expr ) ]
+               | "match" expr "{" { match_arm } "}"
+               | "loop" block
+               | "while" [ "let" pattern "=" ] expr block
+               | "for" pattern "in" expr block
+               | "scope" [ ident ] block
+               | "spawn" block
+               | "region" ident block
+               | "unsafe" block
+               | "return" [ expr ]
+               | "throw" expr
+               | "break" [ "'" ident ] [ expr ]
+               | "continue" [ "'" ident ]
+               | block ;
+
+closure        = [ "move" ] "|" [ closure_params ] "|" [ "->" type ] ( expr | block ) ;
+closure_params = closure_param { "," closure_param } ;
+closure_param  = ident [ ":" type ] ;
+
+match_arm      = pattern [ "if" expr ] "=>" ( expr | block ) ,? ;
+field_init     = ident [ ":" expr ] ;
+
+literal        = INT | FLOAT | STRING | CHAR | BYTES | "true" | "false" ;
