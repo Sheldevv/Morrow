@@ -1,0 +1,28 @@
+# Current v0.2 executable examples. Fields: name<TAB>mode<TAB>args<TAB>expected output.
+# mode is run, test or check; args is "-" for none. Historical examples are not listed.
+args	run	alpha beta	examples/expected/args.out
+arrays	run	-	examples/expected/arrays.out
+closures	run	-	examples/expected/closures.out
+data	run	-	examples/expected/data.out
+enums	run	-	examples/expected/enums.out
+errors	run	-	examples/expected/errors.out
+files	run	-	examples/expected/files.out
+fizzbuzz	run	-	examples/expected/fizzbuzz.out
+functions	run	-	examples/expected/functions.out
+generics	run	-	examples/expected/generics.out
+hello	run	-	examples/expected/hello.out
+iteration	run	-	examples/expected/iteration.out
+json-decode	run	-	examples/expected/json-decode.out
+json	run	-	examples/expected/json.out
+maps	run	-	examples/expected/maps.out
+nested	run	-	examples/expected/nested.out
+nullable	run	-	examples/expected/nullable.out
+objects	run	-	examples/expected/objects.out
+patterns	run	-	examples/expected/patterns.out
+pipelines	run	-	examples/expected/pipelines.out
+ranges	run	-	examples/expected/ranges.out
+structs	run	-	examples/expected/structs.out
+temperature	run	-	examples/expected/temperature.out
+tests	test	-	examples/expected/tests.out
+variables	run	-	examples/expected/variables.out
+wordcount	run	-	examples/expected/wordcount.out

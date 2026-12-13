@@ -4,9 +4,13 @@ Status: **proposal**. Dates are estimates with stated assumptions, not promises.
 The honest framing: a general-purpose language with this scope is a decade-scale
 effort, and the plan says so.
 
-Current state: a reference interpreter in Rust implements a subset of the core
-language, and several CLI commands are stubs. The phases below describe the
-planned full compiler and runtime; they do not exist yet.
+Current state (v0.2.0): a reference interpreter in Rust implements the redesigned
+syntax and data system: lexer, parser, checker, value-semantics interpreter and
+CLI; 26 current examples and 10 historical v0.1 examples run or type-check. It
+does not implement a native backend, copy-on-write, traits, monomorphised
+generics, modules, concurrency, FFI, regions or a full borrow checker. Several
+CLI commands are stubs. The phases below describe the planned full compiler and
+runtime; they are targets, not a description of the current repository.
 
 ## 23.1 Assumptions
 
@@ -43,7 +47,8 @@ Deliverables:
 
 - type checker with local inference, generics, traits, error sets;
 - MIR, borrow checker (NLL + conditional loans), drop elaboration;
-- interpreter backend (the semantics reference) and Cranelift dev backend;
+- extend the existing interpreter (the semantics reference) and add a Cranelift
+  dev backend;
 - `core` and `alloc` usable; `profile system`; `morrow new/run/build/test/fmt`;
 - diagnostics for the 20 most common errors, each with a rendered-text test;
 - the three-level word-frequency benchmark ([18](18-progressive.md)) running at
@@ -200,6 +205,9 @@ A language that ships despite these failures is a language that will be rewritte
 in ten years. The gates exist so the rewrite happens on paper instead.
 
 ## 23.7 What "done" means for 1.0
+
+The v0.2 interpreter is a semantic reference, not a 1.0 implementation. "Done"
+below is the release bar, not a claim about the current build.
 
 Not "all features". 1.0 means:
 

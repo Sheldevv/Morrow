@@ -1,11 +1,14 @@
 # 03 — Memory and regions
 
-Status: **normative design, not fully implemented**. Regions, lifetime labels
-and the borrow checker below describe the target model. The reference compiler
+Status: **normative design, not fully implemented**. Regions, lifetime labels and
+the borrow checker below describe the target model. The reference compiler
 implements views as parameter modes: `view T` rejects writes through the
 parameter, `mut T` permits them and writes back, and a read view cannot be
-passed where a write view is required. It does not yet check regions, aliasing
-or escape, and this chapter says so where that matters.
+passed where a write view is required. It does not yet check regions, lifetime
+labels or escape. Copy-on-write is also a design target: the interpreter copies
+values eagerly, which keeps the same value semantics at O(n) instead of O(1).
+`for item in items` binds immutable copies, and `for mut item in items` writes
+each element back; both are implemented. This chapter says so where it matters.
 
 ## 3.1 The single abstraction: regions
 
@@ -67,13 +70,18 @@ and `--explain=allocations` reports where values actually went.
 
 ```morrow
 let a = [1, 2, 3]
-let b = a            // O(1): copy-on-write, both valid
-b.push(4)            // copies the buffer because it is shared
+let b = a            // value copy; both are valid
+b.push(4)            // b changes, a does not
 
 let f = File.open("data.txt")?
 let g = f            // MOVE: File is affine
 // f.read(1)         // error M1001: `f` was moved into `g` here
 ```
+
+The target design makes the first copy O(1) with copy-on-write. The reference
+interpreter copies eagerly, so the copy is O(n); the observable value semantics
+are the same. See [IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md) and D4
+in [DECISIONS.md](../DECISIONS.md).
 
 **M-2.** `Copy` cannot be implemented by the user for a type that has a `Drop`
 implementation, and `Drop` cannot be implemented for a `Copy` type. This makes
@@ -149,27 +157,38 @@ arena ([03 §3.7](#patterns)). This is a real restriction; see
 order, every `defer` executed in that scope and the destructor of every local
 that is still owned, in reverse order of establishment. Fields drop in reverse
 declaration order. Panics, `throw`, `return` and cancellation all run the same
-sequence (the "cleanup ladder"), because errors in Morrow are *returns*, not
-unwinding ([04](04-errors.md)).
+sequence (the "cleanup ladder"), because errors in Morrow are *propagated
+failure signals*, not unwinding ([04](04-errors.md)).
 
 ### Iteration and mutation
 
 `for item in items` binds an immutable **copy** of each element. Writing to the
 loop binding is an error (`cannot assign through an immutable binding`), so a
 statement such as `for item in items { item.value += 1 }` cannot silently look
-like a mutation. To change an element, assign through its place:
+like a mutation. To change an element, use `for mut` (implemented for `List` and
+fixed arrays) or assign through its place:
 
 ```morrow
+for mut item in items {
+    item.value += 1
+}
+
 for index in 0..items.len() {
     items[index].value += 1
 }
 ```
 
-Map iteration yields `(key, value)` pairs as copies for the same reason.
-Adding or removing elements while a loop runs does not change the snapshot the
-loop is walking; a structural change is visible only to code that runs after
-the loop. This is copy-on-write value semantics, not iterator invalidation.
-There is no mutable element iterator in the implemented language.
+`for mut item in items` needs a mutable place. The loop variable is a place, not
+a live alias: after each pass, including `continue`, `break`, `return` and error
+propagation, its value is written back to that element. A structural change to
+the iterated collection is rejected statically (M030); a length change that
+reaches the runtime panics instead of skipping or repeating an element.
+
+Map iteration yields `(key, value)` pairs as copies and is read-only; so are
+`Range` and `Text` iteration. Adding or removing elements while an immutable
+`for` runs does not change the snapshot the loop is walking; a structural change
+is visible only to code that runs after the loop. This is value semantics, not
+iterator invalidation.
 
 ### Why `mut T` and not `&mut T`
 
@@ -190,17 +209,19 @@ programmer typed.
 
 ## 3.4 Copy-on-write and value semantics
 
-`Text`, `List`, `Map`, `Set` are **copy-on-write**: their handle has a
-reference count, copying is O(1), and mutation checks the count.
+In the target design, `Text`, `List`, `Map` and `Set` are **copy-on-write**:
+their handle has a reference count, copying is O(1), and mutation checks the
+count. The reference interpreter copies eagerly (see the gap note below).
 
 - Count == 1: mutate in place, no copy. This is the common case and the
   compiler makes it commoner with uniqueness analysis (`M-15`).
 - Count > 1: copy the buffer, then mutate. The copy is O(n), visible in the
   type system only as "this was shared".
 
-**M-15.** Uniqueness analysis: a local that was never copied is statically
-unique; `List.in(arena)` is unique by construction; a value passed as `mut T` is
-unique for the duration. In all three cases the runtime check is elided.
+**M-15 (design-only).** Uniqueness analysis: a local that was never copied is
+statically unique; `List.in(arena)` is unique by construction; a value passed as
+`mut T` is unique for the duration. In all three cases the runtime check is
+elided. The interpreter does not implement it.
 
 **M-16.** Refcount atomicity is a **static property of the type**: a type's
 counts are atomic exactly when the type is `shareable` (M-22), which is known
@@ -217,6 +238,12 @@ to think about ownership at every call. Morrow chooses the beginner-correct
 default and gives `mut T`, `move`, arenas, and `Box` to remove the cost where it
 matters ([18](18-progressive.md) measures the difference in code, not in
 nanoseconds).
+
+**Implementation gap.** The reference interpreter has no copy-on-write storage
+and no uniqueness analysis (`M-15`); assignment and argument passing deep-copy
+containers. The design above is the target, not a claim about today's runtime.
+The interpreter's observable behaviour is still value semantics, and the
+checker's copy rules follow it.
 
 ## 3.5 Regions in practice
 

@@ -1,9 +1,10 @@
 # 24 — Final evaluation
 
-Status: **design-time estimate**. Nothing here is measured; no implementation
-exists. Scores are judgements against the thirteen criteria in the brief, on a
-1–5 scale, with the reasoning and the cost that produced them. A perfect score
-would be a red flag, so there are none.
+Status: **design-time estimate**. The v0.2 reference interpreter exists for a
+subset of the language, but nothing here is a benchmark or a user study: the
+scores judge the target design, not the current interpreter. They are against the
+thirteen criteria in the brief, on a 1–5 scale, with the reasoning and the cost
+that produced them. A perfect score would be a red flag, so there are none.
 
 ## 24.1 Scorecard
 
@@ -18,7 +19,7 @@ would be a red flag, so there are none.
 | Expressiveness | **4.0** | Records, sums, traits, closures, generics, contracts; no HKT, no inheritance, no user effects |
 | Concurrency | **4.5** | Structured, race-free, no colouring, deterministic replay; stack-per-task and cancellation-safety discipline cost something |
 | Interoperability | **3.5** | C is excellent, C++ is generated shims, managed runtimes go through embedding; no transparent interop |
-| Tooling | **4.0** | Designed as one integrated toolchain with strong diagnostics; unbuilt, so the score is for design quality only |
+| Tooling | **4.0** | One integrated toolchain is designed; only the CLI and interpreter are built, so the score is for design quality |
 | Portability | **4.5** | One language across kernel, embedded, native, Wasm, script; Wasm tasks and GPU delayed |
 | Security | **4.5** | Capability-typed authority, secure defaults, OS sandbox mapping, reproducible builds; supply chain is mitigated, not solved |
 | Maintainability | **4.0** | Editions, semantic interface hashing, no feature flags, spec-first; 47 keywords and a sizable feature surface are a long-term risk |
@@ -65,8 +66,9 @@ information.
 ### Type safety — 4.5
 
 Local bidirectional inference with mandatory parameter types gives excellent
-errors and fast checking. Sums are exhaustive; `Option` replaces null; error sets
-are typed and widened explicitly. Invariance avoids variance puzzles.
+errors and fast checking. Sums are exhaustive; `Option` replaces null; failure
+is typed and checked at every call through declared error sets, while `Result`
+stays an explicit value. Invariance avoids variance puzzles.
 
 Missing the top score: no HKT (so container abstraction is per-type), no
 dependent types (so value-indexed invariants are runtime checks), and refinement
@@ -169,8 +171,10 @@ compiler's queries, task-aware debugging, deterministic replay, profiling that
 understands allocations and regions, and diagnostics specified down to the
 rendered text.
 
-The score is 4, not 5, because **none of it exists yet**, and because the
-diagnostic quality bar (every error code with a rendered-text test, every fix-it
+The reference CLI, checker, interpreter and diagnostics exist. The formatter,
+linter, LSP, debugger, profiler and package manager do not. The score is 4, not
+5, because most of the surface is still design, and because the diagnostic
+quality bar (every error code with a rendered-text test, every fix-it
 machine-applicable) is expensive to sustain as features land. A language's
 tooling is as good as its worst common error, and that is a moving target.
 
@@ -219,8 +223,9 @@ promise, not yet a track record.
    guarantees.
 2. **Memory as one abstraction.** Regions unify borrows, arenas, GC and foreign
    memory, and arena allocation is safe and checked.
-3. **Error handling without a second universe.** `throws` ≡ `Result` is simple,
-   cheap on both paths, and composable.
+3. **Error handling without a second universe.** Typed failure propagation keeps
+   `throws` visible and does not wrap every call, while `Result` stays available
+   as an ordinary value. Both paths are returns, not unwinding.
 4. **Authority as a type.** Capabilities make security a signature-level
    property, and the same set drives the OS sandbox.
 5. **Concurrency without colouring**, with race freedom and deterministic replay.
@@ -246,7 +251,8 @@ promise, not yet a track record.
 
 - **The borrow checker's long tail.** The first 90% of code is fine; the last 10%
   (graphs, caches, self-reference, callbacks that re-enter) needs the three
-  escapes and a chapter of teaching. No design has solved this; Morrow narrows it.
+  escapes and a chapter of teaching. The v0.2 checker has only parameter modes and
+  direct-root alias checks; the real analysis is still a target.
 - **Proving the annotation-rate claim.** It is the central empirical bet
   ([00 §0.9](00-vision.md#09-what-would-make-this-design-wrong)) and only a prototype can settle it.
 - **Making `realtime` credible.** No unbounded primitives is necessary, not
@@ -266,10 +272,10 @@ with better performance". Its memory model is the most novel part and the most
 likely to need revision; its error and capability models are the safest bets; its
 tooling promises are the largest debt.
 
-If the prototype meets the five gates in
+If the implementation reaches the five gates in
 [00 §0.9](00-vision.md#09-what-would-make-this-design-wrong), it will be a language a beginner can learn,
 an application developer can ship in, and a systems programmer can drop into
-without leaving. If it misses them, the fallback in
+without leaving. The reference interpreter is the first step, not that result. If it misses them, the fallback in
 [20 §20.11](20-evolution.md#2011-what-we-would-do-if-the-thesis-fails) is a smaller
 language with the same error model and capabilities — still worth building, and
 honestly labelled.

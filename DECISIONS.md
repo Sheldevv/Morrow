@@ -12,13 +12,15 @@ the dot line is indented deeper than the line the expression started on. A match
 arm at the same indentation starts a new arm. Regression tests:
 `parses_struct_enum_and_match`, all example programs.
 
-## D2 — `throws` calls produce `Result` values
+## D2 — A throwing call produces its plain type
 
-A call to a function whose signature has `throws E` has type `Result<T, E>`
-inside the checker. `?` unwraps it and checks that `E` is declared by the
-caller. `catch` binds the error. This follows `spec/04 E-1` ("they are the same
-type") and makes `match f() { .Ok(v) => ... }` work. A function whose `throws`
-set is empty returns `T` directly.
+A call to `fn f(...) -> T throws E` has type `T`. Failure is a typed signal: the
+interpreter raises it, and the checker requires `E` to be in the caller's
+`throws` set or to be handled by an enclosing `catch` (`E022`). `?` on such a
+call is a pass-through; it does not manufacture a `Result`. `Result<T, E>`
+remains a separate explicit value type for functions that choose to return a
+failure as data. `?` on a `Result` unwraps it and checks its error set. `catch`
+handles both a raised error and an `Err` value.
 
 ## D3 — Views are parameter modes in 0.1
 
@@ -110,9 +112,10 @@ Those need the real borrow checker and are documented as incomplete.
 
 ## D16 — Multi-error `catch` bindings are opaque
 
-`catch` over `throws A, B` binds the error value, but `match` on it with typed
-variant patterns is not implemented; the binding can be printed or passed to a
-function. Single-error sets and `Option`/`Result` match normally.
+`catch` over `throws A, B` binds a value of type `ErrorSet {A, B}`, but `match`
+on it with typed variant patterns is not implemented; the binding can be
+printed, compared or passed to a function. A single-error set binds that enum
+type and matches normally, as do `Option` and `Result`.
 
 ## D17 — Object keys are spellings, never a type switch
 
@@ -143,7 +146,8 @@ an explicit `null` gives `None` for ordinary option types and
 | `x \|> .m(a)` | `x.m(a)` |
 
 The value is the first argument, except in the leading-dot form, where it is the
-receiver. Precedence: `catch` > `|>` > `??`. `|>` is left-associative.
+receiver. From tightest to loosest the operators are `??`, then `|>`, then
+`catch`. `|>` is left-associative.
 
 ## D20 — Records convert only at a typed boundary
 
@@ -153,26 +157,37 @@ conversion is not a cast: there is no runtime choice among types with the same
 shape. Methods from `extend Point` also resolve on a structural record with the
 same fields; this is method lookup, not nominal identity.
 
-## D21 — Iteration binds copies
+## D21 — Immutable iteration binds copies; `for mut` writes back
 
 `for item in collection` binds an immutable copy. Writes to the binding are
 `M020` errors. A change to the collection needs a place such as
 `items[index].field = value`. Because the loop holds copies, a structural change
-during iteration cannot invalidate it.
+during immutable iteration cannot invalidate it.
 
-## D22 — `shape` is not in v1
+`for mut item in collection` is implemented for `List` and fixed arrays. The
+iterable must be a mutable place (`var` binding or `mut` parameter). The loop
+variable is a mutable place; its value is written back to the element after
+every pass, including `continue`, `break`, `return` and error propagation. A
+map, range or text is read-only iteration. Writing the collection root while it
+is iterated is `M030`; a length change at run time is a panic, because it would
+make the index meaningless.
 
-The grammar has no `shape` declaration and the parser rejects it. Inline
-anonymous record types cover the use case. A future addition is possible; it is
-not a synonym for `type` and must not be documented as implemented.
+## D22 — `shape` and inline record types are not in v1
+
+The grammar has no `shape` declaration and the parser rejects it. An inline
+record type in a signature, such as `fn f() -> { x: Int }`, is also not v0.2
+syntax; write a named `type` or let the structural record type be inferred. A
+future addition is possible; neither form is a synonym for `type`, and neither
+must be documented as implemented.
 
 ## D23 — `catch` handles thrown errors and Err results
 
 A call declared `throws` raises a signal on failure and returns its plain value
 on success. A call returning `Result` produces a value. `catch` handles both, so
 `Int.parse(text) catch { 0 }` and `parse(text) catch (e) { 0 }` agree. `?`
-unwraps a `Result` and passes a plain value through, because a `throws` call has
-already raised its error.
+unwraps a `Result`; on `.Err(e)` it raises `e` itself, not the `Result`. It
+passes a throwing call's plain value through, because that call has already
+raised its own error.
 
 ## D24 — JSON is one public type
 
@@ -180,3 +195,16 @@ already raised its error.
 `Json.encode`, `Json.decode<T>` and `Json.Null` are the whole construction and
 output surface. `encode` and `stringify` share one encoder; the two names make
 the intent clear. `Value` is not public and is not used in the specification.
+Duplicate keys are rejected by the parser with a `JsonError`; later-wins and
+first-wins would make two conforming parsers disagree. Numbers retain their
+source lexeme, and a standalone `None` and `Some(Json.Null)` both encode as
+`null`, so that representation is deliberately not round-trip injective.
+
+## D25 — Function types carry their error set
+
+`fn(A) -> T throws E` is a complete type. A function value with a subset of the
+expected errors is accepted where a wider set is expected (`S-11`); parameters
+and return types are invariant in v0.2. Calling through a function value checks
+its error set exactly like a direct call. There is no `Into`/`From` automatic
+conversion in v0.2: a caller that declares the callee's errors in its own
+`throws` list widens the set explicitly.

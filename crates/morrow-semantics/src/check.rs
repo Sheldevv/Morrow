@@ -59,12 +59,11 @@ pub struct FnSig {
 }
 
 impl FnSig {
+    /// A call to a `throws` function has its ordinary return type. Failure is a
+    /// propagated signal, not a `Result` value; `Result` stays an explicit type
+    /// that a function can choose to return.
     pub fn call_type(&self) -> Ty {
-        if self.errors.is_empty() {
-            self.ret.clone()
-        } else {
-            Ty::result(self.ret.clone(), self.errors.clone())
-        }
+        self.ret.clone()
     }
 }
 
@@ -111,6 +110,12 @@ struct Checker<'a> {
     pure: bool,
     loop_depth: usize,
     labels: Vec<String>,
+    /// Greater than zero while the inner expression of a `catch` is checked:
+    /// its failures are handled by that catch.
+    caught: usize,
+    /// Roots of collections under an active `for mut`: writing the collection
+    /// itself would invalidate the iteration.
+    iter_roots: Vec<String>,
 }
 
 impl<'a> Checker<'a> {
@@ -134,6 +139,8 @@ impl<'a> Checker<'a> {
             pure: false,
             loop_depth: 0,
             labels: Vec::new(),
+            caught: 0,
+            iter_roots: Vec::new(),
         }
     }
 
@@ -716,10 +723,32 @@ impl<'a> Checker<'a> {
                 Ty::Array(Box::new(self.resolve_type(inner)), *length)
             }
             TypeKind::Slice(inner) => Ty::Slice(Box::new(self.resolve_type(inner))),
-            TypeKind::Function { params, ret, .. } => Ty::Function(
-                params.iter().map(|t| self.resolve_type(t)).collect(),
-                Box::new(self.resolve_type(ret)),
-            ),
+            TypeKind::Function {
+                params,
+                ret,
+                throws,
+            } => {
+                let mut errors = BTreeSet::new();
+                for error in throws {
+                    match self.resolve_type(error) {
+                        Ty::Named(name)
+                            if self.enums.contains_key(&name) || is_builtin_error(&name) =>
+                        {
+                            errors.insert(name);
+                        }
+                        other => self.error(
+                            "E020",
+                            format!("`throws` requires an enum error type, found `{other}`"),
+                            error.span,
+                        ),
+                    }
+                }
+                Ty::Function(
+                    params.iter().map(|t| self.resolve_type(t)).collect(),
+                    Box::new(self.resolve_type(ret)),
+                    errors,
+                )
+            }
             TypeKind::Dyn(_) => {
                 self.error(
                     "T091",
@@ -870,6 +899,21 @@ impl<'a> Checker<'a> {
         if self.record_fits_struct(actual, expected) {
             return;
         }
+        // A function that can fail with fewer errors is usable where a wider
+        // error set is expected (spec 02 S-11). Parameters and result stay
+        // invariant in v0.2.
+        if let (
+            Ty::Function(actual_params, actual_ret, actual_errors),
+            Ty::Function(expected_params, expected_ret, expected_errors),
+        ) = (actual, expected)
+        {
+            if actual_params == expected_params
+                && actual_ret == expected_ret
+                && actual_errors.is_subset(expected_errors)
+            {
+                return;
+            }
+        }
         self.error(
             "T030",
             format!("expected `{expected}`, found `{actual}`"),
@@ -951,6 +995,8 @@ impl<'a> Checker<'a> {
         self.pure = sig.pure;
         self.loop_depth = 0;
         self.labels.clear();
+        self.caught = 0;
+        self.iter_roots.clear();
         for param in &sig.params {
             self.declare(&param.name, param.ty.clone(), param.mode == Mode::Write);
         }
@@ -1056,6 +1102,17 @@ impl<'a> Checker<'a> {
                 self.declare(name, target, true);
             }
             StmtKind::Assign { place, op, value } => {
+                if let Some(root) = place_root(place) {
+                    if self.iter_roots.iter().any(|active| active == &root) {
+                        self.error(
+                            "M030",
+                            format!(
+                                "`{root}` is being mutated while it is iterated; change the loop variable instead of the collection"
+                            ),
+                            place.span,
+                        );
+                    }
+                }
                 let place_ty = self.check_place(place);
                 let value_ty = self.check_expr(value, Some(&place_ty));
                 self.expect(&value_ty, &place_ty, value.span);
@@ -1151,6 +1208,81 @@ impl<'a> Checker<'a> {
                 self.error("T050", format!("unknown loop label `'{label}`"), span);
             }
         }
+    }
+
+    /// The error set an expression can raise. The binding of `catch` needs it
+    /// because a `throws` call now has its ordinary type, not a `Result`.
+    fn error_set_of(&self, expr: &Expr) -> BTreeSet<String> {
+        let mut errors = BTreeSet::new();
+        match &expr.kind {
+            ExprKind::Call { callee, .. } => {
+                if let ExprKind::Path(segments) = &callee.kind {
+                    if segments.len() == 1 {
+                        if let Some(sig) = self.fns.get(&segments[0]) {
+                            errors.extend(sig.errors.iter().cloned());
+                        } else if let Some(var) = self.lookup(&segments[0]) {
+                            if let Ty::Function(_, _, function_errors) = &var.ty {
+                                errors.extend(function_errors.iter().cloned());
+                            }
+                        }
+                    }
+                }
+            }
+            ExprKind::GenericCall { path, .. } => {
+                // `Json.decode<T>` and the other generic builtins return a
+                // `Result`, so `catch` reads their type directly.
+                let _ = path;
+            }
+            ExprKind::MethodCall { receiver, name, .. } => {
+                if let Some(ty) = self.expr_types.get(&receiver.span.start) {
+                    if let Some(sig) = self.methods.get(&(ty.base_name(), name.clone())) {
+                        errors.extend(sig.errors.iter().cloned());
+                    }
+                }
+            }
+            ExprKind::Try(inner) => {
+                errors.extend(self.error_set_of(inner));
+            }
+            ExprKind::Unsafe(block) => {
+                if let Some(tail) = &block.tail {
+                    errors.extend(self.error_set_of(tail));
+                }
+            }
+            ExprKind::Throw(value) => {
+                if let Some(Ty::Named(name)) = self.expr_types.get(&value.span.start) {
+                    errors.insert(name.clone());
+                }
+            }
+            ExprKind::If {
+                then_block,
+                else_branch,
+                ..
+            }
+            | ExprKind::IfLet {
+                then_block,
+                else_branch,
+                ..
+            } => {
+                if let Some(tail) = &then_block.tail {
+                    errors.extend(self.error_set_of(tail));
+                }
+                if let Some(branch) = else_branch {
+                    errors.extend(self.error_set_of(branch));
+                }
+            }
+            ExprKind::Block(block) => {
+                if let Some(tail) = &block.tail {
+                    errors.extend(self.error_set_of(tail));
+                }
+            }
+            ExprKind::Match { arms, .. } => {
+                for arm in arms {
+                    errors.extend(self.error_set_of(&arm.body));
+                }
+            }
+            _ => {}
+        }
+        errors
     }
 
     fn check_throw(&mut self, value: &Expr, span: Span) {
@@ -1319,7 +1451,7 @@ impl<'a> Checker<'a> {
             | Ty::Bytes
             | Ty::Range
             | Ty::Capability(_)
-            | Ty::Function(_, _)
+            | Ty::Function(_, _, _)
             | Ty::ErrorSet(_)
             | Ty::Slice(_)
             | Ty::Json
@@ -2056,16 +2188,51 @@ impl<'a> Checker<'a> {
             }
             ExprKind::For {
                 label,
+                mutable,
                 pattern,
                 iter,
                 body,
             } => {
                 let iter_ty = self.check_expr(iter, None);
                 let element_ty = self.iter_element_type(&iter_ty, iter.span);
+                if *mutable {
+                    match &iter_ty {
+                        Ty::List(_) | Ty::Array(_, _) => {}
+                        other => self.error(
+                            "T034",
+                            format!(
+                                "`for mut` needs a `List` or a fixed array, found `{other}`; iterate a map, range or text by value"
+                            ),
+                            iter.span,
+                        ),
+                    }
+                    if !matches!(pattern.kind, PatternKind::Binding { .. }) {
+                        self.error(
+                            "T034",
+                            "`for mut` binds one name; destructuring would make the write-back ambiguous",
+                            pattern.span,
+                        );
+                    }
+                    if !self.is_mutable_place(iter) {
+                        self.error(
+                            "M020",
+                            "`for mut` needs a mutable place, such as a `var` collection or a `mut` parameter",
+                            iter.span,
+                        );
+                    }
+                }
                 self.enter_loop(label.as_deref(), |checker| {
                     checker.push_scope();
-                    checker.check_pattern(pattern, &element_ty, false);
+                    checker.check_pattern(pattern, &element_ty, *mutable);
+                    if *mutable {
+                        if let Some(root) = place_root(iter) {
+                            checker.iter_roots.push(root.to_string());
+                        }
+                    }
                     checker.check_block(body, Some(&Ty::Unit));
+                    if *mutable {
+                        checker.iter_roots.pop();
+                    }
                     checker.pop_scope();
                 });
                 Ty::Unit
@@ -2075,7 +2242,7 @@ impl<'a> Checker<'a> {
                 params, ret, body, ..
             } => {
                 let expected_params = match expected {
-                    Some(Ty::Function(params, _)) => Some(params),
+                    Some(Ty::Function(params, _, _)) => Some(params),
                     _ => None,
                 };
                 let mut param_types = Vec::new();
@@ -2102,7 +2269,7 @@ impl<'a> Checker<'a> {
                 }
                 let ret_ty = if let Some(ret) = ret {
                     self.resolve_type(ret)
-                } else if let Some(Ty::Function(_, expected_ret)) = expected {
+                } else if let Some(Ty::Function(_, expected_ret, _)) = expected {
                     (**expected_ret).clone()
                 } else {
                     Ty::Unknown
@@ -2115,21 +2282,27 @@ impl<'a> Checker<'a> {
                     ret_ty
                 };
                 self.pop_scope();
-                Ty::Function(param_types, Box::new(final_ret))
+                // A closure has no `throws` clause, so its error set is empty.
+                Ty::Function(param_types, Box::new(final_ret), BTreeSet::new())
             }
             ExprKind::Try(inner) => {
                 let ty = self.check_expr(inner, None);
                 match ty {
                     Ty::Result(inner, errors) => {
-                        for error in &errors {
-                            if !self.errors.contains(error) {
-                                self.error(
-                                    "E022",
-                                    format!(
-                                        "`{error}` is not in this function's error set; add `throws {error}` or use `catch`"
-                                    ),
-                                    expr.span,
-                                );
+                        // A `?` inside the expression of an enclosing `catch`
+                        // is handled by that `catch`; only a `?` in its body
+                        // propagates past the handler.
+                        if self.caught == 0 {
+                            for error in &errors {
+                                if !self.errors.contains(error) {
+                                    self.error(
+                                        "E022",
+                                        format!(
+                                            "`{error}` is not in this function's error set; add `throws {error}` or use `catch`"
+                                        ),
+                                        expr.span,
+                                    );
+                                }
                             }
                         }
                         *inner
@@ -2142,13 +2315,21 @@ impl<'a> Checker<'a> {
                         );
                         Ty::Unknown
                     }
+                    // A call declared `throws` already propagates its failure,
+                    // so `?` passes its ordinary value through. Anything that
+                    // cannot fail has no error to propagate and is rejected.
                     other => {
-                        self.error(
-                            "T030",
-                            format!("`?` needs a `Result`, found `{other}`"),
-                            expr.span,
-                        );
-                        Ty::Unknown
+                        let errors = self.error_set_of(inner);
+                        if errors.is_empty() {
+                            self.error(
+                                "T030",
+                                "`?` needs a `Result` or a call that can fail",
+                                expr.span,
+                            );
+                            Ty::Unknown
+                        } else {
+                            other
+                        }
                     }
                 }
             }
@@ -2157,32 +2338,30 @@ impl<'a> Checker<'a> {
                 binding,
                 block,
             } => {
+                // Failures raised while the inner expression runs are handled
+                // here, so they need not be in the function's error set.
+                self.caught += 1;
                 let ty = self.check_expr(inner, None);
-                match ty {
-                    Ty::Result(inner_ty, errors) => {
-                        let binding_ty = if errors.len() == 1 {
-                            Ty::Named(errors.iter().next().cloned().unwrap_or_default())
-                        } else {
-                            Ty::ErrorSet(errors)
-                        };
-                        self.push_scope();
-                        self.declare(binding, binding_ty, false);
-                        let block_ty = self.check_block(block, expected);
-                        self.pop_scope();
-                        if block_ty == Ty::Never {
-                            *inner_ty
-                        } else {
-                            self.unify(*inner_ty, block_ty, expr.span)
-                        }
-                    }
-                    other => {
-                        self.error(
-                            "T030",
-                            format!("`catch` needs a `Result`, found `{other}`"),
-                            expr.span,
-                        );
-                        Ty::Unknown
-                    }
+                self.caught -= 1;
+                let (inner_ty, errors) = match &ty {
+                    Ty::Result(inner_ty, errors) => ((**inner_ty).clone(), errors.clone()),
+                    other => (other.clone(), self.error_set_of(inner)),
+                };
+                let binding_ty = if errors.len() == 1 {
+                    Ty::Named(errors.iter().next().cloned().unwrap_or_default())
+                } else if errors.is_empty() {
+                    Ty::Unknown
+                } else {
+                    Ty::ErrorSet(errors)
+                };
+                self.push_scope();
+                self.declare(binding, binding_ty, false);
+                let block_ty = self.check_block(block, expected);
+                self.pop_scope();
+                if block_ty == Ty::Never {
+                    inner_ty
+                } else {
+                    self.unify(inner_ty, block_ty, expr.span)
                 }
             }
             ExprKind::Return(value) => {
@@ -2236,6 +2415,15 @@ impl<'a> Checker<'a> {
             }
             if let Some(ty) = self.consts.get(name) {
                 return ty.clone();
+            }
+            // A function is a first-class value. Its error set is part of the
+            // function type, so a later call cannot lose it.
+            if let Some(sig) = self.fns.get(name) {
+                return Ty::Function(
+                    sig.params.iter().map(|param| param.ty.clone()).collect(),
+                    Box::new(sig.ret.clone()),
+                    sig.errors.clone(),
+                );
             }
             self.error("T011", format!("unknown name `{name}` in this scope"), span);
             return Ty::Unknown;
@@ -2473,6 +2661,11 @@ impl<'a> Checker<'a> {
                         return Ty::Named(name.clone());
                     }
                 }
+                // A local variable may hold a function value; call it with
+                // the same rules as any other function-typed callee.
+                if let Some(callee_ty) = self.lookup(name).map(|var| var.ty.clone()) {
+                    return self.check_function_value_call(callee_ty, args, span);
+                }
                 self.error("T011", format!("unknown function `{name}`"), span);
                 return Ty::Unknown;
             }
@@ -2513,12 +2706,31 @@ impl<'a> Checker<'a> {
             return Ty::Unknown;
         }
         let callee_ty = self.check_expr(callee, None);
-        if let Ty::Function(params, ret) = callee_ty {
+        self.check_function_value_call(callee_ty, args, span)
+    }
+
+    /// Check a call through a function-typed value. The error set travels with
+    /// the type, so a stored throwing function still reports its errors.
+    fn check_function_value_call(&mut self, callee_ty: Ty, args: &[Arg], span: Span) -> Ty {
+        if let Ty::Function(params, ret, errors) = callee_ty {
+            if self.caught == 0 {
+                for error in &errors {
+                    if !self.errors.contains(error) {
+                        self.error(
+                            "E022",
+                            format!(
+                                "`{error}` is not in this function's error set; add `throws {error}` or use `catch`"
+                            ),
+                            span,
+                        );
+                    }
+                }
+            }
             if params.len() != args.len() {
                 self.error(
                     "T031",
                     format!(
-                        "closure needs {} argument(s), found {}",
+                        "function value needs {} argument(s), found {}",
                         params.len(),
                         args.len()
                     ),
@@ -2608,6 +2820,15 @@ impl<'a> Checker<'a> {
             let Some(root) = place_root(&args[arg_index].value) else {
                 continue;
             };
+            if self.iter_roots.iter().any(|active| active == &root) {
+                self.error(
+                    "M030",
+                    format!(
+                        "`{root}` is passed as a write view while it is iterated; the views would alias"
+                    ),
+                    args[arg_index].value.span,
+                );
+            }
             for (other_index, other) in args.iter().enumerate() {
                 if other_index == arg_index {
                     continue;
@@ -2639,6 +2860,19 @@ impl<'a> Checker<'a> {
                 span,
             );
         }
+        if self.caught == 0 {
+            for error in &sig.errors {
+                if !self.errors.contains(error) {
+                    self.error(
+                        "E022",
+                        format!(
+                            "`{error}` is not in this function's error set; add `throws {error}` or use `catch`"
+                        ),
+                        span,
+                    );
+                }
+            }
+        }
         let offset = if skip_self { 1 } else { 0 };
         if sig.params.len() < offset {
             self.error(
@@ -2652,8 +2886,10 @@ impl<'a> Checker<'a> {
         // Map each argument to a parameter index.
         let mut assigned: Vec<Option<usize>> = vec![None; params.len()];
         let mut next_positional = 0usize;
+        let mut seen_named = false;
         for (arg_index, arg) in args.iter().enumerate() {
             let index = if let Some(name) = &arg.name {
+                seen_named = true;
                 match params.iter().position(|p| p.name == *name) {
                     Some(index) => Some(index),
                     None => {
@@ -2666,6 +2902,13 @@ impl<'a> Checker<'a> {
                     }
                 }
             } else {
+                if seen_named {
+                    self.error(
+                        "T031",
+                        "a positional argument cannot follow a named argument; name it or move it before",
+                        arg.value.span,
+                    );
+                }
                 while next_positional < params.len() && assigned[next_positional].is_some() {
                     next_positional += 1;
                 }
@@ -3058,12 +3301,16 @@ impl<'a> Checker<'a> {
                     self.error("T031", "`sortBy` takes one key function", span);
                 }
                 let key_ty = if let Some(arg) = args.first() {
-                    let expected = Ty::Function(vec![(**element).clone()], Box::new(Ty::Unknown));
+                    let expected = Ty::Function(
+                        vec![(**element).clone()],
+                        Box::new(Ty::Unknown),
+                        BTreeSet::new(),
+                    );
                     self.check_expr(&arg.value, Some(&expected))
                 } else {
                     Ty::Unknown
                 };
-                if let Ty::Function(_, ret) = &key_ty {
+                if let Ty::Function(_, ret, _) = &key_ty {
                     if !ret.is_ordered() && **ret != Ty::Unknown {
                         self.error(
                             "T030",
@@ -3088,10 +3335,14 @@ impl<'a> Checker<'a> {
                 if args.len() != 1 {
                     self.error("T031", "`sortedBy` takes one key function", span);
                 }
-                let expected = Ty::Function(vec![(**element).clone()], Box::new(Ty::Unknown));
+                let expected = Ty::Function(
+                    vec![(**element).clone()],
+                    Box::new(Ty::Unknown),
+                    BTreeSet::new(),
+                );
                 if let Some(arg) = args.first() {
                     let key_ty = self.check_expr(&arg.value, Some(&expected));
-                    if let Ty::Function(_, ret) = &key_ty {
+                    if let Ty::Function(_, ret, _) = &key_ty {
                         if !ret.is_ordered() && **ret != Ty::Unknown {
                             self.error(
                                 "T030",
@@ -3107,13 +3358,17 @@ impl<'a> Checker<'a> {
                 if args.len() != 1 {
                     self.error("T031", "`map` takes one function", span);
                 }
-                let expected = Ty::Function(vec![(**element).clone()], Box::new(Ty::Unknown));
+                let expected = Ty::Function(
+                    vec![(**element).clone()],
+                    Box::new(Ty::Unknown),
+                    BTreeSet::new(),
+                );
                 let f_ty = args
                     .first()
                     .map(|arg| self.check_expr(&arg.value, Some(&expected)))
                     .unwrap_or(Ty::Unknown);
                 match f_ty {
-                    Ty::Function(_, ret) => Ty::list(*ret),
+                    Ty::Function(_, ret, _) => Ty::list(*ret),
                     _ => Ty::list(Ty::Unknown),
                 }
             }
@@ -3121,10 +3376,14 @@ impl<'a> Checker<'a> {
                 if args.len() != 1 {
                     self.error("T031", "`filter` takes one predicate", span);
                 }
-                let expected = Ty::Function(vec![(**element).clone()], Box::new(Ty::Bool));
+                let expected = Ty::Function(
+                    vec![(**element).clone()],
+                    Box::new(Ty::Bool),
+                    BTreeSet::new(),
+                );
                 if let Some(arg) = args.first() {
                     let f_ty = self.check_expr(&arg.value, Some(&expected));
-                    if let Ty::Function(_, ret) = &f_ty {
+                    if let Ty::Function(_, ret, _) = &f_ty {
                         self.expect(ret, &Ty::Bool, arg.value.span);
                     }
                 }
@@ -3297,6 +3556,19 @@ impl<'a> Checker<'a> {
             }
             _ => return None,
         };
+        if is_mut {
+            if let Some(root) = place_root(receiver) {
+                if self.iter_roots.iter().any(|active| active == &root) {
+                    self.error(
+                        "M030",
+                        format!(
+                            "`{root}` is being structurally changed while it is iterated; change the loop variable instead"
+                        ),
+                        span,
+                    );
+                }
+            }
+        }
         if is_mut && !self.is_mutable_place(receiver) && !self.is_temporary(receiver) {
             self.error(
                 "M020",
@@ -3479,7 +3751,23 @@ impl<'a> Checker<'a> {
         }
         let mut key_ty = key_expected.unwrap_or(Ty::Unknown);
         let mut value_ty = value_expected.unwrap_or(Ty::Unknown);
+        let mut seen_keys = HashSet::new();
         for (key, value) in entries {
+            // `map { "a": 1, "a": 2 }` would create two entries with one key,
+            // so it is rejected like a duplicate JSON key.
+            let key_label = match &key.kind {
+                ExprKind::Int(value) => Some(value.to_string()),
+                _ => literal_text(key),
+            };
+            if let Some(label) = key_label {
+                if !seen_keys.insert(label.clone()) {
+                    self.error(
+                        "T030",
+                        format!("duplicate map key `{label}`; a map has one value per key"),
+                        key.span,
+                    );
+                }
+            }
             let this_key = self.check_expr(key, None);
             if !matches!(this_key, Ty::Text | Ty::Int) {
                 self.error(
@@ -3922,10 +4210,151 @@ fn main() {
 }
 "#;
         let result = check_source(source);
+        // `Text.read` does not exist: capability access is spelled `fs.readText`.
         assert!(
-            has_error(&result, "T032") || has_error(&result, "T030"),
+            has_error(&result, "T011") || has_error(&result, "T032"),
             "{:?}",
             result.diagnostics
         );
+    }
+
+    #[test]
+    fn a_throwing_call_needs_its_error_in_the_caller() {
+        let source = r#"
+enum AppError { Bad }
+fn fail() throws AppError { throw AppError.Bad }
+fn main() { fail() }
+"#;
+        let result = check_source(source);
+        assert!(has_error(&result, "E022"), "{:?}", result.diagnostics);
+    }
+
+    #[test]
+    fn a_throwing_call_is_caught_by_catch_without_an_error_set() {
+        let source = r#"
+enum AppError { Bad }
+fn fail() throws AppError { throw AppError.Bad }
+fn main() { fail() catch (e) { print(e) } }
+"#;
+        let result = check_source(source);
+        assert!(
+            !result.diagnostics.iter().any(|d| d.is_error()),
+            "{:?}",
+            result.diagnostics
+        );
+    }
+
+    #[test]
+    fn a_function_value_keeps_its_error_set() {
+        let source = r#"
+enum AppError { Bad }
+fn fail() throws AppError { throw AppError.Bad }
+fn main() {
+    let f: fn() -> Unit throws AppError = fail
+    f() catch {}
+}
+"#;
+        let result = check_source(source);
+        assert!(
+            !result.diagnostics.iter().any(|d| d.is_error()),
+            "{:?}",
+            result.diagnostics
+        );
+    }
+
+    #[test]
+    fn a_narrower_throwing_function_fits_a_wider_function_type() {
+        let source = r#"
+enum AppError { Bad }
+enum OtherError { Worse }
+fn fail() throws AppError { throw AppError.Bad }
+fn takes(f: fn() -> Unit throws AppError, OtherError) {
+    f() catch {}
+}
+fn main() {
+    takes(fail)
+}
+"#;
+        let result = check_source(source);
+        assert!(
+            !result.diagnostics.iter().any(|d| d.is_error()),
+            "{:?}",
+            result.diagnostics
+        );
+    }
+
+    #[test]
+    fn try_needs_a_fallible_expression_and_a_catch_covers_its_inside() {
+        let plain = check_source("fn main() {\n    let x = 1?\n}\n");
+        assert!(has_error(&plain, "T030"), "{:?}", plain.diagnostics);
+
+        let covered = check_source(
+            "enum AppError { Bad }\nfn parse() -> Result<Int, AppError> { return .Err(AppError.Bad) }\nfn main() {\n    let x = (parse()?) catch (e) { 0 }\n    print(x)\n}\n",
+        );
+        assert!(
+            !covered.diagnostics.iter().any(|d| d.is_error()),
+            "{:?}",
+            covered.diagnostics
+        );
+    }
+
+    #[test]
+    fn unsupported_items_and_bad_variadic_markers_are_errors() {
+        for source in [
+            "trait T { }\nfn main() { }\n",
+            "extern \"C\" { }\nfn main() { }\n",
+            "static V: Int = 1\nfn main() { }\n",
+            "fn f(.x: Int) { }\nfn main() { }\n",
+        ] {
+            let parsed = morrow_syntax::parse_program(source);
+            assert!(
+                parsed.diagnostics.iter().any(|d| d.is_error()),
+                "{source}\n{:?}",
+                parsed.diagnostics
+            );
+        }
+    }
+
+    #[test]
+    fn a_positional_argument_cannot_follow_a_named_one() {
+        let result = check_source(
+            "fn add(a: Int, b: Int) -> Int = a + b\nfn main() {\n    print(add(a: 1, 2))\n}\n",
+        );
+        assert!(has_error(&result, "T031"), "{:?}", result.diagnostics);
+    }
+
+    #[test]
+    fn a_map_literal_rejects_duplicate_keys() {
+        let result =
+            check_source("fn main() {\n    let scores = map { \"Ada\": 1, \"Ada\": 2 }\n}\n");
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("duplicate map key")),
+            "{:?}",
+            result.diagnostics
+        );
+    }
+
+    #[test]
+    fn mutable_iteration_rejects_a_map_and_an_immutable_place() {
+        let map = check_source(
+            "fn main() {\n    var scores = map { \"a\": 1 }\n    for mut entry in scores { entry = (\"a\", 2) }\n}\n",
+        );
+        assert!(has_error(&map, "T034"), "{:?}", map.diagnostics);
+
+        let frozen = check_source(
+            "fn main() {\n    let items = [1]\n    for mut item in items { item += 1 }\n}\n",
+        );
+        assert!(has_error(&frozen, "M020"), "{:?}", frozen.diagnostics);
+    }
+
+    #[test]
+    fn mutable_iteration_rejects_a_structural_change() {
+        let source =
+            "fn main() {\n    var items = [1]\n    for mut item in items { items.push(item) }\n}\n";
+        let result = check_source(source);
+        assert!(has_error(&result, "M030"), "{:?}", result.diagnostics);
     }
 }

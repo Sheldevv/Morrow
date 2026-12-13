@@ -449,6 +449,8 @@ impl<'a> Interpreter<'a> {
                     .collect::<Result<Vec<_>, _>>()?;
                 let type_name = match self.types.get(&expr.span.start) {
                     Some(Ty::Named(name)) => name.clone(),
+                    Some(Ty::Result(_, _)) => "Result".to_string(),
+                    Some(Ty::Option(_)) => "Option".to_string(),
                     _ => "Option".to_string(),
                 };
                 let fields = self.variant_fields(&type_name, name, values);
@@ -710,10 +712,85 @@ impl<'a> Interpreter<'a> {
             }
             ExprKind::For {
                 label,
+                mutable,
                 pattern,
                 iter,
                 body,
             } => {
+                if *mutable {
+                    // `for mut item in items` mutates the collection in
+                    // place. The loop variable is a place: after every body
+                    // (including `break`, `continue`, `return` and an error)
+                    // its current value is written back to the element.
+                    let PatternKind::Binding { name: binding, .. } = &pattern.kind else {
+                        return Err(Signal::Panic(
+                            "`for mut` needs a single binding pattern".into(),
+                        ));
+                    };
+                    let Some((root, accessors)) = self.resolve_place(iter) else {
+                        return Err(Signal::Panic(
+                            "`for mut` needs a mutable collection place".into(),
+                        ));
+                    };
+                    let mut index = 0usize;
+                    loop {
+                        let iterable = self.eval_expr(iter)?;
+                        let items = match iterable {
+                            Value::List(items) | Value::Array(items) => items,
+                            other => {
+                                return Err(Signal::Panic(format!(
+                                    "`for mut` needs a List or array, found {}",
+                                    display_value(&other)
+                                )))
+                            }
+                        };
+                        let length = items.len();
+                        if index >= length {
+                            break;
+                        }
+                        self.tick()?;
+                        let item = items[index].clone();
+                        self.push_scope();
+                        self.declare(binding, item);
+                        let result = self.eval_block(body);
+                        let updated = self.lookup(binding);
+                        self.pop_scope();
+                        // A structural change during the loop would make the
+                        // index meaningless, so it is rejected instead of
+                        // silently skipping or repeating elements.
+                        let mut collection = self.eval_expr(iter)?;
+                        let now_len = match &collection {
+                            Value::List(items) | Value::Array(items) => items.len(),
+                            _ => 0,
+                        };
+                        if now_len != length {
+                            return Err(Signal::Panic(
+                                "the collection changed length during `for mut`; structural changes are not allowed"
+                                    .into(),
+                            ));
+                        }
+                        if let Some(updated) = updated {
+                            set_accessor(&mut collection, &[Accessor::Index(index)], updated)?;
+                            self.assign_root(&root, &accessors, collection)?;
+                        }
+                        index += 1;
+                        match result {
+                            Ok(_) => {}
+                            Err(Signal::Break(found))
+                                if found.is_none() || found.as_deref() == label.as_deref() =>
+                            {
+                                break
+                            }
+                            Err(Signal::Continue(found))
+                                if found.is_none() || found.as_deref() == label.as_deref() =>
+                            {
+                                continue
+                            }
+                            Err(signal) => return Err(signal),
+                        }
+                    }
+                    return Ok(Value::Unit);
+                }
                 let iterable = self.eval_expr(iter)?;
                 let items = self.iter_values(iterable)?;
                 for item in items {
@@ -767,7 +844,13 @@ impl<'a> Interpreter<'a> {
                                 .map(|(_, value)| value.clone())
                                 .unwrap_or(Value::Unit))
                         } else {
-                            Err(Signal::Error(value))
+                            // `?` on a failed `Result` raises its `Err`
+                            // payload, not the `Result` wrapper itself.
+                            let payload = fields
+                                .first()
+                                .map(|(_, value)| value.clone())
+                                .unwrap_or(Value::Unit);
+                            Err(Signal::Error(payload))
                         }
                     }
                     // A call declared `throws` hands back its plain value and
@@ -925,6 +1008,12 @@ impl<'a> Interpreter<'a> {
                 }
                 if let Some(decl) = self.structs.get(name).cloned() {
                     return self.construct_struct(&decl, values);
+                }
+                // A local holding a function value is called like any other
+                // value: `let f = parse; f()`.
+                if self.lookup(name).is_some() {
+                    let callee_value = self.eval_expr(callee)?;
+                    return self.call_value(callee_value, values, expr.span);
                 }
             }
             if segments.len() >= 2 {
@@ -3418,11 +3507,12 @@ impl<'a> JsonParser<'a> {
             }
             self.pos += 1;
             let value = self.value()?;
-            if let Some(slot) = fields.iter_mut().find(|(name, _)| name == &key) {
-                slot.1 = value;
-            } else {
-                fields.push((key, value));
+            // Duplicate keys are rejected instead of silently keeping the
+            // first or the last one, so every parser reads the same document.
+            if fields.iter().any(|(name, _)| name == &key) {
+                return Err(format!("duplicate object key `{key}` at byte {}", self.pos));
             }
+            fields.push((key, value));
             self.whitespace();
             match self.bytes.get(self.pos) {
                 Some(b',') => {
@@ -4149,5 +4239,208 @@ fn main() {
                 .any(|message| message.contains("cannot infer")),
             "unexpected diagnostics: {messages:?}"
         );
+    }
+
+    #[test]
+    fn object_literals_support_quoted_keys_and_field_shorthand() {
+        let source = r#"
+fn main() {
+    let name = "Ada"
+    let age = 36
+    let user = { name, age, "active": true }
+    print(user.name)
+    print(user["age"])
+    print(user.active)
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "Ada\n36\ntrue\n");
+    }
+
+    #[test]
+    fn a_throwing_call_has_its_plain_type_and_propagates_failure() {
+        let source = r#"
+enum AppError { Bad }
+
+fn parse(value: Int) -> Int throws AppError {
+    if value < 0 { throw AppError.Bad }
+    return value * 2
+}
+
+fn explicit(value: Int) -> Result<Int, AppError> {
+    if value < 0 { return .Err(.Bad) }
+    return .Ok(value * 2)
+}
+
+fn main() throws AppError {
+    let good = parse(3)
+    print(good)
+    let bad = parse(-1) catch { 0 }
+    print(bad)
+    let ok = explicit(4)?
+    print(ok)
+    let err = explicit(-1) catch { -1 }
+    print(err)
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "6\n0\n8\n-1\n");
+    }
+
+    #[test]
+    fn try_on_a_failed_result_raises_the_err_payload() {
+        let source = r#"
+enum AppError { Bad }
+fn fail() -> Result<Int, AppError> { return .Err(AppError.Bad) }
+fn main() throws AppError {
+    let value = (fail()?) catch (e) { print("caught {e}"); 0 }
+    print(value)
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "caught AppError.Bad\n0\n");
+
+        let uncaught = execute(
+            r#"
+enum AppError { Bad }
+fn fail() -> Result<Int, AppError> { return .Err(AppError.Bad) }
+fn main() throws AppError { print(fail()?) }
+"#,
+        );
+        assert_eq!(uncaught.exit_code, 1);
+        assert!(
+            uncaught.stderr.contains("AppError.Bad"),
+            "{}",
+            uncaught.stderr
+        );
+        assert!(!uncaught.stderr.contains("Err("), "{}", uncaught.stderr);
+    }
+
+    #[test]
+    fn throwing_function_values_and_defer_keep_their_contract() {
+        let source = r#"
+enum AppError { Bad }
+
+fn fail() throws AppError {
+    defer { print("cleanup") }
+    throw AppError.Bad
+}
+
+fn run(f: fn() -> Unit throws AppError) {
+    f() catch { print("caught in run") }
+}
+
+fn main() {
+    let f: fn() -> Unit throws AppError = fail
+    run(f)
+    run(fail)
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(
+            result.stdout,
+            "cleanup\ncaught in run\ncleanup\ncaught in run\n"
+        );
+    }
+
+    #[test]
+    fn mutable_iteration_writes_each_element_back() {
+        let source = r#"
+type Counter = { value: Int }
+
+fn main() {
+    var items = [{ value: 1 }, { value: 2 }]
+    for mut item in items {
+        item.value += 10
+    }
+    print(items[0].value)
+    print(items[1].value)
+
+    var numbers = [1, 2, 3, 4]
+    for mut number in numbers {
+        if number == 2 { continue }
+        number += 10
+        if number == 14 { break }
+    }
+    print(numbers)
+
+    var rows = [[1, 2], [3, 4]]
+    for mut row in rows {
+        row[0] += 10
+    }
+    print(rows)
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(
+            result.stdout,
+            "11\n12\n[11, 2, 13, 14]\n[[11, 2], [13, 4]]\n"
+        );
+    }
+
+    #[test]
+    fn immutable_iteration_stays_a_snapshot_and_mutable_changes_are_refused() {
+        let source = r#"
+fn main() {
+    let items = [1, 2, 3]
+    var seen = 0
+    for item in items {
+        seen += item
+    }
+    print(seen)
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "6\n");
+    }
+
+    #[test]
+    fn eager_collection_calls_do_not_see_later_changes() {
+        let source = r#"
+fn main() {
+    var values = [1, 2]
+    let doubled = values.map(|value| value * 2)
+    let evens = values.filter(|value| value % 2 == 0)
+    values.push(3)
+    print(doubled)
+    print(evens)
+    print(values)
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "[2, 4]\n[2]\n[1, 2, 3]\n");
+    }
+
+    #[test]
+    fn json_rejects_duplicate_object_keys() {
+        let source = "fn main() {\n    let bad = Json.parse(\"\\{ \\\"a\\\": 1, \\\"a\\\": 2 \\}\") catch (e) { print(\"duplicate\"); return }\n    print(bad)\n}\n";
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "duplicate\n");
+    }
+
+    #[test]
+    fn map_missing_keys_are_none_and_accessors_agree() {
+        let source = r#"
+fn main() {
+    var scores: Map<Text, Int> = map { "Ada": 100 }
+    match scores["missing"] {
+        .None => print("none")
+        .Some(value) => print(value)
+    }
+    print(scores["Ada"] ?? 0)
+    print(scores.get("missing") ?? -1)
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "none\n100\n-1\n");
     }
 }

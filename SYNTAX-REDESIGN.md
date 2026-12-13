@@ -1,20 +1,18 @@
 # Morrow — syntax and data system redesign
 
-Status: **design proposal, revision 2.** Not a specification change. Not
-implemented.
+Status: **design record, revision 3. Implemented in the v0.2 reference
+toolchain.** This document explains the reasoning and the rejected alternatives;
+it is not the normative language. [spec/](spec/) and
+[spec/grammar.ebnf](spec/grammar.ebnf) are normative, and
+[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) is the support matrix.
 
-Revision 2 corrects the data model, the nominal/structural question, JSON
-missing-value semantics, JSON error propagation, `Option` serialisation, the
-grammar delta, JSON number precision, pipeline semantics and the repository
-notes. §11 lists every correction and why it was needed.
+Revision 3 corrects the consistency review: throwing calls, record conversion,
+Option/JSON null, iteration and mutation, `shape`, precedence, enum payloads and
+the grammar. §11 lists every correction and why it was needed.
 
-What this document is not:
-
-- It is not the language. `spec/` still describes v0.1, and the compiler still
-  parses only v0.1.
-- It is not a claim of support. Programs in this document do not run today.
-  The runnable examples are `examples/`; the proposed ones are
-  `examples/proposed/`, and they are labelled as proposals.
+The runnable programs are the 26 files in [examples/](examples), checked by
+[examples/manifest.tsv](examples/manifest.tsv). There is no proposal directory;
+the supported sketches were promoted and the rest stay design text here.
 
 ---
 
@@ -29,7 +27,9 @@ The specification is unusually complete. The parts that matter for syntax:
   never a mutable variable. This is the best decision in the language.
 - Value semantics. `Text`, `List`, `Map` copy in O(1) by copy-on-write;
   products copy when every field is copyable.
-- `throws E` **is** `Result<T, E>`. One error type, not two.
+- `throws E` is typed failure propagation. A throwing call has its ordinary
+  value on success and a checked failure signal on error. `Result<T, E>` stays
+  an explicit value type, not a second spelling of every call.
 - Capabilities (`Fs`, `Net`, `Clock`, `Args`) are parameters. Authority cannot
   be forged.
 - Effects (`alloc`, `suspend`, `block`, `panic`, `unsafe`) are inferred and can
@@ -56,7 +56,7 @@ user generics, modules, concurrency, regions, FFI or native code.
 | `List.of(...)` / `Map.new()` | A constructor call for the most common data in programming | `let shapes: List<Shape> = List.of(...)` |
 | Annotation to create an empty container | The annotation exists only to feed inference | `var counts: Map<Text, Int> = Map.new()` |
 | Four spellings of "make a value" | `Point { x: 1 }`, `Shape.Circle(1)`, `Port(3)`, `List.of(1)` | `spec/17` |
-| `.collect()` after every lazy call | The beginner learns a word that means "now" | `people.filter(..).collect()` |
+| A lazy adapter plus `.collect()` | The beginner learns a word that means "now" | the old `filter(..).collect()` surface; v0.2 is eager |
 
 ### 1.4 The opportunity and the risk
 
@@ -210,7 +210,9 @@ keystrokes as B, with none of the glyph overload.
 
 ## 3. Evaluation
 
-Scores 1 (poor) to 5 (excellent). "v0.1" is the current language, as a baseline.
+Scores 1 (poor) to 5 (excellent). "v0.1" is the historical baseline; revision 3
+is the current direction and is implemented by the reference interpreter as
+recorded in [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md).
 
 | Criterion | A Plain | B Expressive | C Balanced | v0.1 |
 |---|---|---|---|---|
@@ -531,7 +533,9 @@ while let .Some(item) = queue.pop() {
 }
 ```
 
-Change: `0..n` is exclusive. Everything else is unchanged.
+Change: `0..n` is exclusive. `while let`, `enumerate()` and `for mut` in this
+sketch are direction text: v0.2 implements `if let`, `for mut`, and range
+iteration, but not `while let` or `enumerate()`.
 
 ### 4.15 Pattern matching
 
@@ -902,10 +906,12 @@ fn main() throws JsonError {
 }
 ```
 
-Note the `?` after `decode` and after `encode`. Both can fail, and a throwing
-call produces a `Result` value that must be propagated or caught. Revision 1
-wrote `return Json.decode<User>(text)` without it, which would return a
-`Result` where `User` was promised.
+Note the `?` after `decode` and after `encode`. Both return an explicit
+`Result<_, JsonError>`, so `?` unwraps or propagates them. This is the explicit
+`Result` path, not the `throws` path: a `throws` function call has its ordinary
+type and raises a failure signal. Revision 1 wrote
+`return Json.decode<User>(text)` without `?`, which would return a `Result`
+where `User` was promised.
 
 Sequence inside `decode<User>`:
 
@@ -998,8 +1004,9 @@ The rule to teach: **parse at the edge, then use types.**
 
 ## 6. Real programs
 
-Every program below is Direction C with the corrected model. They do not run
-today; they are the read-through target. `examples/proposed/` holds the files.
+Every program below is Direction C with the corrected model. The snippets are
+design sketches unless a paragraph says they are current; the executable set is
+[`examples/`](examples), listed in `examples/manifest.tsv`.
 
 ### 6.1 Hello, world
 
@@ -1727,127 +1734,25 @@ Inherited unchanged: `program`, `item`, `visibility`, `attribute`, `use_decl`,
 
 ### 7.2 The delta
 
+The normative grammar is [spec/grammar.ebnf](spec/grammar.ebnf). This section
+lists only the forms that differ from v0.1; do not copy a second grammar here.
+
 ```ebnf
-(* ---------- declarations ---------- *)
-
-type_decl      = "type" ident [ "<" generic_params ">" ] "=" type_body ;
-type_body      = record_type                          (* nominal product *)
-               | "distinct" type
-               | type ;
-
-record_type    = "{" [ field { "," field } [ "," ] ] "}" ;
-field          = { attribute } visibility? ident ":" type [ "=" expr ] ;
-
-(* ---------- types ---------- *)
-
-type           = type_atom [ "?" ] ;                  (* T? is Option<T> *)
-
-type_atom      = "view" type
-               | "mut" type
-               | "dyn" bounds
-               | "fn" "(" [ type { "," type } ] ")" [ "->" type ]
-                 [ "throws" type { "," type } ] [ "pure" ]
-               | "(" [ type { "," type } ] ")"
-               | "[" type ";" expr "]"
-               | "[" type "]"                          (* slice, behind a view *)
-               | record_type                           (* anonymous shape *)
-               | path [ "<" type_args ">" ] ;
-
-(* ---------- parameters ---------- *)
-
-param          = [ "move" ] ident ":" param_type
-               | "..." ident ":" type
-               | "..." type ;
-param_type     = type | "mut" type ;                  (* "view T" is a type_atom *)
-
-(* ---------- expressions ---------- *)
-
-expr           = catch_expr ;
-
-catch_expr     = pipe_expr { "catch" [ "(" ident [ ":" type ] ")" ] block } ;
-
-pipe_expr      = coalesce_expr { "|>" pipe_target } ;   (* left-associative *)
-
-pipe_target    = path [ "<" type_args ">" ] [ "(" [ args ] ")" ]   (* f, f(a), Mod.f(a) *)
-               | path "." ident [ "(" [ args ] ")" ]               (* obj.m, obj.m(a) *)
-               | "." ident [ "(" [ args ] ")" ] ;                  (* .m(a): method on the value *)
-
-coalesce_expr  = or_expr [ "??" or_expr ] ;            (* right-associative *)
-or_expr        = and_expr { "||" and_expr } ;
-and_expr       = cmp_expr { "&&" cmp_expr } ;
-cmp_expr       = bitor_expr [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" | "is" ) bitor_expr ] ;
-bitor_expr     = bitxor_expr { "|" bitxor_expr } ;
-bitxor_expr    = bitand_expr { "^" bitand_expr } ;
-bitand_expr    = shift_expr { "&" shift_expr } ;
-shift_expr     = range_expr { ( "<<" | ">>" ) range_expr } ;
-range_expr     = additive [ ( ".." | "..=" ) additive ] ;
-additive       = multiplicative { ( "+" | "-" ) multiplicative } ;
-multiplicative = cast_expr { ( "*" | "/" | "%" ) cast_expr } ;
-cast_expr      = unary { "as" type } ;
-unary          = ( "-" | "!" | "~" | "*" ) unary | postfix ;
-postfix        = primary { call_suffix | index_suffix | field_suffix | "?" } ;
-
-call_suffix    = "(" [ args ] ")" ;
-index_suffix   = "[" expr "]" ;
-field_suffix   = "." ident [ "(" [ args ] ")" ] ;
-args           = arg { "," arg } [ "," ] ;
-arg            = [ ident ":" ] expr ;
-
-primary        = literal
-               | "(" [ expr { "," expr } ] ")"
-               | list_literal
-               | repeat_literal
-               | object_literal
-               | map_literal
-               | path [ "<" type_args ">" ] "(" [ args ] ")"
-               | path object_literal
-               | "." ident [ "(" [ args ] ")" ]
-               | closure
-               | "if" [ "let" pattern "=" ] expr block [ "else" ( block | if_expr ) ]
-               | "match" expr "{" { match_arm } "}"
-               | "loop" block
-               | "while" [ "let" pattern "=" ] expr block
-               | "for" pattern "in" expr block
-               | "scope" [ ident ] block
-               | "spawn" block
-               | "region" ident block
-               | "unsafe" block
-               | "return" [ expr ]
-               | "throw" expr
-               | "break" [ "'" ident ] [ expr ]
-               | "continue" [ "'" ident ]
-               | block ;
-
-list_literal   = "[" [ expr { "," expr } [ "," ] ] "]" ;
-repeat_literal = "[" expr ";" expr "]" ;
-
-object_literal = "{" [ field_init { "," field_init } [ "," ] ] "}" ;
-field_init     = object_key ":" expr ;
-object_key     = ident | STRING ;
-
-map_literal    = "map" "{" [ map_entry { "," map_entry } [ "," ] ] "}" ;
-map_entry      = map_key ":" expr ;
-map_key        = STRING | INT ;
-
-index_suffix   = "[" expr "]" ;                        (* expr may be a range *)
-
-match_arm      = pattern [ "if" expr ] "=>" ( expr | block ) [ "," ] ;
-
-pattern        = "_"
-               | literal | range_pattern
-               | ident [ "@" pattern ]
-               | "." ident [ "(" [ pattern { "," pattern } ] ")" ]
-               | path "." ident [ "(" [ pattern { "," pattern } ] ")" ]
-               | "(" pattern { "," pattern } ")"
-               | "[" [ pattern { "," pattern } ] [ "," ".." [ ident ] ] "]"
-               | "{" [ field_pattern { "," field_pattern } ] [ "," ".." ] "}"
-               | path "{" [ field_pattern { "," field_pattern } ] [ "," ".." ] "}"
-               | path "(" [ pattern { "," pattern } ] ")" ;
-field_pattern  = ident [ ":" pattern ] ;
-range_pattern  = literal ( ".." | "..=" ) literal ;
+(* New or changed forms; everything else is in spec/grammar.ebnf. *)
+object_literal = "{" [ field_init { ","? field_init } [ ","? ] ] "}" ;
+field_init     = ident [ ":" expr ]           (* bare name is shorthand *)
+               | STRING ":" expr ;
+map_literal    = "map" "{" [ map_entry { ","? map_entry } [ ","? ] ] "}" ;
+map_entry      = expr ":" expr ;                (* Text or Int key *)
+pipe_target    = path [ "<" type_args ">" ] [ "(" [ args ] ")" ]
+               | "." ident [ "(" [ args ] ")" ] ;
+for_stmt       = "for" [ "mut" ] pattern "in" expr block ;
+type           = type_atom [ "?" ] ;            (* T? is Option<T> *)
 ```
 
-Item kinds do not gain `shape_decl`; revision 3 removed `shape` from v1. `type_decl` keeps the nominal meaning.
+`shape`, `is`, `spawn`, `while let` and inline record types are not in the
+v0.2 grammar. A record type exists only as the body of `type Name = { ... }`.
+The grammar is authoritative when this document disagrees.
 
 ### 7.3 Object literal versus block
 
@@ -1857,14 +1762,14 @@ The two uses of `{` are decided by position and two tokens of lookahead:
 |---|---|---|
 | value position | `}` | empty object literal |
 | value position | `ident` `:` or `STRING` `:` | object literal |
+| value position | `ident` `,` or `ident` `}` | object literal with field shorthand |
 | value position | anything else | block expression |
 | statement position | any | block |
 
 "Value position" means after `=`, `(`, `,`, `return`, `=>`, `:` in a field, an
 array element, an argument, and similar. A leading `{` at the start of a
-statement is always a block. This removes the ambiguity completely, and it is
-why the proposal gives up the `{ name }` shorthand: it would need a third rule.
-Write `{ name: name }`.
+statement is always a block. Field shorthand is supported: `{ name, age }` means
+`{ name: name, age: age }`. A quoted key always needs `: value`.
 
 `path object_literal` (`Point { x: 1 }`) is the declared-type construction, and
 it is distinguished by the path before the brace, as in v0.1.
@@ -1894,8 +1799,10 @@ No literal silently becomes another kind.
 - Evaluation order is left to right: the left operand, then the right target's
   receiver, then its other arguments, then the call. A pipeline's steps are
   evaluated in written order, one at a time.
-- A step that throws returns a `Result` value; the pipe does not propagate it.
-  Write `x |> parse catch (e) { ... }`, or `(x |> parse)?`.
+- A step that `throws` raises its failure signal through the pipe; the pipe does
+  not catch it. Write `x |> parse catch (e) { ... }` to handle it at the end. A
+  step returning an explicit `Result` yields that value; use `?` or `catch`
+  where it belongs.
 
 ### 7.7 Operator table
 
@@ -1905,11 +1812,14 @@ Unchanged from §4.5. `..` replaces `..<`.
 
 | Not syntax | Because |
 |---|---|
-| `x |> .map(...)` | Allowed by revision 3: the piped value is the method receiver, not an extra argument |
 | `map { 1.5: "a" }` | Map keys are `Text` or integer; document the limit |
-| `{ name }` shorthand | It would make `{` ambiguous with a block |
 | `[1, "a"]` without a type | The element type must unify; use `Json` or an enum |
 | `obj[runtimeKey]` on a record | A record has no runtime field set |
+| `fn f() -> { x: Int }` | Inline record types are not in v0.2; name the type |
+| `x is T` | `is` is not in v0.2; use `match` |
+
+`x |> .map(...)` is supported: the piped value is the method receiver, not an
+extra argument.
 
 ---
 
@@ -1921,7 +1831,7 @@ the current file sizes: parser 2.9k lines, checker 3.3k, interpreter 2.6k.
 | Layer | Change | Size |
 |---|---|---|
 | Lexer | `view` keyword, `map` prefix, `\|>`; map `..<` to `..` with a diagnostic | S |
-| AST | object literal, map literal, anonymous record type, `shape`, `view` type, `T?`, pipe, optional `catch` binding | M |
+| AST | object literal with shorthand, map literal, `view` type, `T?`, pipe, `for mut`, optional `catch` binding | M |
 | Parser | the rules in §7.3–§7.6; explicit type arguments on a path call | M |
 | Checker | structural shapes, exact-shape conversion, nominal declared types, map/record access resolution, `Json` built-ins, literal-to-`Json`, views renamed | L |
 | Interpreter | record values as ordered fields, map literals, `Json` value and codec, `view` as the parameter mode | M |
@@ -1944,8 +1854,8 @@ that must be tested before any code is written.
 because every language that added a pipe also added a placeholder, a partial
 application or a curried standard library, and those are three new concepts.
 
-The proposal keeps the pipe and refuses all three: the right side is a call,
-the value is its first argument, and nothing is curried.
+Revision 3 keeps the pipe and refuses all three: the right side is a call, the
+value is its first argument, and nothing is curried.
 
 ### 9.2 Pipe versus a call
 
@@ -1961,8 +1871,10 @@ style per chain. This is a style rule, not a semantic one.
 ### 9.3 Evaluation and errors
 
 - Steps run left to right, one at a time.
-- A throwing step yields a `Result`; the pipe does not unwrap it. `x |> parse`
-  has type `Result<T, E>`, and `?` or `catch` is written where it belongs.
+- A throwing step raises its failure signal; `x |> parse` has type `T` when
+  `parse` returns `T`, and the caller must declare or catch the error. An
+  explicit `Result` step yields a `Result` value; use `?` or `catch` where it
+  belongs.
 - A panic inside a step ends the pipeline, like any other call.
 - No step runs after a step that panicked, and no step runs twice.
 
@@ -2093,7 +2005,7 @@ it is the receiver. See §11.7 for the authoritative rules.
 | 8 | `call_expr` was undefined in the grammar | Full delta with `pipe_target`, `object_literal`, `map_literal` and every production defined |
 | 9 | JSON numbers lost precision | Numbers store the lexeme; conversion is explicit and checked |
 | 10 | Pipe and eager-collection semantics were unstated | Precedence, associativity, insertion rule, evaluation order, error behaviour and the fusion rule are now specified |
-| 11 | Docs mixed proposed and runnable examples | `examples/` is v0.1 and runs; `examples/proposed/` is labelled and does not; commands in §11.3 were run |
+| 11 | Docs mixed proposed and runnable examples | Historical: the proposal directory was later promoted into `examples/` and removed; the current manifest is authoritative |
 | 12 | Test count disagreed between two places | One number, taken from an actual run (§11.3) |
 | 13 | Unknown consequences were stated as settled | §10 lists six decisions that still need a decision or a measurement |
 
@@ -2109,6 +2021,9 @@ it is the receiver. See §11.7 for the authoritative rules.
 8. Ranges: `..` exclusive, `..=` inclusive.
 9. Eager list operations with a defined per-element order.
 10. One pipe, call-only, first argument, no placeholders.
+11. Typed failure propagation for `throws`; `Result` is a separate explicit
+    value. Function types carry error sets.
+12. `for mut item in list` writes back; read-only iteration binds copies.
 
 ### 11.3 Repository state and commands (revision 3)
 
@@ -2124,10 +2039,11 @@ cargo test
 python3 tools/check_spec.py
 ```
 
-`examples/` uses the redesigned syntax and runs. `examples/v0.1/` keeps the old
-programs as history. `examples/proposed/` holds programs that show later design
-work; each one says it is a proposal. The exact results are in
-`IMPLEMENTATION_STATUS.md`.
+`examples/` has 26 current v0.2 programs and runs; their exact output is checked
+by `python3 tools/check_examples.py --historical`. `examples/v0.1/` keeps the 10
+old programs as history. There is no proposal directory: supported sketches were
+promoted, and the rest are design text in this document. The exact support
+matrix is in `IMPLEMENTATION_STATUS.md`.
 
 ### 11.4 Unresolved decisions
 
@@ -2145,13 +2061,15 @@ work; each one says it is a proposal. The exact results are in
 ### 11.5 Review report
 
 **What I changed.** The object model (records only, `map { }` for maps), the
-typing model (nominal `type`, structural anonymous shapes, exact-shape
+typing model (nominal `type`, structural anonymous records, exact-shape
 conversion), JSON access (`Json?`, `has`, typed accessors, `require`), JSON error
-propagation (contracts plus `?` in every example), `Option` serialisation (null
-by default, omission opt-in), the grammar (complete delta, no undefined
-production), JSON numbers (lexemes, explicit conversion), pipeline semantics
-(precedence, insertion, order, errors, fusion), and the repository notes
-(`examples/` back to v0.1, `examples/proposed/` labelled, test count checked).
+propagation (explicit `Result` plus `?` in every example), `Option` serialisation
+(omission for record fields), the grammar (one normative file), JSON numbers
+(lexemes, explicit conversion), pipeline semantics (precedence, insertion,
+order, errors, fusion), and the repository notes. This paragraph describes the
+revision-2 review; the proposal directory it mentions was later promoted and
+removed, and the current example set is `examples/` with
+`examples/manifest.tsv`.
 
 **Why.** Revision 1 let a quotation mark change a type, made a heterogeneous
 object impossible, replaced nominal types without weighing it, mixed up missing
@@ -2236,17 +2154,23 @@ never rounded; conversion is explicit.
 
 `for item in collection` binds an immutable copy of each element. A write to
 the binding is a checker error (`M020`); a write to a nested field of the copy
-is also an error. To change an element, use a place:
-`items[index].field += 1`. Structural changes during a loop do not affect the
-iteration sequence, which is fixed when the loop starts. Map iteration yields
-`(key, value)` copies in unspecified order; `sorted()` gives key order. There is
-no iterator invalidation because the loop holds copies.
+is also an error. Structural changes during a read-only loop do not affect the
+iteration sequence, which is fixed when the loop starts.
 
-#### F. `shape`
+`for mut item in collection` is implemented for a `List` or fixed array held in
+a mutable place. The loop variable is a mutable place; its value is written back
+after every pass, including `continue`, `break`, `return` and error propagation.
+Changing the collection's length in the body is `M030`, and a run-time length
+change is a panic. Map iteration yields `(key, value)` copies in unspecified
+order; `sorted()` gives key order. Map, range and text iteration are read-only.
 
-Removed from v1. It is not in the grammar, not parsed, and not mentioned as an
-implemented feature. Inline anonymous record types are the v1 structural tool.
-`shape` is a possible later addition, not a synonym for `type`.
+#### F. `shape` and inline record types
+
+`shape` is removed from v1. It is not in the grammar, not parsed, and not
+mentioned as an implemented feature. An inline record type in a signature is
+also not v0.2 syntax; a record type is written only as `type Name = { ... }`,
+while an anonymous record value keeps its inferred structural type. `shape` and
+inline record types are possible later additions, not synonyms for `type`.
 
 #### G. Precedence and associativity
 
@@ -2279,7 +2203,10 @@ declaration: `Shape.Circle(1.0)`, `Shape.Rect { width: 1.0, height: 2.0 }`,
 #### Implementation status
 
 Implemented and tested: pipeline forms and precedence, record conversion and
-structural methods, Option/JSON null policy, one JSON API, iteration copies,
-enum payload forms, `view` parameter modes and read-view write rejection. Not
-implemented: `shape`, traits, monomorphised generic functions, region/lifetime
-checking, and the native backends. See `IMPLEMENTATION_STATUS.md`.
+structural methods, field shorthand, Option/JSON null policy, one JSON API,
+immutable iteration and `for mut`, the typed throwing model (calls have their
+plain type; function types carry errors), enum payload forms, `view` parameter
+modes and read-view write rejection. Not implemented: `shape`, inline record
+types, `is`, traits, monomorphised generic functions, lazy iterators,
+region/lifetime checking, FFI and the native backends. See
+`IMPLEMENTATION_STATUS.md`.

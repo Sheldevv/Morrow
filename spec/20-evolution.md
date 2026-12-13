@@ -1,7 +1,9 @@
 # 20 — Evolution, compatibility and governance
 
 Status: **normative** for editions, semver and ABI policy; the governance model is
-a proposal.
+a proposal. The v0.2 reference interpreter is a single-file toolchain: it has no
+edition switch, package resolver or stable ABI yet. The policies here are the
+contract the implementation is being built against.
 
 ## 20.1 The problem
 
@@ -229,8 +231,9 @@ compile times, or error quality miss the gates in
    public boundaries (closer to Rust, keeping the unified error and capability
    models).
 2. **Keep the profiles** but narrow them to `core`/`system`/`app`.
-3. **Keep `throws` ≡ `Result`, capabilities and the effect set** — these are the
-   parts with the least risk and the most distinct value.
+3. **Keep typed failure propagation (`throws` with error sets), explicit
+   `Result`, capabilities and the effect set** — these are the parts with the
+   least risk and the most distinct value.
 
 That order is written down so that a future team under pressure does not
 improvise. A design that does not say how it would retreat cannot be trusted to

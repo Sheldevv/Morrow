@@ -73,7 +73,7 @@ pub fn resolve_main_path(explicit: Option<&str>) -> Result<String, String> {
 }
 
 pub fn project_template(name: &str) -> String {
-    format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n")
+    format!("[package]\nname = \"{name}\"\nversion = \"0.2.0\"\n\n[dependencies]\n")
 }
 
 pub const HELLO_TEMPLATE: &str = "fn main() {\n    print(\"Hello from Morrow!\")\n}\n";

@@ -13,6 +13,12 @@ The reference interpreter does not sandbox `Fs` paths: the root restriction in
 §7.2 is design-only. Standard output is reached through `print`, not through a
 `Stdout` parameter.
 
+Fallible functions declare `throws E`; a call returns its ordinary value and
+propagates a typed failure. `Result<T, E>` is a separate explicit value type.
+The two share `catch` and error values, but a `throws` call is not a `Result`.
+Capability operations in the reference interpreter, such as `Fs.readText`, return
+`Result` today; use `?` or `catch` on them.
+
 ## 7.1 Two axes, not one
 
 Most "effect system" debates fail because they put two unrelated things on one
@@ -34,7 +40,8 @@ fn loadProfile(id: UserId, fs: Fs) -> Profile throws IOError {
     return Profile.parse(text)?
 }
 
-// Capability operations return Result; there is no ambient authority.
+// Fs operations return Result; there is no ambient authority. Other fallible
+// functions can declare `throws` and propagate a typed failure.
 fn saveNote(fs: Fs, args: Args) throws IOError {
     fs.writeText("out/note.txt", "hello")?
     let first = args.get(0) ?? ""
@@ -201,7 +208,8 @@ This is the `Fn`-bound story in Morrow: **purity is the only effect that
 propagates through generics; every other effect is absorbed as "maybe"**. Failure
 is the exception on the other side: `throws E` is part of the function type
 ([02 §2.3](02-types.md#function-types), [04 E-12a](04-errors.md#function-types-carry-error-sets)),
-so error sets do propagate precisely through generic code. It is a real limitation
+so error sets propagate precisely through function values. Generic functions over
+an error set are design-only in v0.2. It is a real limitation
 for `alloc`/`block`/`suspend`, not for errors. Full effect polymorphism (row variables and effect
 unification) is specified as future work in
 [22 §22.6](22-limitations.md#226-unresolved-decisions), with the risk that it makes

@@ -1,8 +1,8 @@
-// Temperature conversion, with a typed function and a list of readings.
+// Temperature conversion, with a typed function and an array of readings.
 fn celsiusToFahrenheit(celsius: Float) -> Float = celsius * 9.0 / 5.0 + 32.0
 
 fn main() {
-    let readings: List<Float> = List.of(0.0, 20.0, 37.0, 100.0)
+    let readings = [0.0, 20.0, 37.0, 100.0]
     for celsius in readings {
         let fahrenheit = celsiusToFahrenheit(celsius)
         print("{celsius} C = {fahrenheit} F")

@@ -36,10 +36,15 @@ let point: Point = raw            // exact match: converts at the typed boundary
 // let worse: Point = { x: 3, y: 4, z: 5 }  // error: extra `z`
 ```
 
-- A literal field may be written `x: 1` or `"x": 1`. The quotes are a spelling;
-  both produce a record, never a map.
+- A literal field may be written `x: 1`, `"x": 1`, or `x` (shorthand for
+  `x: x`). The quotes are a spelling; both produce a record, never a map.
+  Only a bare name can be shorthand, and `{ name }` is a record in expression
+  position; a block used as an expression is written with a statement inside.
 - Dot access `point.x` and a **fixed** text key `point["x"]` reach a field. A
   runtime key is an error on a record; use `Map` for that.
+- A record type is written only as the body of `type Name = { ... }`. An inline
+  structural type in a signature (`fn f() -> { x: Int }`) is **not** v0.2
+  syntax; give the type a name.
 - An `extend` method applies to a structural value when the receiver's field set
   matches the method's receiver type exactly. The method does not make the value
   nominal.
@@ -48,9 +53,10 @@ let point: Point = raw            // exact match: converts at the typed boundary
 - A record with no expected type keeps its structural type; printing or storing
   it never guesses a declared name.
 - JSON-shaped data uses the predeclared `Json` type, not a record and not a map.
-  `Json.parse` returns a `Json`; indexing it returns `Option<Json>`, where a
-  missing key is `.None` and an explicit JSON null is `.Some(Json.Null)`. There
-  is no public `Value` type. See [14](14-stdlib.md#146-json-the-worked-example).
+  `Json.parse` returns `Result<Json, JsonError>`; use `?` or `catch`. Indexing a
+  `Json` returns `Option<Json>`, where a missing key is `.None` and an explicit
+  JSON null is `.Some(Json.Null)`. There is no public `Value` type. See
+  [14](14-stdlib.md#146-json-the-worked-example).
 
 ```morrow
 pub type Vec2 = { pub x: Float, pub y: Float }

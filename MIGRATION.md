@@ -71,12 +71,55 @@ let email = user.email ?? "no email"
 There is one JSON API: `Json.parse`, `Json.stringify`, `Json.encode`,
 `Json.decode<T>`, `Json.Null`, and the accessors `has`, `text`, `int`, `float`,
 `bool`, `array`, `object`, `at`, `require`. The old lowercase `json.parse` and
-the `Value` type are gone.
+the `Value` type are gone. Duplicate object keys are rejected, not resolved by
+last-wins. Numbers keep their source spelling, so a large integer survives a
+round trip.
+
+## Throwing calls
+
+A call to a `throws` function has its ordinary return type, not `Result`. The
+failure is a signal that the caller must declare or catch:
+
+```morrow
+fn parsePort(text: view Text) -> Int throws ConfigError { ... }
+
+fn main() throws ConfigError {
+    let port = parsePort("8080")       // Int, not Result<Int, ConfigError>
+    let bad = parsePort("x") catch { 0 } // caught in place
+}
+```
+
+A function that does not declare `throws ConfigError` must use `catch`. `?` is
+only needed for an explicit `Result`; on a throwing call it is a harmless
+pass-through. `Result<T, E>` remains available as an ordinary explicit type:
+
+```morrow
+fn find(name: view Text) -> Result<User, LookupError> { ... }
+let user = find("Ada")?
+```
+
+Function values carry their error set: `fn() -> Unit throws ConfigError`. A
+function with fewer errors fits a wider function type; parameters and return
+types must match exactly. There is no automatic `Into`/`From` wrapping in v0.2:
+add the callee's error to the caller's `throws` list.
 
 ## Iteration
 
 `for item in items` binds an immutable copy. A write to the binding, or to a
-field of the copy, is an error. Change the collection through a place:
+field of the copy, is an error. Use `for mut` when the collection itself must
+change:
+
+```morrow
+for mut item in items {
+    item.value += 1
+}
+```
+
+`for mut` works on a `List` or a fixed array held in a mutable place. It writes
+each element back after the body, including `continue`, `break`, `return` and an
+error. A map, range or text is read-only iteration. Do not change the length of
+the collection inside the loop; that is rejected (`M030`) because it would make
+the index meaningless. A change through an index also works:
 
 ```morrow
 for index in 0..items.len() {
@@ -86,10 +129,11 @@ for index in 0..items.len() {
 
 ## Not supported yet
 
-`shape` was removed from v1. Traits, monomorphised generic functions, regions,
-a full borrow checker, modules and the native backend are not implemented.
-`morrow` reports this instead of pretending; see
-[`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md).
+`shape` was removed from v1, and an inline record type in a signature is not
+v0.2 syntax; use a named `type`. `is` is absent; use `match`. Traits,
+monomorphised generic functions, regions, a full borrow checker, lazy iterators,
+modules, FFI and the native backend are not implemented. `morrow` reports this
+instead of pretending; see [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md).
 
 ## What did not change
 

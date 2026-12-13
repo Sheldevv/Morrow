@@ -1,0 +1,35 @@
+// `for item in items` binds an immutable copy. `for mut item in items` is a
+// mutable place: the value is written back to the collection after every pass.
+type Counter = {
+    label: Text,
+    value: Int
+}
+
+fn main() {
+    var counters = [
+        Counter { label: "a", value: 1 },
+        Counter { label: "b", value: 2 }
+    ]
+
+    for mut counter in counters {
+        counter.value += 10
+    }
+    for counter in counters {
+        print("{counter.label}: {counter.value}")
+    }
+
+    var numbers = [1, 2, 3, 4]
+    for mut number in numbers {
+        if number % 2 == 0 {
+            continue
+        }
+        number *= 10
+    }
+    print(numbers)
+
+    var rows = [[1, 2], [3, 4]]
+    for mut row in rows {
+        row[0] += 100
+    }
+    print(rows)
+}

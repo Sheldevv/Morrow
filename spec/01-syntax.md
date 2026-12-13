@@ -8,8 +8,11 @@ spellings; new code uses `view T`, `T?` and `..`.
 
 [SYNTAX-REDESIGN.md](../SYNTAX-REDESIGN.md) holds the rationale for the change.
 [IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md) says which parts the
-reference compiler implements today; this chapter describes the language the
-compiler is converging on and marks design-only parts where they appear.
+reference compiler implements today. This chapter is normative for v0.2 and
+marks design-only parts where they appear. The reference interpreter implements
+the brace form, records, maps, `view`/`mut`, `T?`, ranges, pipelines, `for mut`,
+`Result` and typed failure propagation. Traits, user generics, regions, modules,
+FFI and the indent form are not implemented.
 
 ## 1.1 Source form
 
@@ -113,24 +116,30 @@ b"bytes" b"\x00\xff"
 
 ### 1.2 Keywords
 
-Reserved and unqualified (47 words):
+Reserved and unqualified (44 words):
 
 ```text
 as      break    catch    comptime  const     continue  defer    distinct
 dyn     else     enum     ensures   extend    extern    false    fn
-for     if       in       is        let       loop      match    move
-mut     pub      pure     region    requires  return    scope    self
-Self    spawn    static   throw     throws    trait     true     type
-unsafe  use      var      where     while     Unit
+for     if       in       let       loop      match     move     mut
+pub     pure     region   requires  return    scope     self     Self
+static  throw    throws   trait     true      type      unsafe   use
+var     where    while    Unit
 ```
 
 `Unit` is an ordinary name in the type namespace, listed here only because it is
-predeclared. `Json` is a predeclared nominal type, not a keyword. There are 46
-reserved words; the language has no contextual keywords.
+predeclared. `Json` is a predeclared nominal type, not a keyword. There are 43
+reserved words; the language has no contextual keywords. `map` is contextual:
+it starts a map literal only when `{` follows.
 
 Not in the language, by design: `class`, `interface`, `struct`, `record`,
 `async`, `await`, `yield`, `null`, `nil`, `try`, `finally`, `macro`, `impl`,
 `override`, `virtual`, `new`, `delete`, `goto`, `operator`, `template`.
+
+`is`, `spawn` and `shape` are **not** in v0.2. Use `match` instead of `is`; use
+`type` for a named product instead of `shape`. `static` is reserved, but the
+reference parser reports it as unsupported rather than accepting a declaration
+it cannot check.
 
 Each absence is defended in [21](21-tradeoffs.md). `impl` in particular is
 replaced by `extend`, because one conformance verb covers both adding methods
@@ -190,7 +199,10 @@ pub fn parsePort(text: view Text) -> Port throws ParseError {
 - `self` is an ordinary parameter name. The receiver is the parameter named
   `self`; see §1.6.
 - Contracts (`requires`, `ensures`) come after `where` and before the body; see
-  [04](04-errors.md#46-contracts).
+  [04](04-errors.md#46-contracts). They run at the function boundary.
+- Generic parameters (`fn f<T>(...)`) are parsed but not monomorphised in v0.2
+  (T090). The built-in `List`, `Map`, `Option` and `Result` are the generic types
+  that work.
 
 ### Constants and statics
 
@@ -202,11 +214,13 @@ static VERSION: Text = "1.0"                 // immutable, no initialisation cod
 static VISITS: Atomic<u64> = Atomic(0)       // interior-mutable, synchronised
 ```
 
-`const` initialisers are evaluated at compile time and inlined. `static` is a
-single allocation with a fixed address; it MUST be either immutable or a
-synchronised interior-mutability type (`Atomic`, `Mutex`, `Once`). A mutable
-static without synchronisation is a compile error, and there is no way to opt
-out except `unsafe`. This removes a whole class of data races by construction.
+`const` initialisers are evaluated at compile time and inlined. The `static`
+design below is **not implemented in v0.2**: the parser reports `static` as
+unsupported. A `static` is a single allocation with a fixed address; it MUST be
+either immutable or a synchronised interior-mutability type (`Atomic`, `Mutex`,
+`Once`). A mutable static without synchronisation is a compile error, and there
+is no way to opt out except `unsafe`. This removes a whole class of data races by
+construction.
 
 ### Types
 
@@ -237,6 +251,9 @@ type Predicate<T> = fn(view T) -> Bool
   only at a typed boundary and only when the field sets and field types match
   exactly. The conversion creates the nominal value; it is not a cast, and the
   anonymous value never gains nominal identity on its own.
+- A record type cannot be written inline in a signature. `fn f() -> { x: Int }`
+  is not v0.2 syntax; declare `type Point = { x: Int }` and write `-> Point`.
+  Inline anonymous record types are design-only and are not in the grammar.
 - `T?` is the readable spelling of `Option<T>`: `let port: Int? = .None`.
   `Option<Option<T>>` is rejected instead of collapsing two absences into one.
 - `distinct T` declares a newtype with the same representation as `T` and no
@@ -244,8 +261,9 @@ type Predicate<T> = fn(view T) -> Bool
   inside the defining module**; other modules use a declared constructor. This
   is how validation is enforced (`Port`, `Email`, `NonEmpty`).
 - Anything else after `=` is an alias.
-- Product types have value semantics: assignment copies. Copying a `Text` or
-  `List` inside is O(1) copy-on-write ([03 §3.4](03-memory.md#34-copy-on-write-and-value-semantics)).
+- Product types have value semantics: assignment copies. The target design
+  copies `Text` and `List` in O(1) with copy-on-write; the reference interpreter
+  copies eagerly, with the same observable value semantics ([03 §3.4](03-memory.md#34-copy-on-write-and-value-semantics)).
 - A product type with a field of a non-`Copy` type is itself non-`Copy`.
 
 ### Enums
@@ -291,7 +309,10 @@ pub trait Repository {
 ```
 
 Traits hold method signatures, default bodies, associated types and associated
-constants. They hold no fields. See [05](05-objects.md).
+constants. They hold no fields. See [05](05-objects.md). Trait declarations and
+conformance are **parsed but rejected** in v0.2 with P0102; `dyn` produces
+T091, and a generic function whose type parameters need runtime
+monomorphisation produces T090. Trait bodies above are design-only.
 
 ### Extensions and conformances
 
@@ -310,11 +331,13 @@ extend Circle : Shape {
 }
 ```
 
-`extend T { }` adds inherent methods. `extend T : A, B { }` implements traits.
-One verb, one form. Coherence: a conformance is legal only if the trait or the
-type is local to the current package (the orphan rule), and it must live in the
-module that defines the type or the trait. Extensions on foreign types add
-methods but cannot change layout or add state.
+`extend T { }` adds inherent methods. It works on named types and, by structural
+method lookup, on a record whose fields match a declared type. `extend T : A, B
+{ }` declares trait conformance; it is **parsed but rejected** in v0.2 with
+P0102. Coherence is design-only: a conformance would be legal only if the trait
+or the type is local to the current package (the orphan rule), and it must live
+in the module that defines the type or the trait. Extensions on foreign types
+would add methods but cannot change layout or add state.
 
 ### Modules and imports
 
@@ -422,10 +445,13 @@ map { "a": 1, "b": 2 }          // Map<Text, Int>
 ```
 
 Object literals use `key: value` or `"key": value`; the quotes are only a
-spelling and do not change the kind of value. A record is not a map: use `map {
-... }` when the key is computed at run time. `{}`, `map {}` and `[]` are valid
-empty literals, but they need an expected type; the diagnostic is `cannot infer
-type` with a fix-it that adds the annotation.
+spelling and do not change the kind of value. A bare name without `:` is field
+shorthand, so `let name = "Ada"` makes `{ name, age: 36 }` equal to
+`{ name: name, age: 36 }`. A quoted key always needs `:`. A record is not a map:
+use `map { ... }` when the key is computed at run time. `{}`, `map {}` and `[]`
+are valid empty literals, but they need an expected type; the diagnostic is
+`cannot infer type` with a fix-it that adds the annotation. A record type cannot
+be written inline: `-> { x: Int }` is not v0.2 syntax.
 
 ### Calls, fields, methods
 
@@ -434,22 +460,20 @@ compute(1, 2)
 user.name
 items.len()
 items.push(3)
-matrix[0, 1]                  // multi-dimensional index, one Index impl
+matrix[0][1]                  // nested index; a multi-index is not implemented
 text.view(0..5)              // read view of a range (design-only; see 03)
 Config.parse(text)
 Shape.Circle(1.0)
 ```
 
-- Named arguments: `connect(host: "localhost", port: 8080)`. Once a named
-  argument appears, all following arguments MUST be named. Names are part of the
-  call, not the type; renaming a parameter is a semver-minor change with a
+- Named arguments: `connect(host: "localhost", port: 8080)`. Names are part of
+  the call, not the type; renaming a parameter is a semver-minor change with a
   deprecation period ([20 §20.3](20-evolution.md#203-semver-for-a-language-with-effects)).
 - Default parameter values are allowed: `fn connect(host: Text, port: Int = 80)`.
-- Variadic parameters: `fn log(level: Level, parts: ...Text)`. A `...T`
-  parameter MUST be last and is typed `List<T>` inside the body. Only one variadic
-  parameter is allowed and it cannot be combined with a default.
-- No positional-after-named, no argument reordering, no overload sets. A name
-  resolves to exactly one function.
+- Variadic parameters (`fn log(level: Level, parts: ...Text)`) are **parsed and
+  rejected** in v0.2 with T092. They are design-only.
+- No overload sets. A name resolves to exactly one function. Named and positional
+  arguments may be mixed; each name must match one parameter.
 
 **Explicit type arguments are written only on a call whose path starts with a
 type name**, and only where the API needs them: `Json.decode<User>(text)`,
@@ -527,17 +551,10 @@ come from named functions (`Ptr.of`, `x.address`).
 ```morrow
 if flag { ... } else if other { ... } else { ... }
 
-while let .Some(item) = queue.pop() { consume(item) }
-
 for item in items { ... }
-for (index, item) in items.enumerate() { ... }
+for mut item in items { item.value += 1 }   // writes back to items
 for i in 0..items.len() { ... }
 for i in 0..=10 { ... }
-
-loop {
-    let packet = socket.receive()?
-    if packet.isFinal { break packet }
-}
 
 'outer: for row in grid {
     for cell in row {
@@ -551,10 +568,17 @@ loop {
   accepted as a legacy spelling of `..` and the formatter rewrites it.
   Iterating a range of integers is the only C-style loop the language has.
 - Labels are written `'name:` and used as `break 'name` / `continue 'name`.
-- `loop` may `break value`; its type is the type of that value.
-- `if let PATTERN = expr { }` and `while let PATTERN = expr { }` are the only
-  binding conditionals. There is no `unless`, no `elif`, no truthiness: the
-  condition MUST be `Bool`.
+- `loop` is implemented, but `break value` is **not** in v0.2; bind a `var` and
+  assign it instead. The `loop` expression has type `Unit`.
+- `if let PATTERN = expr { }` is implemented. `while let` is design-only and is
+  not accepted by the parser. There is no `unless`, no `elif`, no truthiness:
+  the condition MUST be `Bool`.
+- `for item in items` binds an immutable copy of each element. `for mut item in
+  items` is implemented for `List` and fixed arrays: it requires a mutable place
+  and writes the element back after every pass, including `continue`, `break`,
+  `return` and an error. `Map`, `Range` and `Text` iteration is read-only.
+  Changing the iterated collection's structure is rejected (M030), and a length
+  change at runtime panics.
 
 ### Closures
 
@@ -574,16 +598,15 @@ items.filter(|x| x > 0).map(|x| x * x)
 ```
 
 - Parameter and return types are inferred from context; annotate when ambiguous.
-- Capture is per-field and minimal: the closure captures by read view if it only
-  reads, by write view if it only mutates, and by move if it stores or returns
-  the value. `move |..|` forces moving every captured place.
-- A closure that captures nothing coerces to the function pointer type
-  `fn(A) -> B`. A closure with captures has an anonymous type; to store it, use
-  `dyn Fn(A) -> B` (boxed, one indirect call) or a generic parameter (static,
-  monomorphised).
+- The reference interpreter captures **all visible bindings by value**. Per-field,
+  minimal capture by read view, write view or move is the design target (D7 in
+  [DECISIONS.md](../DECISIONS.md)) and is design-only. `move |..|` is accepted but
+  does not change the current capture rule.
+- `dyn Fn(A) -> B`, closure-to-`fn` coercion and generic closure parameters are
+  design-only. The checker has function values (`fn(..) -> T throws E`) and
+  closures with inferred parameter types.
 - There is no `return` from a closure that would return from the enclosing
-  function; `return` inside a closure returns from the closure. This differs from
-  JavaScript's arrow functions and is stated in the diagnostics.
+  function; `return` inside a closure returns from the closure.
 - No placeholder syntax such as `.field` or `_`. Write `|u| u.name`; five extra
   characters buy an unambiguous grammar.
 
@@ -627,11 +650,11 @@ pattern = "_"
   exhaustiveness.
 - `match` on `Bool`, integers, enums, tuples, records, lists and `Text`
   is allowed. On `Text`, matching is exact string comparison, not regex.
-- Bindings in patterns are immutable. To mutate, bind with `mut` prefix is
-  **not** allowed in patterns; use `var` bindings before the match or bind and
-  copy. Iterating a collection binds an immutable copy of each element, so
-  `for item in items { item.value += 1 }` changes only the copy. To change an
-  element, assign through its place: `items[0].value += 1`.
+- Bindings in patterns are immutable; `mut` is not allowed in a pattern. To
+  mutate, use a `var` binding or `for mut`. Iterating a collection with `for
+  item in items` binds an immutable copy of each element, so `for item in items
+  { item.value += 1 }` changes only the copy. Use `for mut item in items` to
+  write each element back, or assign through a place: `items[0].value += 1`.
 
 ### Ranges and indexing
 
@@ -653,17 +676,24 @@ let raw = fs.readText(path) catch (e) { return .None }
 let page = http.get(url, net) catch (e) { retry(url)? }
 ```
 
-- `?` requires the enclosing function to have a compatible `throws` set, and
-  converts the error with the `Into` trait. If no conversion exists, the error
-  names both types and lists the impls that do exist.
-- `expr catch (binding) { ... }` catches any error from `expr`. The binding's
-  type is the error set of `expr`. To narrow, `match` inside the block:
-  `catch (e) { match e { .Timeout => ..., ... } }`. There is no typed catch arm.
+- A call to a function declared `throws E` has its ordinary return type `T`.
+  Failure is a propagated signal, not a `Result` value. The call is allowed only
+  when `E` is in the enclosing function's `throws` set or the call is inside a
+  `catch`; otherwise the checker reports E022.
+- `?` unwraps an explicit `Result<T, E>` and checks that `E` is declared. On a
+  call declared `throws`, the call already propagates its failure, so `?` is a
+  redundant pass-through. `?` on `Option` is not implemented (T050).
+- `expr catch (binding) { ... }` catches a raised error from `expr` and also an
+  `Err` value from a `Result` expression. The binding's type is the error set of
+  `expr`; a single error binds that enum directly. There is no typed catch arm.
+  In v0.2 a multi-error binding is opaque for matching; use a single-error
+  function or match the error at the source.
+- There is **no** automatic `Into`/`From` conversion in v0.2. To widen an error,
+  declare the wider set (`throws A, B`) and throw or return the wider value
+  explicitly. Do not assume a wrapping conversion.
 - `catch` binds looser than `|>` and `??`, so `x() catch (e) { d } ?? fallback`
   parses as `(x() catch (e) { d }) ?? fallback`, and `x |> parse catch (e) { d }`
   parses as `(x |> parse) catch (e) { d }`.
-- `catch` handles a thrown error and a `Result` value alike, so a `throws`
-  function and a `Result`-returning function are handled the same way.
 
 ## 1.6 Methods and receivers
 
@@ -706,7 +736,8 @@ fn peek(address: usize) -> u32 {
 }
 ```
 
-- `unsafe fn` may perform unsafe operations in its body without a nested block.
+- `unsafe fn` and `unsafe { ... }` are parsed. The reference interpreter treats
+  the block as an ordinary block; the unsafe rules below are design-only.
 - `unsafe { ... }` is a block expression. Inside it, the eight unsafe operations
   of [03 M-24](03-memory.md#38-unsafe) are permitted: raw pointer read/write,
   calling an `unsafe fn`, accessing a `union` field, `reinterpret`, implementing
@@ -791,6 +822,9 @@ myapp/
 
 - The module path is the file path below `src/`, with `/` → `.` and `.morrow`
   removed. There is no `mod` declaration, so a module cannot lie about its path.
+  The reference compiler compiles one file; `use std.*` is accepted and ignored,
+  and other modules are an explicit error (M010). The multi-file rules here are
+  design-only.
 - `lib.morrow` is the package root module; `pub use` re-exports its API.
 - A directory with a `lib.morrow` is a subpackage boundary only if it has its
   own `morrow.toml`.

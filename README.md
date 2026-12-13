@@ -8,11 +8,11 @@ mental model, and *one* toolchain — without a cliff between "the easy part" an
 "the real part".
 
 This repository holds the design specification **and a working reference
-toolchain**. The toolchain is v0.1: a real lexer, parser, type checker and
-interpreter that runs the example programs. It is not the finished language;
-[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) states exactly what works
-and what does not. Every claim about performance in the specification is a
-*design argument*, not a measurement, and is labelled as such.
+toolchain**. The toolchain is v0.2: a real lexer, parser, type checker and
+interpreter that runs the current example programs. It is not the finished
+language; [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) states exactly
+what works and what does not. Every claim about performance in the specification
+is a *design argument*, not a measurement, and is labelled as such.
 
 ## Run it now
 
@@ -21,6 +21,7 @@ cargo build
 ./target/debug/morrow run examples/hello.morrow
 ./target/debug/morrow run examples/wordcount.morrow
 ./target/debug/morrow test examples/tests.morrow
+python3 tools/check_examples.py --historical
 
 ./target/debug/morrow new hello
 cd hello
@@ -36,12 +37,13 @@ fn main() {
 }
 ```
 
-Implemented: lexer, parser, type checker, copy semantics, error sets,
-capabilities, methods, closures, patterns, `defer`, `List`/`Map`, `Fs` file
-access, a test runner and a CLI. Not implemented yet: native code generation,
-copy-on-write storage, regions, traits, user generics, modules, concurrency, GC
-and FFI. The interpreter is the semantic reference; there is no hidden native
-backend.
+Implemented: lexer, parser, type checker, typed failure propagation, explicit
+`Result`, copy semantics, capabilities, methods, closures, patterns, `defer`,
+`List`/`Map`, immutable and `for mut` iteration, a first-class `Json` type, `Fs`
+file access, a test runner and a CLI. Not implemented yet: native code
+generation, copy-on-write storage, regions, traits, user generics, modules,
+concurrency, GC, FFI and lazy iterators. The interpreter is the semantic
+reference; there is no hidden native backend.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) and [DECISIONS.md](DECISIONS.md).
 
@@ -52,11 +54,13 @@ syntax is implemented: `[1, 2, 3]` for lists, `{ name: "Ada", age: 36 }` for
 records, `map { "ada": 36 }` for maps, a first-class `Json` type, `view T` for
 read views, `T?` for `Option<T>`, `0..n`/`0..=n` ranges and the `|>` pipeline.
 
-[examples/](examples) uses the redesigned syntax and runs.
-[examples/v0.1/](examples/v0.1) keeps the old programs as history.
-[examples/proposed/](examples/proposed) holds design sketches; they are not part
-of the supported example set, even when a file happens to run. See [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) for the exact
-matrix and [MIGRATION.md](MIGRATION.md) for the breaking changes.
+[examples/](examples) uses the redesigned syntax and runs; its
+exact output is checked through [examples/manifest.tsv](examples/manifest.tsv).
+[examples/v0.1/](examples/v0.1) keeps the old programs as history. There is no
+separate proposal directory: supported sketches were promoted, and the rest are
+design text in [SYNTAX-REDESIGN.md](SYNTAX-REDESIGN.md). See
+[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) for the exact matrix and
+[MIGRATION.md](MIGRATION.md) for the breaking changes.
 
 ---
 
@@ -122,7 +126,8 @@ fn main(net: Net) throws HttpError {
 The `net: Net` parameter is how this program earns the right to open a socket.
 The `throws HttpError` is part of the function's type. The `?` propagates the
 error. Nothing here needs a lifetime annotation, a runtime class, a decorator,
-or an `async` keyword.
+or an `async` keyword. This snippet is a design sketch: `std.net` is not part of
+the reference toolchain yet. The runnable programs are in [examples/](examples).
 
 The same language, pressed down to the metal:
 
@@ -145,7 +150,9 @@ fn parseHeader(raw: view [u8]) -> Header? {
 ```
 
 No allocation, no bounds check that survives optimisation, no runtime, no
-garbage collector, no hidden exception table. Same language.
+garbage collector, no hidden exception table. Same language. The layout and
+byte-conversion APIs in this snippet are likewise design-only in v0.2; see
+[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
 
 ---
 
@@ -158,7 +165,7 @@ garbage collector, no hidden exception table. Same language.
 | — | [Grammar (EBNF)](spec/grammar.ebnf) | The normative surface grammar |
 | 02 | [Type system](spec/02-types.md) | Inference, generics, sums, traits, variance, refinements, `Any` |
 | 03 | [Memory and regions](spec/03-memory.md) | Ownership, views, regions, COW, drop, GC, `unsafe`, exact guarantees |
-| 04 | [Errors and contracts](spec/04-errors.md) | `Result` ≡ `throws`, `?`, `catch`, panic, pre/postconditions |
+| 04 | [Errors and contracts](spec/04-errors.md) | Typed failure propagation, `Result`, `?`, `catch`, panic, pre/postconditions |
 | 05 | [Objects and data](spec/05-objects.md) | `type`, `enum`, `trait`, `extend`, delegation, dynamic dispatch |
 | 06 | [Concurrency](spec/06-concurrency.md) | Tasks, scopes, cancellation, data-race freedom, determinism, GPU |
 | 07 | [Effects and capabilities](spec/07-effects.md) | The effect set, capability passing, `with`, purity, profiles |
@@ -185,7 +192,7 @@ garbage collector, no hidden exception table. Same language.
 ## Status and conventions
 
 - **Normative** statements use MUST / MUST NOT / SHOULD in the RFC sense.
-  Chapters 01–07 and the grammar are normative for v0.1.
+  Chapters 01–07 and the grammar are normative for v0.2.
 - **Design sketch** marks APIs and mechanisms that are specified in shape but
   not in full detail (most of the standard library and all of the graphics,
   GUI and GPU surface).
@@ -214,9 +221,11 @@ Six decisions do most of the work. Each links to the chapter that defends it.
 1. **`mut T` is a write view, not a mutable variable.** Rust spells both ideas
    with `mut`; Morrow uses `var` for rebinding and `mut T` for exclusive access.
    The two never collide. → [03](spec/03-memory.md#33-views)
-2. **`throws E` *is* `Result<T, E>`.** There is one error type, not two
-   universes bridged by `?`. Beginners get exceptions; experts get bytes.
-   → [04](spec/04-errors.md#42-one-type)
+2. **`throws E` is typed failure propagation; `Result<T, E>` is explicit data.**
+   A throwing call has its ordinary value on success and a checked failure
+   signal on error. `?` and `catch` handle both forms. Beginners get
+   exceptions; experts can store a failure and pass it to generic code.
+   → [04](spec/04-errors.md)
 3. **Authority is a capability, cost is an effect.** Permission and performance
    are separate concerns with separate mechanisms, so neither needs annotation
    in ordinary code. → [07](spec/07-effects.md#71-two-axes-not-one)
