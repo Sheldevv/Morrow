@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/morrow-diagnostics",
+    "crates/morrow-syntax",
+    "crates/morrow-semantics",
+    "crates/morrow-interpreter",
+    "crates/morrow-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+morrow-diagnostics = { path = "crates/morrow-diagnostics" }
+morrow-syntax = { path = "crates/morrow-syntax" }
+morrow-semantics = { path = "crates/morrow-semantics" }
+morrow-interpreter = { path = "crates/morrow-interpreter" }
+
+[profile.release]
+opt-level = 2

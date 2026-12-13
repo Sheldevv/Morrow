@@ -1,0 +1,4 @@
+Morrow is one language.
+It has one semantics, and three levels of proof.
+
+Morrow is small.

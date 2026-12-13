@@ -1,0 +1,9 @@
+[package]
+name = "morrow-interpreter"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+morrow-syntax.workspace = true
+morrow-semantics.workspace = true
+morrow-diagnostics.workspace = true
