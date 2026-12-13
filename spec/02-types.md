@@ -1,0 +1,350 @@
+# 02 — Type system
+
+Status: **normative** except where marked unresolved. Rule identifiers (`T-1`,
+`T-2`, …) are referenced from later chapters and from compiler tests.
+
+## 2.1 What the type system is for
+
+A type system earns its complexity in three currencies: it must **prevent
+errors**, it must **explain itself**, and it must **compile quickly**. Morrow
+sets a hard budget for each:
+
+| Budget | Limit | Why |
+|---|---|---|
+| Inference time | Linear in program size for a single function; no whole-program inference | Editors must type-check a file in milliseconds |
+| Error comprehension | Every type error fits in 20 lines with one primary cause | A type system nobody can debug is a type system nobody uses |
+| Annotation load | Zero type annotations in the body of a function; parameters annotated; return types optional | The beginner writes `fn area(r: Float) -> Float` and nothing else |
+| Feature count | No feature that cannot be explained in one paragraph | Complexity is a cost paid by every user forever |
+
+**T-0 (principle).** A feature is admitted only if a real program in
+[17](17-examples.md) needs it and no combination of simpler features covers it.
+
+## 2.2 The type universe
+
+```text
+Type ::= Int | UInt | i8..i128 | u8..u128 | isize | usize
+       | Float | f32 | f64 | Bool | Char | Text | Unit | Any | Never
+       | [T; N]                      fixed array
+       | [T]                         slice (only behind a view)
+       | (T, U, ...)                 tuple
+       | &T | mut T                  views
+       | fn(T, ...) -> U [pure]      function pointer
+       | dyn Trait (+ Auto)*         dynamic trait value
+       | TypeName<Args>              nominal type
+       | 'r                          region label (kind: Region)
+       | N                           const value (kind: Int or Bool)
+```
+
+Primitive representations are fixed by the specification:
+
+| Type | Representation | Notes |
+|---|---|---|
+| `Bool` | 1 byte, only `0` or `1` | `transmute` of other bytes is UB |
+| `Int` | `i64` on **every** target | Predictability over native width; `isize` is pointer width |
+| `UInt` | `u64` on every target | |
+| `iN`/`uN` | two's complement, exact width | Overflow is *checked*, see [04 §4.6](04-errors.md#45-panic-bugs-not-failures) |
+| `Float` | IEEE-754 binary64 | `f32` binary32; `Float16` in the GPU and SIMD modules |
+| `Char` | 32-bit Unicode scalar value | Cannot hold a surrogate |
+| `Text` | `{ ptr: Ptr<u8>, len: usize, cap: usize }` with COW | UTF-8, immutable API |
+| `Unit` | zero size | The type of `()` and of statements |
+| `Never` | zero size, uninhabited | Type of `return`, `throw`, `break`, `panic()` |
+
+`Int` being 64-bit on 32-bit targets is a deliberate trade: it removes a class of
+"works on my laptop" overflow bugs and makes integer literals stable across
+targets. The cost is 8 bytes per `Int` on 32-bit embedded targets; such code uses
+`isize`/`i32` explicitly, and the `int-on-32bit` lint suggests it when the target
+is 32-bit.
+
+## 2.3 Composition
+
+### Products and sums
+
+```morrow
+type Point = { x: Float, y: Float }
+enum Shape { Circle(radius: Float), Rect { width: Float, height: Float } }
+```
+
+Products are nominal and have value semantics. Sums are nominal, and the
+compiler guarantees an exhaustive match (`T-1`). A sum with one variant is the
+idiom for a newtype with a private constructor. There is no structural record
+type in the language; anonymous products are tuples, anonymous sums are `Any`
+or an enum you declare. Rationale: structural records make error messages
+enormous and make API evolution silent.
+
+### Arrays, slices, tuples
+
+- `[T; N]` is inline storage, fixed length, `N` a const expression. Arrays are
+  `Copy` when `T` is.
+- `[T]` is an unsized slice type and MUST appear behind a view: `&[T]`,
+  `mut [T]`. A slice has a length; its bounds are checked at the access point.
+- Tuples are structural, up to 12 elements, and are for local plumbing only. A
+  tuple in a public API is a lint (`public-tuple`): name the fields instead.
+
+### Views
+
+`&T` is a read view; `mut T` is a write view. Both are [03](03-memory.md)'s
+subject. In the type system they matter because:
+
+- `&T` is `Copy` and **covariant** in `T`.
+- `mut T` is affine (not `Copy`) and **invariant** in `T`.
+- Views are the only types with a region bound; every other type is owned.
+- A view of a view collapses: `&&T` is not a type; the compiler normalises it to
+  `&T` (`T-2`). This removes a whole family of confusing signatures.
+
+### Function types
+
+```morrow
+fn(Int, Int) -> Int                      // function pointer, no captures
+fn(Text) -> Config throws IOError        // a function that can fail
+fn(Int) -> Int pure                      // pure variant
+dyn Fn(Int) -> Int                       // boxed closure, one indirect call
+dyn Fn(Int) -> Int + Shareable           // boxed closure that may cross threads
+```
+
+- `fn` types are `Copy`, compare to null? No: they are non-null; use
+  `Option<fn(..)>`.
+- A capture-free closure coerces to `fn`. A capturing closure coerces to
+  `dyn Fn` by allocation, or is passed generically (`F: Fn(Int) -> Int`) with no
+  allocation and static dispatch.
+- **Failure is part of the function type.** `fn(..) -> T throws E` is a function
+  that may fail with `E`; a closure with a `?` or `throw` has that type, and the
+  set is part of type identity. Passing a throwing function where a
+  non-throwing one is expected is an error, with the fix-it `catch` at the call
+  or a wider parameter type. This is what makes `Task`, `retry`, `withDeadline`
+  and `par.map` expressible: they are generic over `E` (`04 §4.4`).
+- Effects on function types: only `throws E` and `pure` may be written. All
+  other effects are inferred and unified at the call site; see
+  [07 §7.4](07-effects.md#74-inference-and-its-limits) for the limitation this
+  creates and why it is acceptable in v0.1.
+
+### Traits and dynamic dispatch
+
+```morrow
+trait Draw { fn draw(self: &Self, canvas: mut Canvas) }
+let shapes: List<dyn Draw> = ...
+```
+
+A bare trait name in type position is an **error** (`T-3`), with a fix-it
+offering `dyn Draw` (indirect call, one pointer pair) or a generic parameter
+`<T: Draw>` (static, monomorphised). This is the only place where Morrow
+deliberately makes the programmer type one extra keyword: the cost of dispatch
+should be visible in the type, and beginners learn the difference from the error
+message rather than from a performance talk.
+
+`dyn Trait` is a fat pointer `(data, vtable)`, 16 bytes on 64-bit targets. It is
+`Copy` if the trait declares `Copy` as a supertrait; otherwise it is affine.
+
+Object safety (`T-4`): a trait is object-safe unless it has generic methods, a
+method returning `Self` by value, a method with `self: Self` receiver, or an
+associated constant used in a signature. Non-object-safe traits are still usable
+as bounds. The diagnostic names the method that blocks object safety.
+
+### `Any` and dynamic checking
+
+`Any` is an opaque, boxed, dynamically typed value. It exists for exactly three
+jobs: JSON-shaped data, plugin boundaries, and the `script` profile REPL.
+
+```morrow
+let value: Any = json.parse(text)?
+let name = value.field("name")?.asText() ?? "unknown"
+match value {
+    .Object(fields) => ...
+    _ => ...
+}
+```
+
+- `Any` is available unless the profile forbids it (`realtime`, `embedded`,
+  `core`), because it requires allocation and runtime type information.
+- Downcasts are checked at run time and return `Option<T>`; there is no unchecked
+  downcast in safe code.
+- **Static code cannot silently degrade.** Passing `Any` where `Int` is expected
+  is a compile error, not a runtime failure. Gradual typing in Morrow is not a
+  spectrum; it is a boxed type with checked extraction. This preserves the
+  guarantee that code without `Any` in its signature has no dynamic type errors
+  (`T-5`).
+
+Rationale for rejecting full gradual typing: the value of a static type system
+is that a signature is a *promise*. If a `Text` parameter can receive an `Any`
+that turns out to be an `Int`, the promise becomes a hope. Other languages
+accept that trade; Morrow does not.
+
+## 2.4 Inference
+
+**T-6.** Inference is *local and bidirectional*. Each function body is checked
+with its declared parameter types; expression types flow inward (expected type)
+and outward (synthesised type). There is no Hindley–Milner generalisation across
+function boundaries and no global constraint solving.
+
+What this buys: a type error is always localised to one expression, inference
+never diverges, and separate compilation is exact. What it costs: a generic
+function's parameters must be inferable from the arguments or stated explicitly.
+When they are not, the error is `cannot infer T` with the candidates and a
+fix-it that adds the turbofish-free annotation (`let xs: List<Int> = List.new()`).
+
+Rules:
+
+- **T-7.** Parameter types are mandatory; return types are optional (inferred,
+  but a public function without one gets the `missing-return-type` lint).
+- **T-8.** A recursive function without a return type is an error: inference has
+  no base case. The fix-it writes the type from the first `return`.
+- **T-9.** Integer literals are polymorphic until constrained; float literals
+  default to `Float`; unconstrained integer literals default to `Int`. Defaults
+  apply only at the end of checking a statement, so `let x = 1` is `Int` but
+  `let x: u8 = 1` is `u8`.
+- **T-10.** Closures infer from the expected function type. A closure with no
+  expected type must annotate its parameters.
+- **T-11.** No implicit numeric conversion in either direction, and no implicit
+  conversion between `Text` and `&Text` in a *generic* position (views are
+  inserted only at direct call boundaries). Both rules exist to keep inference
+  and error messages tractable.
+- **T-12.** An interface file records every inferred type, so downstream
+  compilation never re-infers an upstream body.
+
+The inference algorithm (implementers' summary): bidirectional checking with
+unification variables local to a body, deferred defaults per statement,
+expected-type propagation into literals, closures, `match` arms and `if`
+branches, and a final "unify or report" pass per statement. Expected types
+propagate through blocks; the type of a block is the type of its tail expression
+(or `Unit`).
+
+## 2.5 Generics
+
+```morrow
+fn largest<T: Ord>(items: &List<T>) -> Option<&T> { ... }
+
+type Cache<K: Hash + Eq, V> = { entries: Map<K, V>, capacity: usize }
+
+fn dot<const N: usize>(a: [f32; N], b: [f32; N]) -> f32 { ... }
+
+fn firstWord<'r>(text: &Text@'r) -> Option<&Text@'r> { ... }
+```
+
+Three parameter kinds: type (`T`), const (`const N: usize`), region (`'r`).
+
+- **T-13. Monomorphisation.** Generic functions are instantiated per concrete
+  type argument. Instantiation happens in the calling crate (MIR is stored in
+  interface files). `@noMonomorphize` on a type argument chooses dynamic
+  dispatch; `--opt=size` makes that the default above a size threshold.
+- **T-14. Bounds are checked at the definition**, not at instantiation. A generic
+  body may use only what its bounds promise. This is what keeps error messages
+  local and monomorphisation cheap.
+- **T-15. No higher-kinded types.** Abstraction over containers is expressed with
+  associated types (`trait Iterator { type Item }`) or with concrete types. The
+  limitation is real: a `Functor`-style trait cannot be written. It is listed in
+  [22](22-limitations.md#224-no-higher-kinded-types).
+- **T-16. No variance annotations.** User generic types are invariant in their
+  parameters. Covariance is available where it is sound without annotation:
+  read views (`&T`), `dyn Trait` upcasting to a supertrait, and tuples of
+  covariant components. Invariance avoids the variance-annotation puzzle and the
+  unsoundness of inferred variance across separate compilation.
+- **T-17. Coherence.** A conformance is legal only if the type or the trait is
+  local to the package, and only in the module that defines either. Two
+  conformances for the same (type, trait) pair are a duplicate-definition error.
+- **T-18. Specialisation** of a blanket conformance is permitted only for
+  `@specialize`-marked implementations, which must be provably disjoint by a
+  simple "more specific type" check (no overlap search). Default method
+  specialisation is not supported in v1. This keeps coherence and compilation
+  time predictable; the cost is that some library designs need `dyn`.
+
+Const generics are restricted to `Int`, `Bool`, `Char`, and `&'static Text`
+values, with arithmetic on `Int` const parameters allowed in array lengths and
+type equality. That is enough for fixed buffers, SIMD widths, matrices and unit
+vectors, and not enough to be a dependently typed language.
+
+## 2.6 Subtyping
+
+Morrow's subtyping is intentionally small:
+
+| Rule | Statement |
+|---|---|
+| `S-1` | `T <: T` (reflexive) and transitive |
+| `S-2` | `&T <: &U` if `T <: U` (covariant read view) |
+| `S-3` | `mut T <: mut U` never, unless `T = U` (invariant write view) |
+| `S-4` | `dyn Sub <: dyn Super` for trait supertraits |
+| `S-5` | `fn(A) -> B <: fn(A') -> B'` when `A' <: A` and `B <: B'` (contravariant in arguments). Function pointers are not subtyped in practice; this rule exists for trait upcasting |
+| `S-6` | `Never <: T` for every `T` |
+| `S-7` | No numeric, array, `Text`, or `Any` subtyping; no implicit `T -> dyn Trait` coercion except at an explicit ascription or argument position with expected type `dyn Trait` |
+| `S-8` | `&[T; N] <: &[T]` and `mut [T; N] <: mut [T]` (array view to slice view, no copy) |
+| `S-9` | `&&T` normalises to `&T`; field access and method receivers dereference views automatically (no user code, no `Deref` trait) |
+| `S-10` | `fn(A) -> B throws E1 <: fn(A) -> B throws E2` when `E1 ⊆ E2` (a function that fails with fewer errors is usable where more are allowed); argument and return types follow `S-5` |
+
+Values otherwise coerce by **view insertion only**: at a call, `T` becomes `&T`
+or `mut T` when the parameter asks for it, and `&[T; N]` becomes `&[T]` where a
+slice is expected. That is the entire implicit conversion set of the language,
+and it is visible in the LSP on hover.
+
+## 2.7 Numeric and text details that prevent real bugs
+
+- **Checked arithmetic.** `+ - * /` on integers panic on overflow in every
+  profile except when built with `--overflow=wrap`; `.wrappingAdd`,
+  `.saturatingAdd`, `.checkedAdd` make intent explicit. See
+  [04 §4.6](04-errors.md#45-panic-bugs-not-failures) for the cost discussion.
+- **Division by zero** panics for integers, produces IEEE inf/NaN for floats,
+  always. There is no profile where `1/0` silently traps in hardware.
+- **No implicit widening**, but *literal* adaptation and `.toInt()`/`.toFloat()`
+  conversions that are provably lossless are allowed as `as` casts. Lossy casts
+  require `.truncating()` / `.wrapping()` and produce the `lossy-cast` lint.
+- **`Text` is not indexable by integer.** `text[0]` is an error: it suggests
+  `text.view(0, 1)` (which returns `&Text` and fails cleanly on a char boundary)
+  or `text.chars().next()`. This prevents the classic UTF-8 slicing panic class.
+- **`Map` iteration order is unspecified.** To get determinism, use
+  `SortedMap` or `--deterministic` (which makes `Map` insertion-ordered and
+  reproducible; [06 §6.7](06-concurrency.md#67-determinism)).
+- **Units of measurement** are a library type, not a special form:
+  `Quantity<T, Dim>` with a const-generic dimension vector in `std.units`.
+  `100.0 * km / h` has type `Quantity<Float, Dim(l: 1, t: -1)>`. Ordinary
+  operators do the dimensional checking; no unit literal syntax exists, and
+  therefore no parser ambiguity.
+
+## 2.8 Contracts and refinements
+
+Morrow supports **checked refinements**, not dependent types:
+
+```morrow
+type Port = distinct Int requires 1..=65535
+
+fn withdraw(self: mut Account, amount: Money) -> Money
+    requires amount <= self.balance
+    ensures result == self.balance
+{
+    self.balance -= amount
+    return self.balance
+}
+```
+
+- `requires`/`ensures` are part of the function's type and are checked by
+  `morrow verify` (static, best-effort) and by the runtime in debug builds.
+- A `distinct` type with `requires` is a **refinement**: construction outside the
+  defining module is impossible, and the condition MUST hold at every
+  constructor and every `mut` view boundary where the field could be changed.
+- Static discharge is limited to constant folding, interval analysis and linear
+  arithmetic; everything else becomes a retained runtime check. There is no SMT
+  solver in v1 (see [07 §7.7](07-effects.md#77-verification) for the intended
+  budget). A `verify` report marks each obligation **proved**, **checked at
+  runtime**, or **assumed**.
+- **Why not dependent types:** indexed types that mention arbitrary values make
+  inference undecidable in practice, error messages incomprehensible, and
+  compilation unpredictable. The 90% use case — non-empty strings, valid ports,
+  sorted sequences, bounded indices — is covered by refinements plus smart
+  constructors. The remaining 10% is covered by tests and `unsafe` proofs.
+
+## 2.9 Type-system cost budget
+
+| Feature | Compile-time cost | Error-message cost | Verdict |
+|---|---|---|---|
+| Local bidirectional inference | Low | Low | **In** |
+| HM generalisation | Low | Medium | **Out** (surprising polymorphism) |
+| Monomorphisation | Medium (code size) | Low | **In**, with size opt-out |
+| Associated types | Low | Medium | **In** |
+| Higher-kinded types | High | High | **Out** for v1 |
+| Dependent types | Very high | Very high | **Out** |
+| Refinements via contracts | Medium | Low | **In**, limited |
+| Full gradual typing | Low | High | **Out**; `Any` instead |
+| Row-polymorphic effects | Medium | Medium | **Partial** ([07](07-effects.md)) |
+| Structural typing | Low | High | **Out** |
+| Variance annotations | Low | High | **Out** (invariance) |
+
+The rule that follows from this table: **when a feature makes the error message
+worse, it must buy a guarantee that no cheaper feature buys.** HKT and dependent
+types buy expressiveness, not safety; refinements buy safety at a bounded cost.
+That is why one is in and the others are out.

@@ -1,0 +1,758 @@
+# 01 — Syntax
+
+Status: **normative** for v0.1. The companion EBNF is
+[grammar.ebnf](grammar.ebnf). Where this chapter and the grammar disagree, the
+grammar is the tie-breaker for parsing questions and this chapter is the
+tie-breaker for meaning.
+
+## 1.1 Source form
+
+- Source is UTF-8. A single file is a **module** (§1.9).
+- Line endings are LF, CRLF or CR; the formatter writes LF.
+- No byte-order mark. No shebang except `#!/usr/bin/env morrow`, which is
+  allowed on line 1 and ignored.
+- Comments: `//` to end of line; `///` documents the next item; `//!` documents
+  the enclosing module; `/* ... */` nests.
+- Every declaration and statement has a stable span, including macro-generated
+  code. Spans are the basis of diagnostics ([09 §9.9](09-compiler.md#99-diagnostics)).
+
+### Identifiers and naming
+
+```ebnf
+ident      = XID_Start { XID_Continue } | "_" { XID_Continue } ;
+type_ident = ident ;      (* convention: UpperCamel, enforced by the linter *)
+```
+
+Case is **not** semantic; `Foo` and `foo` may both exist, and the linter warns.
+Conventions (checked by `morrow lint`, not by the compiler):
+
+| Kind | Convention | Example |
+|---|---|---|
+| type, trait, enum, variant | `UpperCamel` | `HttpError`, `.NotFound` |
+| value, function, field, module | `lowerCamel` | `readConfig`, `userId` |
+| constant, static | `SCREAMING_SNAKE` | `MAX_RETRIES` |
+| type parameter | single uppercase or `UpperCamel` | `T`, `Key` |
+| region parameter | `'lower` | `'scratch` |
+
+### Separators: newline or semicolon
+
+Morrow uses **newline-terminated statements**, with `;` accepted as an explicit
+separator. The formatter removes `;` and never needs one.
+
+A newline does **not** end a statement when any of these hold:
+
+1. The last token on the line is an infix or prefix operator, `,`, `.`, `=`,
+   `=>`, `->`, `(`, `[`, `{`, or `?`.
+2. The next non-blank line begins with `.`, `)`, `]`, `}`, `??`, `catch`,
+   `throws`, `where`, `requires`, or `ensures`.
+3. The statement is incomplete by the grammar.
+
+Rule 1 and 2 are the whole mechanism. There is no automatic-semicolon-insertion
+guesswork: the list is closed, printed in the manual, and implemented in one
+function shared by the parser, the formatter and the LSP.
+
+```morrow
+let total = price * quantity
+          + shipping
+let name = user
+    .displayName()
+    .trim()
+```
+
+Two statements on one line are a syntax error unless separated by `;`. This
+keeps stack traces and debugger stepping honest.
+
+### Integer and float literals
+
+```morrow
+42          0xff    0o755    0b1011_0100    1_000_000
+3.5         1.0e9   6.02e23  1_000.000_1
+42i8        42u32   42u8     1.5f32         1.5f64
+```
+
+- Defaults: `Int` (64-bit signed) and `Float` (64-bit IEEE-754).
+- Suffixes: `i8 i16 i32 i64 i128`, `u8 u16 u32 u64 u128`, `isize usize`,
+  `f32 f64`.
+- An integer literal has the type required by context, and MUST be
+  representable in it. `let x: u8 = 300` is a compile error, not a truncation.
+- There are no octal-looking leading zeros: `0755` is a compile error with the
+  fix-it `0o755`. This kills a class of octal bugs.
+
+### Text, characters, bytes
+
+```morrow
+"plain"
+"Hello, {name}! You have {count} new messages."
+"escaped braces: \{ \}  tab: \t  quote: \"  backslash: \\  unicode: \u{1F600}"
+r"raw text, no escapes, \{stays literal}"
+"""
+    multi-line text
+    keeps indentation relative to the closing delimiter
+"""
+'a'      '\n'     '\u{1F600}'
+b"bytes" b"\x00\xff"
+```
+
+- `Text` is immutable UTF-8. String literals are `Text`.
+- `{expr}` interpolates. The expression may be any expression; `{` and `}` are
+  escaped as `\{` and `\}`. Nesting is permitted: `"{list.len()}"`.
+- A format specification follows a colon inside the braces:
+  `{value:>10.2f}`, `{id:#06x}`, `{name:?}`, `{ratio:.1%}`. The grammar is
+  `[fill][<^>][width][.precision][kind]` with
+  `kind ∈ d x X b o e E f g s ? %`. This is the only formatting mechanism; there
+  is no separate `format!` macro language.
+- Raw strings `r"..."` take no escapes and no interpolation. Multi-line strings
+  strip the common indentation of the closing delimiter.
+- Byte strings have type `&[u8; N]` and are used for FFI and binary protocols.
+
+### 1.2 Keywords
+
+Reserved and unqualified (47 words):
+
+```text
+as      break    catch    comptime  const     continue  defer    distinct
+dyn     else     enum     ensures   extend    extern    false    fn
+for     if       in       is        let       loop      match    move
+mut     pub      pure     region    requires  return    scope    self
+Self    spawn    static   throw     throws    trait     true     type
+unsafe  use      var      where     while     Any       Unit
+```
+
+`Any` and `Unit` are ordinary names in the type namespace, listed here only
+because they are predeclared. There are 47 reserved words; the language has no
+contextual keywords.
+
+Not in the language, by design: `class`, `interface`, `struct`, `record`,
+`async`, `await`, `yield`, `null`, `nil`, `try`, `finally`, `macro`, `impl`,
+`override`, `virtual`, `new`, `delete`, `goto`, `operator`, `template`.
+
+Each absence is defended in [21](21-tradeoffs.md). `impl` in particular is
+replaced by `extend`, because one conformance verb covers both adding methods
+and implementing traits, and `extend T : Trait { }` reads as a sentence.
+
+## 1.3 Declarations
+
+### Predeclared functions
+
+Four functions are in scope everywhere, with no import and no allocation beyond
+what is stated:
+
+| Function | Behaviour | Profiles |
+|---|---|---|
+| `print<T: Display>(value: T)` | writes `value` and a newline to stdout | `app`, `script`, `wasm` (with stdout imported) |
+| `eprintln<T: Display>(value: T)` | writes `value` and a newline to stderr | same as `print` |
+| `panic(message: &Text) -> Never` | aborts or unwinds ([04 §4.5](04-errors.md#45-panic-bugs-not-failures)) | all, but forbidden in `realtime` |
+| `assert(condition: Bool, message: &Text)` | panics when false | same as `panic` |
+
+Everything else comes from `core`, `alloc` or `std`. There are no other
+implicitly imported names, and no prelude that changes between editions.
+
+### Functions
+
+```ebnf
+fn_decl = { attribute } [ "pub" [ "(" "package" ")" ] ] [ "unsafe" ] [ "comptime" ]
+          "fn" ident [ "<" generic_params ">" ]
+          "(" [ params ] ")"
+          [ "->" type ]
+          [ "throws" type { "," type } ]
+          [ "where" bound { "," bound } ]
+          { "requires" expr } { "ensures" expr }
+          ( block | "=" expr ) ;
+```
+
+```morrow
+fn distance(a: Point, b: Point) -> Float {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    return (dx * dx + dy * dy).sqrt()
+}
+
+fn square(x: Float) -> Float = x * x
+
+pub fn parsePort(text: &Text) -> Port throws ParseError {
+    let n = Int.parse(text.trim())?
+    if n < 1 || n > 65535 { throw ParseError("port out of range") }
+    return Port(n)
+}
+```
+
+- Parameter types are mandatory. Return types may be omitted in private
+  functions (inferred); a public function without a return type gets a lint, and
+  `morrow doc` renders the inferred type.
+- `= expr` is a shorthand body. It is not a second semantics: it is
+  `{ return expr }`.
+- `self` is an ordinary parameter name. The receiver is the parameter named
+  `self`; see §1.6.
+- Contracts (`requires`, `ensures`) come after `where` and before the body; see
+  [04](04-errors.md#46-contracts).
+
+### Constants and statics
+
+```morrow
+const MAX_USERS: Int = 10_000
+const TIMEOUT: Duration = Duration.seconds(30)
+
+static VERSION: Text = "1.0"                 // immutable, no initialisation code
+static VISITS: Atomic<u64> = Atomic(0)       // interior-mutable, synchronised
+```
+
+`const` initialisers are evaluated at compile time and inlined. `static` is a
+single allocation with a fixed address; it MUST be either immutable or a
+synchronised interior-mutability type (`Atomic`, `Mutex`, `Once`). A mutable
+static without synchronisation is a compile error, and there is no way to opt
+out except `unsafe`. This removes a whole class of data races by construction.
+
+### Types
+
+`type` has exactly three forms.
+
+```morrow
+// 1. Product type: nominal, value semantics.
+pub type Point = {
+    pub x: Float
+    pub y: Float
+    label: Text = ""          // private field with a default
+}
+
+// 2. Newtype: zero cost, distinct identity, no implicit conversion.
+type UserId = distinct Int
+type Metres = distinct Float
+
+// 3. Alias: no new type, only another name.
+type Handler = fn(Request) -> Response
+type Predicate<T> = fn(&T) -> Bool
+```
+
+- `{ }` after `=` declares a product type. Fields are separated by newlines or
+  commas. `pub` marks a field visible outside the module; default is private.
+- `distinct T` declares a newtype with the same representation as `T` and no
+  implicit conversion in either direction. `UserId(3)` constructs it **only
+  inside the defining module**; other modules use a declared constructor. This
+  is how validation is enforced (`Port`, `Email`, `NonEmpty`).
+- Anything else after `=` is an alias.
+- Product types have value semantics: assignment copies. Copying a `Text` or
+  `List` inside is O(1) copy-on-write ([03 §3.4](03-memory.md#34-copy-on-write-and-value-semantics)).
+- A product type with a field of a non-`Copy` type is itself non-`Copy`.
+
+### Enums
+
+```morrow
+pub enum Shape {
+    Circle(radius: Float)
+    Rect { width: Float, height: Float }
+    Empty
+}
+```
+
+Variants are namespaced: `Shape.Circle(1.0)` in expression position, `.Circle(r)`
+when the expected type is known (in a `match` arm, or a typed `let`). Payloads
+are either positional with names for documentation, or named fields. Commas are
+optional between variants and required between inline fields.
+
+### Traits
+
+```morrow
+pub trait Shape {
+    fn area(self: &Self) -> Float
+    fn perimeter(self: &Self) -> Float
+    fn describe(self: &Self) -> Text { "a shape with area {self.area():.2}" }
+}
+
+pub trait Repository {
+    type Entity
+    const VERSION: Int = 1
+    fn find(self: &Self, id: Int) -> Option<Self.Entity>
+    fn save(self: mut Self, entity: Self.Entity) throws StoreError
+}
+```
+
+Traits hold method signatures, default bodies, associated types and associated
+constants. They hold no fields. See [05](05-objects.md).
+
+### Extensions and conformances
+
+```morrow
+extend Point {
+    fn length(self: &Point) -> Float = (self.x * self.x + self.y * self.y).sqrt()
+    fn shift(self: mut Point, dx: Float, dy: Float) {
+        self.x += dx
+        self.y += dy
+    }
+}
+
+extend Circle : Shape {
+    fn area(self: &Circle) -> Float = 3.14159 * self.radius * self.radius
+    fn perimeter(self: &Circle) -> Float = 6.28318 * self.radius
+}
+```
+
+`extend T { }` adds inherent methods. `extend T : A, B { }` implements traits.
+One verb, one form. Coherence: a conformance is legal only if the trait or the
+type is local to the current package (the orphan rule), and it must live in the
+module that defines the type or the trait. Extensions on foreign types add
+methods but cannot change layout or add state.
+
+### Modules and imports
+
+```morrow
+use std.io
+use std.fs
+use std.time.Duration
+use std.http.Client as HttpClient
+use crate.db.pool
+
+pub use crate.db.pool.Pool
+```
+
+Modules are derived from file paths (§1.9). `use` imports names. There is no
+`mod` declaration and no namespace keyword: the file system is the module
+system, so a module can never disagree with its own path.
+
+### Attributes
+
+```morrow
+@derive(Eq, Hash, Json)
+type User = { id: UserId, name: Text }
+
+@deprecated(since: "0.4", use: "connectAsync")
+fn connect(addr: Text) -> Connection
+
+@layout(c)
+type Header = { magic: u32, version: u16, flags: u16 }
+
+@test
+fn parsesEmptyInput() { expect(Parser.parse("").isOk()) }
+
+@link("raylib")
+extern c "raylib.h" as rl { ... }
+```
+
+Attributes are `@name` or `@name(arguments)`. Names are resolved in a closed
+namespace owned by the compiler and the standard library's derive registry.
+**User-defined attributes are not procedural macros**; they may only be
+registered derive names, and their expansion is typed ([08 §8.4](08-comptime.md#85-typed-derives)).
+An unknown attribute is an error with a list of the valid ones. This is
+deliberate: attribute-driven frameworks are the main way language tooling loses
+the ability to explain code.
+
+Inside an `extern` block, `type Name` without `=` declares an **opaque foreign
+type**: a name for a C struct the compiler never sees. It can only appear behind
+`Foreign<T>` or `Ptr<T>` ([11](11-ffi.md)).
+
+## 1.4 Statements
+
+```ebnf
+statement = let_stmt | var_stmt | defer_stmt | assignment
+          | expr_stmt | region_stmt | item ;
+```
+
+```morrow
+let x = 1                       // immutable binding, type inferred
+var count: Int = 0              // mutable binding
+let (a, b) = pair               // destructuring
+let Point { x, y } = p          // field destructuring
+var [first, ..rest] = list      // list pattern, `rest` is a List
+
+count += 1                      // compound assignment: += -= *= /= %= &= |= ^= <<= >>=
+count = 10
+```
+
+- `let` binds immutably; `var` binds mutably. Rebinding a `let` is an error.
+- `mut` never appears on a binding. `mut` is a *type*: `mut T` is a write view
+  ([03 §3.3](03-memory.md#33-views)). `var score = 0` and `mut List<Int>` never
+  mean the same thing, and this is the single most important syntax decision in
+  the language.
+- Shadowing is allowed in an inner scope and discouraged by `shadowed-binding`
+  lint in the same scope.
+- `defer { ... }` runs the block when the enclosing scope exits, in reverse
+  order, on every exit path (return, throw, cancellation, panic unwinding).
+- Assignment is a statement, never an expression. `if (x = 1)` cannot happen.
+
+### Blocks and expressions
+
+Every block is an expression; its value is its last expression, or the `return`
+value. `if`, `match`, `loop` and `{ }` are expressions.
+
+```morrow
+let label = if score >= 100 { "winner" } else { "keep going" }
+let code = match status { .Ok => 0, .NotFound => 404, .Error(e) => 500 + e.code }
+```
+
+A block used as a statement discards its value; a non-`Unit` value discarded
+this way triggers `unused-value` lint unless prefixed with `_ =`.
+
+## 1.5 Expressions
+
+### Literals
+
+```morrow
+42                  // Int, or the integer type required by context
+"text"              // Text
+'c'                 // Char
+b"bytes"            // &[u8; 5]
+(1, "two")          // tuple
+[1, 2, 3]           // [Int; 3] if the expected type is an array, else List<Int>
+[0u8; 1024]         // [u8; 1024], repeated value
+List.of(1, 2)
+Map.of("a": 1, "b": 2)
+Set.of(1, 2, 3)
+```
+
+There is no empty literal syntax for a generic container: `List.new()` needs an
+expected type (`let xs: List<Int> = List.new()`), and the diagnostic says so.
+
+### Calls, fields, methods
+
+```morrow
+compute(1, 2)
+user.name
+items.len()
+items.push(3)
+matrix[0, 1]                  // multi-dimensional index, one Index impl
+text.view(0..<5)              // read view of a range
+Config.parse(text)
+Shape.Circle(1.0)
+```
+
+- Named arguments: `connect(host: "localhost", port: 8080)`. Once a named
+  argument appears, all following arguments MUST be named. Names are part of the
+  call, not the type; renaming a parameter is a semver-minor change with a
+  deprecation period ([20 §20.3](20-evolution.md#203-semver-for-a-language-with-effects)).
+- Default parameter values are allowed: `fn connect(host: Text, port: Int = 80)`.
+- Variadic parameters: `fn log(level: Level, parts: ...Text)`. A `...T`
+  parameter MUST be last and is typed `&[T]` inside the body. Only one variadic
+  parameter is allowed and it cannot be combined with a default.
+- No positional-after-named, no argument reordering, no overload sets. A name
+  resolves to exactly one function.
+
+**Explicit type arguments are never written at a call site** (`Map<Text, Int>.new()`
+is not syntax). Inference runs from the expected type, so the idiom is a typed
+binding:
+
+```morrow
+let scores: Map<Text, Int> = Map.new()
+let table: Table<Particle> = Table.withCapacity(10_000)
+```
+
+When inference has nothing to go on, the error is `cannot infer T`, and the
+fix-it inserts the annotation on the binding. This is the same rule that keeps
+parsing unambiguous: `<` after a name in expression position is always
+comparison, never a type argument.
+
+### Operators
+
+Precedence, tightest first. All binary operators are left-associative except
+`??` (right) and `..<`/`..=` (non-associative, cannot chain).
+
+| Level | Operators | Notes |
+|---|---|---|
+| 1 | `x()` `x[]` `x.field` `x?` | postfix |
+| 2 | `as` | explicit conversion, not implicit |
+| 3 | `-` `!` `~` | prefix; `!` is logical, `~` is bitwise |
+| 4 | `*` `/` `%` | integer `/` truncates toward zero; `%` has sign of dividend |
+| 5 | `+` `-` | checked in dev, wrapping only via `.wrappingAdd` |
+| 6 | `<<` `>>` | shift amount MUST be < bit width; otherwise it panics in every profile ([04 §4.6](04-errors.md#45-panic-bugs-not-failures)) |
+| 7 | `&` | bitwise and |
+| 8 | `^` | bitwise xor |
+| 9 | `\|` | bitwise or |
+| 10 | `..<` `..=` | range; non-associative |
+| 11 | `==` `!=` `<` `<=` `>` `>=` `is` | non-associative: `a < b < c` is an error |
+| 12 | `&&` | short-circuits |
+| 13 | `\|\|` | short-circuits |
+| 14 | `??` | `Option` default, right-associative |
+| 15 | `catch` | postfix on an expression or block |
+
+Assignment is not an operator; `=` and its compounds are statements at the
+lowest level. There is no comma operator, no ternary `?:`, no pipe, no
+user-defined precedence.
+
+`&`, `^`, `|` are unambiguous because unary `&` does not exist: you never take
+the address of a value with an operator. Views are created by type ascription or
+by the compiler at call sites ([03 §3.3](03-memory.md#33-views)), and raw pointers
+come from named functions (`Ptr.of`, `x.address`).
+
+### Conditionals, loops and ranges
+
+```morrow
+if flag { ... } else if other { ... } else { ... }
+
+while let .Some(item) = queue.pop() { consume(item) }
+
+for item in items { ... }
+for (index, item) in items.enumerate() { ... }
+for i in 0..<items.len() { ... }
+for i in 0..=10 { ... }
+
+loop {
+    let packet = socket.receive()?
+    if packet.isFinal { break packet }
+}
+
+'outer: for row in grid {
+    for cell in row {
+        if cell.isBlocked { continue 'outer }
+        if cell.isGoal { break 'outer }
+    }
+}
+```
+
+- `0..<n` is half-open, `0..=n` is inclusive. Two forms, no `..`, no `step`.
+  Iterating a range of integers is the only C-style loop the language has.
+- Labels are written `'name:` and used as `break 'name` / `continue 'name`.
+- `loop` may `break value`; its type is the type of that value.
+- `if let PATTERN = expr { }` and `while let PATTERN = expr { }` are the only
+  binding conditionals. There is no `unless`, no `elif`, no truthiness: the
+  condition MUST be `Bool`.
+
+### Closures
+
+```morrow
+let double = |x: Int| x * 2
+let add = |a: Int, b: Int| -> Int { a + b }
+let makeCounter = || {
+    var n = 0
+    move || {           // capture `n` by move
+        n += 1
+        n
+    }
+}
+let counter = makeCounter()
+
+items.filter(|x| x > 0).map(|x| x * x)
+```
+
+- Parameter and return types are inferred from context; annotate when ambiguous.
+- Capture is per-field and minimal: the closure captures by read view if it only
+  reads, by write view if it only mutates, and by move if it stores or returns
+  the value. `move |..|` forces moving every captured place.
+- A closure that captures nothing coerces to the function pointer type
+  `fn(A) -> B`. A closure with captures has an anonymous type; to store it, use
+  `dyn Fn(A) -> B` (boxed, one indirect call) or a generic parameter (static,
+  monomorphised).
+- There is no `return` from a closure that would return from the enclosing
+  function; `return` inside a closure returns from the closure. This differs from
+  JavaScript's arrow functions and is stated in the diagnostics.
+- No placeholder syntax such as `.field` or `_`. Write `|u| u.name`; five extra
+  characters buy an unambiguous grammar.
+
+### `match`
+
+```morrow
+let description = match event {
+    .KeyPress { key: 'q', modifiers } if modifiers.ctrl => "quit"
+    .KeyPress { key, .. } => "key {key}"
+    .MouseMove { x: 0..<10, y } => "left edge at {y}"
+    .MouseMove { .. } => "elsewhere"
+    .Quit => "bye"
+}
+
+match value {
+    0 => "zero"
+    n @ 1..=9 => "digit {n}"
+    _ => "other"
+}
+```
+
+Patterns:
+
+```ebnf
+pattern = "_"
+        | literal | range_pattern
+        | ident [ "@" pattern ]
+        | "." variant [ "(" pattern { "," pattern } ")" ]
+        | type "." variant [ "(" pattern { "," pattern } ")" ]
+        | "(" pattern { "," pattern } ")"
+        | "[" pattern { "," pattern } [ "," ".." ident ] "]"
+        | type "{" [ field_pattern { "," field_pattern } ] "}"
+        | ident "(" pattern { "," pattern } ")"        (* single-variant newtype *)
+```
+
+- Matching MUST be exhaustive. Missing arms are a compile error that lists them;
+  the fix-it inserts the missing patterns.
+- `..` in struct patterns ignores remaining fields; in slice patterns it binds
+  the rest as a `&[T]` (or `List<T>` when matching an owned list).
+- Guards are `if expr` after the pattern. A guarded arm does not count toward
+  exhaustiveness.
+- `match` on `Bool`, integers, enums, tuples, product types, slices and `Text`
+  is allowed. On `Text`, matching is exact string comparison, not regex.
+- Bindings in patterns are immutable. To mutate, bind with `mut` prefix is
+  **not** allowed in patterns; use `var` bindings before the match or bind and
+  copy.
+
+### Ranges, indexing and slicing
+
+```morrow
+let slice = list.view(1..<4)     // &[T] element range, no copy
+let head = text.view(0..<3)      // &Text, fails if the boundary splits a char
+let tail = list.view(1..=4)
+let byIndex = list[0]            // checks bounds, panics with the length in the message
+```
+
+`view(range)` returns a view (`&[T]`, `&Text`) and never copies. Indices may be
+any integer type; bounds are checked against the length. `len()` returns `Int`,
+so `list[i]` with an `Int` is idiomatic.
+
+### Error propagation and catching
+
+```morrow
+let cfg = readConfig(path)?                          // propagate the error
+let raw = fs.readText(path) catch (e) { return .None }
+let page = http.get(url, net) catch (e) { retry(url)? }
+```
+
+- `?` requires the enclosing function to have a compatible `throws` set, and
+  converts the error with the `Into` trait. If no conversion exists, the error
+  names both types and lists the impls that do exist.
+- `expr catch (binding) { ... }` catches any error from `expr`. The binding's
+  type is the error set of `expr`. To narrow, `match` inside the block:
+  `catch (e) { match e { .Timeout => ..., ... } }`. There is no typed catch arm.
+- `catch` binds looser than `??`, so `x() catch (e) { d } ?? fallback` parses as
+  `(x() catch (e) { d }) ?? fallback`.
+
+## 1.6 Methods and receivers
+
+A method is a function whose first parameter is named `self` and whose type is
+the receiver type. The receiver mode is written in the type, not in the
+parameter name:
+
+| Receiver | Meaning | Call site |
+|---|---|---|
+| `self: &T` | read view: cannot mutate, callers may share | `x.m()` |
+| `self: mut T` | write view: exclusive access, may mutate | `x.m()` requires `x` to be a mutable place |
+| `self: T` | consuming: takes ownership | `x.m()` moves `x` |
+
+```morrow
+extend Text {
+    fn len(self: &Text) -> Int
+    fn push(self: mut Text, ch: Char)
+    fn intoBytes(self: Text) -> List<u8>
+}
+```
+
+Method calls are sugar for the free function: `x.push('a')` is
+`Text.push(x, 'a')`. There is no autoderef and no implicit conversion of the
+receiver; if a method needs a view and you have a value, the compiler inserts
+the view (that is the only implicit borrow in the language), and it tells you in
+the language server when it does.
+
+`self` may be omitted from the call only; it is always written in the
+declaration. This is why every signature documents its cost.
+
+## 1.7 `unsafe`
+
+```morrow
+unsafe fn readRegister(address: usize) -> u32 { ... }
+
+fn peek(address: usize) -> u32 {
+    // SAFETY: `address` is a mapped MMIO register in the range documented by
+    // the board support package; the caller has masked it (see `Mapper`).
+    unsafe { readRegister(address) }
+}
+```
+
+- `unsafe fn` may perform unsafe operations in its body without a nested block.
+- `unsafe { ... }` is a block expression. Inside it, the eight unsafe operations
+  of [03 M-24](03-memory.md#38-unsafe) are permitted: raw pointer read/write,
+  calling an `unsafe fn`, accessing a `union` field, `reinterpret`, implementing
+  an `unsafe trait`, `Ptr.fromAddress`, reading `MaybeUninit`, and declaring a
+  `@layout(c)` type that breaks C layout rules.
+- Every `unsafe` block MUST carry a `// SAFETY:` comment, or `morrow lint`
+  fails the build (`missing-safety-comment`). This is enforced, not suggested.
+- `unsafe` is also an effect: it appears in inferred effect sets and can be
+  forbidden by a profile ([07 §7.6](07-effects.md#76-profiles)).
+
+## 1.8 Optional indentation syntax
+
+Morrow MUST parse two surface forms into the same AST:
+
+- **Brace form** (default): blocks delimited by `{ }`.
+- **Indent form** (option): blocks opened by `:` at end of line and delimited by
+  indentation.
+
+The choice is **per project**, set in `morrow.toml`:
+
+```toml
+[syntax]
+style = "indent"       # or "braces" (default)
+```
+
+One style per project, not per file, because a project that mixes both has two
+readability conventions, two formatter modes and two sets of diffs. The
+requirement in the brief is that the two styles have identical semantics; a
+per-project switch satisfies it without the failure mode of a mixed codebase.
+
+```morrow
+fn main():
+    let name = "Alice"
+    var score = 0
+
+    if score >= 100:
+        print("Winner!")
+    else:
+        print("Keep going!")
+```
+
+Implementation: a **token-stream transform**, not a second parser.
+
+1. The lexer emits a virtual `COLON` for a `:` that ends a line whose first
+   token begins a block header (`fn`, `if`, `else`, `for`, `while`, `loop`,
+   `match`, `trait`, `extend`, `type`, `enum`, `scope`, `region`, `defer`,
+   `unsafe`, `extern`).
+2. After the colon, the transform emits `LBRACE`; each consistent increase in
+   indentation emits nothing; a decrease emits one `RBRACE` per level; end of
+   file closes the rest.
+3. Blocks MUST be non-empty; a trailing `:` with no indented body is an error
+   with a fix-it.
+4. Continuation lines are those the brace form would continue (§1.2) and MUST be
+   indented deeper than the statement start.
+5. The transform runs before parsing and keeps a source map, so every
+   diagnostic, span, and formatter operation is identical in both styles.
+
+Because the transform is shared with the formatter, `morrow fmt --style indent`
+and `--style braces` are lossless conversions of one AST. There are no
+indent-only constructs (`:` type ascription still exists; the transform only
+fires at end-of-line block headers).
+
+Status: **optional, experimental** until the formatter has two years of
+real-world round-trip tests. Both forms are normative for semantics; only the
+brace form is normative for the initial reference implementation's test suite.
+
+## 1.9 Modules on disk
+
+```text
+myapp/
+  morrow.toml
+  src/
+    main.morrow             -> module myapp.main         (binary root)
+    lib.morrow              -> module myapp              (library root)
+    net/
+      http/
+        client.morrow       -> module myapp.net.http.client
+  tests/
+    client_test.morrow      -> module tests.client_test
+```
+
+- The module path is the file path below `src/`, with `/` → `.` and `.morrow`
+  removed. There is no `mod` declaration, so a module cannot lie about its path.
+- `lib.morrow` is the package root module; `pub use` re-exports its API.
+- A directory with a `lib.morrow` is a subpackage boundary only if it has its
+  own `morrow.toml`.
+- Every file is private by default; `pub` on an item exports it from its module.
+  Re-export with `pub use`.
+- Cyclic module dependencies inside a package are allowed. Cycles between
+  packages are a compile error ([12 §12.4](12-modules.md#122-modules)).
+
+## 1.10 What the syntax refuses to do
+
+| Not allowed | Because |
+|---|---|
+| Semicolon-optional ambiguity resolved by a heuristic | Errors would depend on line breaks in ways the manual cannot state |
+| `a < b < c` | Silently wrong in C-family languages; write `&&` |
+| Implicit `Int` ↔ `Float` conversion | The conversion is the bug; a fix-it teaches |
+| Truthiness (`if 1`, `if "x"`) | One type for conditions |
+| Assignment as an expression | `if (x = 1)` class of bugs |
+| `?.` and `!` unwrap operators | They hide control flow and complicate type errors; patterns and `??` cover it |
+| Properties that run code on `.` | Field access must be free |
+| Token macros | Tooling, errors and refactoring all degrade; typed derives cover the real uses |
+| `static mut` | Data races by construction |
+| Octal with a leading zero | `0755` is a bug, not a permission |
