@@ -6,6 +6,23 @@ This file is the honest account of what the repository actually does. The
 language specification in `spec/` is the authority; this implementation is the
 first reference toolchain, not the finished language.
 
+## Designed, not implemented: syntax and data redesign
+
+[SYNTAX-REDESIGN.md](SYNTAX-REDESIGN.md) proposes a new surface syntax and a
+JSON-inspired data system. **None of it is in the compiler.** The current binary
+parses v0.1 only.
+
+The proposal adds: list literals `[1, 2, 3]`, record literals
+`{ name: "Ada", age: 36 }` with structural types, map literals
+`{ "ada": 36 }`, a first-class `Json` type with `parse`/`stringify`/`decode`,
+`view T` in place of `&T`, `T?` for `Option<T>`, `0..n` exclusive ranges, eager
+list operations without `.collect()`, and one pipe operator `|>`.
+
+`examples/` is rewritten in that syntax as a read-through test. The toolchain
+does not accept those files, so the CLI example tests fail until the redesign is
+implemented or `examples/` is restored from `examples/v0.1/`. That failure is
+intended and visible; no compiler code was changed for this proposal.
+
 ## How to check the claims
 
 ```bash

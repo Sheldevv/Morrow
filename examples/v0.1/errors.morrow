@@ -1,0 +1,26 @@
+// Typed errors: throw, propagation with `?`, and handling with `catch`.
+enum ConfigError {
+    MissingPort
+    BadPort(port: Text)
+}
+
+fn parsePort(text: &Text) -> Int throws ConfigError {
+    let parsed = Int.parse(text) catch (e) {
+        throw ConfigError.BadPort(text)
+    }
+    if parsed < 1 || parsed > 65535 {
+        throw ConfigError.BadPort(text)
+    }
+    return parsed
+}
+
+fn loadPort(text: Option<Text>) -> Int throws ConfigError {
+    let raw = text ?? throw ConfigError.MissingPort
+    return parsePort(raw)?
+}
+
+fn main() {
+    let good = loadPort(.Some("8080")) catch (e) { 0 }
+    let bad = loadPort(.None) catch (e) { -1 }
+    print("{good} {bad}")
+}

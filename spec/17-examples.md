@@ -20,6 +20,10 @@ Two conventions used throughout:
 
 ---
 
+> **Design proposal.** [SYNTAX-REDESIGN.md](../SYNTAX-REDESIGN.md) rewrites
+> these programs in a proposed syntax with JSON-shaped data and `view T`. The
+> examples below still describe v0.1 and still pass the checker.
+
 ## 17.1 Hello, world
 
 ```morrow

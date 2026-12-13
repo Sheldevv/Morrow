@@ -1,8 +1,11 @@
-// Product types, extension methods and a write-view receiver.
-type Point = { x: Int, y: Int }
+// Records, methods and a write-view receiver.
+type Point = {
+    x: Int,
+    y: Int
+}
 
 extend Point {
-    fn lengthSquared(self: &Point) -> Int = self.x * self.x + self.y * self.y
+    fn lengthSquared(self: view Point) -> Int = self.x * self.x + self.y * self.y
 
     fn shift(self: mut Point, dx: Int, dy: Int) {
         self.x += dx
@@ -11,7 +14,7 @@ extend Point {
 }
 
 fn main() {
-    var point = Point { x: 3, y: 4 }
+    var point = { x: 3, y: 4 }
     print(point.lengthSquared())
     point.shift(2, -1)
     print("({point.x}, {point.y})")

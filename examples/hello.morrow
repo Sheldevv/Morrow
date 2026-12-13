@@ -1,3 +1,4 @@
+// Hello: the smallest Morrow program.
 fn main() {
     print("Hello from Morrow!")
 }
