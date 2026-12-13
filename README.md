@@ -7,9 +7,42 @@ application developer, and a systems programmer can use *one* language, *one*
 mental model, and *one* toolchain — without a cliff between "the easy part" and
 "the real part".
 
-This repository holds the design specification (v0.1, December 2026). No
-implementation exists yet. Every claim about performance below is a *design
-argument*, not a measurement, and is labelled as such.
+This repository holds the design specification **and a working reference
+toolchain**. The toolchain is v0.1: a real lexer, parser, type checker and
+interpreter that runs the example programs. It is not the finished language;
+[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) states exactly what works
+and what does not. Every claim about performance in the specification is a
+*design argument*, not a measurement, and is labelled as such.
+
+## Run it now
+
+```bash
+cargo build
+./target/debug/morrow run examples/hello.morrow
+./target/debug/morrow run examples/wordcount.morrow
+./target/debug/morrow test examples/tests.morrow
+
+./target/debug/morrow new hello
+cd hello
+../target/debug/morrow run
+```
+
+Requirements: stable Rust (tested with 1.100.1). The workspace has no external
+dependencies.
+
+```morrow
+fn main() {
+    print("Hello from Morrow!")
+}
+```
+
+Implemented: lexer, parser, type checker, moves, error sets, capabilities,
+owner-await-free methods, closures, patterns, `defer`, `List`/`Map`, `Fs` file
+access, a test runner and a CLI. Not implemented yet: native code generation,
+copy-on-write, regions, traits, user generics, modules, concurrency, GC and FFI.
+The interpreter is the semantic reference; there is no hidden native backend.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) and [DECISIONS.md](DECISIONS.md).
 
 ---
 
