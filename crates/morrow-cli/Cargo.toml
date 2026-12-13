@@ -1,0 +1,14 @@
+[package]
+name = "morrow-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "morrow"
+path = "src/main.rs"
+
+[dependencies]
+morrow-syntax.workspace = true
+morrow-semantics.workspace = true
+morrow-interpreter.workspace = true
+morrow-diagnostics.workspace = true

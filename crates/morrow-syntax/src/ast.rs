@@ -1,0 +1,534 @@
+//! Abstract syntax tree for Morrow v0.1.
+//!
+//! The tree keeps byte spans on every item, statement, expression and pattern so
+//! that diagnostics, the formatter and the interpreter can point at source.
+
+use morrow_diagnostics::Span;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visibility {
+    Private,
+    Public,
+    Package,
+}
+
+#[derive(Clone, Debug)]
+pub struct Attribute {
+    pub name: String,
+    pub args: Vec<String>,
+    pub span: Span,
+}
+
+impl Attribute {
+    pub fn is(&self, name: &str) -> bool {
+        self.name == name
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Program {
+    pub items: Vec<Item>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub attributes: Vec<Attribute>,
+    pub visibility: Visibility,
+    pub kind: ItemKind,
+    pub span: Span,
+}
+
+impl Item {
+    pub fn name(&self) -> Option<&str> {
+        match &self.kind {
+            ItemKind::Function(function) => Some(&function.name),
+            ItemKind::Constant(constant) => Some(&constant.name),
+            ItemKind::Struct(decl) => Some(&decl.name),
+            ItemKind::Enum(decl) => Some(&decl.name),
+            ItemKind::Trait(decl) => Some(&decl.name),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum ItemKind {
+    Function(FnDecl),
+    Constant(ConstDecl),
+    Struct(StructDecl),
+    Enum(EnumDecl),
+    Extend(ExtendDecl),
+    Use(UseDecl),
+    /// Traits are parsed for grammar coverage; conformance checking is not
+    /// implemented yet and is reported in IMPLEMENTATION_STATUS.md.
+    Trait(TraitDecl),
+    /// `extern`, `static` and top-level `region` are parsed but rejected by the
+    /// checker with an explicit "not implemented" diagnostic.
+    Unsupported {
+        keyword: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct FnDecl {
+    pub name: String,
+    pub name_span: Span,
+    /// Type parameter names. Generic functions are parsed; the checker reports
+    /// them as unsupported until monomorphisation is implemented.
+    pub generics: Vec<String>,
+    pub params: Vec<Param>,
+    pub ret: Option<TypeExpr>,
+    pub throws: Vec<TypeExpr>,
+    pub body: FnBody,
+    pub is_pure: bool,
+    pub is_unsafe: bool,
+    pub is_comptime: bool,
+    pub requires: Vec<Expr>,
+    pub ensures: Vec<Expr>,
+    pub span: Span,
+}
+
+impl FnDecl {
+    pub fn has_self(&self) -> bool {
+        self.params.first().is_some_and(|p| p.name == "self")
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum FnBody {
+    Block(Block),
+    Expr(Box<Expr>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamMode {
+    Value,
+    Read,
+    Write,
+}
+
+impl ParamMode {
+    pub fn from_type(ty: &TypeExpr) -> Self {
+        match &ty.kind {
+            TypeKind::Read(_) => ParamMode::Read,
+            TypeKind::Write(_) => ParamMode::Write,
+            _ => ParamMode::Value,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Param {
+    pub name: String,
+    pub name_span: Span,
+    pub ty: TypeExpr,
+    pub mode: ParamMode,
+    pub default: Option<Expr>,
+    pub variadic: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConstDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub ty: Option<TypeExpr>,
+    pub value: Expr,
+}
+
+#[derive(Clone, Debug)]
+pub struct StructDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub generics: Vec<String>,
+    pub kind: StructKind,
+    pub fields: Vec<Field>,
+}
+
+#[derive(Clone, Debug)]
+pub enum StructKind {
+    Product,
+    /// `type UserId = distinct Int`
+    Distinct(TypeExpr),
+    /// `type Handler = fn(..) -> ..`
+    Alias(TypeExpr),
+}
+
+#[derive(Clone, Debug)]
+pub struct Field {
+    pub name: String,
+    pub name_span: Span,
+    pub ty: TypeExpr,
+    pub default: Option<Expr>,
+    pub public: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct EnumDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub generics: Vec<String>,
+    pub variants: Vec<Variant>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Variant {
+    pub name: String,
+    pub name_span: Span,
+    pub fields: VariantFields,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum VariantFields {
+    Unit,
+    Tuple(Vec<TypeExpr>),
+    Named(Vec<Field>),
+}
+
+#[derive(Clone, Debug)]
+pub struct TraitDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub methods: Vec<FnDecl>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExtendDecl {
+    pub target: TypeExpr,
+    pub traits: Vec<TypeExpr>,
+    pub methods: Vec<FnDecl>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct UseDecl {
+    pub path: Vec<String>,
+    pub alias: Option<String>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct TypeExpr {
+    pub kind: TypeKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum TypeKind {
+    Path {
+        path: Vec<String>,
+        args: Vec<TypeExpr>,
+    },
+    Read(Box<TypeExpr>),
+    Write(Box<TypeExpr>),
+    Function {
+        params: Vec<TypeExpr>,
+        ret: Box<TypeExpr>,
+        throws: Vec<TypeExpr>,
+    },
+    Tuple(Vec<TypeExpr>),
+    Array(Box<TypeExpr>, usize),
+    Slice(Box<TypeExpr>),
+    Dyn(Vec<String>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub statements: Vec<Stmt>,
+    pub tail: Option<Box<Expr>>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum StmtKind {
+    Let {
+        pattern: Pattern,
+        ty: Option<TypeExpr>,
+        value: Expr,
+        mutable: bool,
+    },
+    Var {
+        name: String,
+        name_span: Span,
+        ty: Option<TypeExpr>,
+        value: Option<Expr>,
+    },
+    Assign {
+        place: Expr,
+        op: AssignOp,
+        value: Expr,
+    },
+    Expr(Expr),
+    Return(Option<Expr>),
+    Throw(Expr),
+    Break {
+        label: Option<String>,
+        value: Option<Expr>,
+    },
+    Continue {
+        label: Option<String>,
+    },
+    Defer(Block),
+    Region {
+        name: String,
+        block: Block,
+    },
+    Scope {
+        block: Block,
+    },
+    Item(Item),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssignOp {
+    Assign,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+}
+
+#[derive(Clone, Debug)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+impl Expr {
+    pub fn new(kind: ExprKind, span: Span) -> Self {
+        Expr { kind, span }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum TextPart {
+    Literal(String),
+    Expr { expr: Expr, spec: Option<String> },
+}
+
+#[derive(Clone, Debug)]
+pub struct Arg {
+    pub name: Option<String>,
+    pub value: Expr,
+}
+
+#[derive(Clone, Debug)]
+pub enum ExprKind {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Text(Vec<TextPart>),
+    Char(char),
+    Bytes(Vec<u8>),
+    Tuple(Vec<Expr>),
+    Array(Vec<Expr>),
+    /// `a`, `a.b.c`; a single segment is a local name.
+    Path(Vec<String>),
+    /// A leading-dot variant such as `.Some(x)`; the expected type decides which
+    /// enum it belongs to (spec 01 §1.3).
+    Variant {
+        name: String,
+        args: Vec<Expr>,
+    },
+    Field {
+        base: Box<Expr>,
+        name: String,
+    },
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Arg>,
+    },
+    MethodCall {
+        receiver: Box<Expr>,
+        name: String,
+        args: Vec<Arg>,
+    },
+    StructLit {
+        path: Vec<String>,
+        fields: Vec<(String, Expr)>,
+    },
+    Unary {
+        op: UnOp,
+        expr: Box<Expr>,
+    },
+    Binary {
+        op: BinOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Range {
+        start: Box<Expr>,
+        end: Box<Expr>,
+        inclusive: bool,
+    },
+    If {
+        cond: Box<Expr>,
+        then_block: Block,
+        else_branch: Option<Box<Expr>>,
+    },
+    IfLet {
+        pattern: Pattern,
+        value: Box<Expr>,
+        then_block: Block,
+        else_branch: Option<Box<Expr>>,
+    },
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<MatchArm>,
+    },
+    Loop {
+        label: Option<String>,
+        block: Block,
+    },
+    While {
+        label: Option<String>,
+        cond: Box<Expr>,
+        body: Block,
+    },
+    For {
+        label: Option<String>,
+        pattern: Pattern,
+        iter: Box<Expr>,
+        body: Block,
+    },
+    Block(Block),
+    Closure {
+        params: Vec<Param>,
+        ret: Option<TypeExpr>,
+        body: Box<Expr>,
+        is_move: bool,
+    },
+    Try(Box<Expr>),
+    Catch {
+        expr: Box<Expr>,
+        binding: String,
+        block: Block,
+    },
+    Return(Option<Box<Expr>>),
+    Throw(Box<Expr>),
+    Break {
+        label: Option<String>,
+        value: Option<Box<Expr>>,
+    },
+    Continue {
+        label: Option<String>,
+    },
+    Cast {
+        expr: Box<Expr>,
+        ty: TypeExpr,
+    },
+    Unsafe(Block),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    Not,
+    BitNot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Eq,
+    NotEq,
+    Lt,
+    LtEq,
+    Gt,
+    GtEq,
+    And,
+    Or,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    Coalesce,
+}
+
+impl BinOp {
+    pub fn is_comparison(self) -> bool {
+        matches!(
+            self,
+            BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq
+        )
+    }
+
+    pub fn is_logical(self) -> bool {
+        matches!(self, BinOp::And | BinOp::Or)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub guard: Option<Expr>,
+    pub body: Expr,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum PatternKind {
+    Wildcard,
+    Binding {
+        name: String,
+        sub: Option<Box<Pattern>>,
+    },
+    Literal(PatternLiteral),
+    Range {
+        start: PatternLiteral,
+        end: PatternLiteral,
+        inclusive: bool,
+    },
+    Enum {
+        /// `None` for a leading-dot pattern; the scrutinee type supplies it.
+        path: Option<Vec<String>>,
+        variant: String,
+        fields: Vec<Pattern>,
+        named: Vec<(String, Pattern)>,
+        has_parens: bool,
+        has_braces: bool,
+    },
+    Tuple(Vec<Pattern>),
+    Struct {
+        path: Vec<String>,
+        fields: Vec<(String, Pattern)>,
+        rest: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PatternLiteral {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Text(String),
+    Char(char),
+}
