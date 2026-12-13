@@ -1,0 +1,27 @@
+// Closures are values. Collection calls are eager, so the order of effects
+// matches the order of the calls.
+fn visit(value: Int) -> Int {
+    print("visit {value}")
+    return value * 2
+}
+
+fn main() {
+    let factor = 3
+    let values = [5, 1, 4, 2]
+
+    let scaled = values.map(|value| value * factor)
+    print(scaled)
+
+    let small = values.filter(|value| value < 4)
+    print(small)
+
+    var sorted = values
+    sorted.sortBy(|value| value)
+    print(sorted)
+
+    for value in values {
+        print("visit {value}")
+    }
+    let doubled = values.map(|value| value * 2)
+    print(doubled)
+}

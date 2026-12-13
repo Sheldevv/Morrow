@@ -35,6 +35,7 @@ pub enum Punct {
     AmpAmp,
     Pipe,
     PipePipe,
+    PipeGt,
     Caret,
     Tilde,
     Shl,
@@ -89,6 +90,7 @@ impl Punct {
             AmpAmp => "&&",
             Pipe => "|",
             PipePipe => "||",
+            PipeGt => "|>",
             Caret => "^",
             Tilde => "~",
             Shl => "<<",
@@ -581,7 +583,9 @@ impl<'a> Lexer<'a> {
         use Punct::*;
         let start = self.pos;
         let rest = &self.bytes[self.pos..];
-        let (punct, width) = if rest.starts_with(b"..<") {
+        let (punct, width) = if rest.starts_with(b"|>") {
+            (PipeGt, 2)
+        } else if rest.starts_with(b"..<") {
             (DotDotLess, 3)
         } else if rest.starts_with(b"..=") {
             (DotDotEq, 3)

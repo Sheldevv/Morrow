@@ -548,7 +548,7 @@ impl<'a> Checker<'a> {
         for ty in &function.throws {
             let resolved = self.resolve_type(ty);
             match &resolved {
-                Ty::Named(name) if self.enums.contains_key(name) => {
+                Ty::Named(name) if self.enums.contains_key(name) || is_builtin_error(name) => {
                     errors.insert(name.clone());
                 }
                 _ => self.error(
@@ -693,6 +693,18 @@ impl<'a> Checker<'a> {
     fn resolve_type(&mut self, ty: &TypeExpr) -> Ty {
         match &ty.kind {
             TypeKind::Read(inner) | TypeKind::Write(inner) => self.resolve_type(inner),
+            TypeKind::Option(inner) => {
+                // Two absences cannot be told apart in JSON, and the language
+                // keeps the same rule everywhere.
+                if matches!(inner.kind, TypeKind::Option(_)) {
+                    self.error(
+                        "T033",
+                        "nested `Option<Option<T>>` is not representable; use an enum with three cases",
+                        ty.span,
+                    );
+                }
+                Ty::option(self.resolve_type(inner))
+            }
             TypeKind::Tuple(items) => {
                 if items.is_empty() {
                     Ty::Unit
@@ -805,6 +817,8 @@ impl<'a> Checker<'a> {
                 Ty::Unknown
             }
             "Range" => Ty::Range,
+            "Json" => Ty::Json,
+            "JsonError" => Ty::Named("JsonError".into()),
             _ => {
                 if let Some(alias) = self.aliases.get(&name).cloned() {
                     if !args.is_empty() {
@@ -851,6 +865,9 @@ impl<'a> Checker<'a> {
             || *expected == Ty::Unknown
             || *actual == Ty::Never
         {
+            return;
+        }
+        if self.record_fits_struct(actual, expected) {
             return;
         }
         self.error(
@@ -1197,10 +1214,17 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Index { base, index } => {
                 let base_ty = self.check_expr(base, None);
-                let index_ty = self.check_expr(index, Some(&Ty::Int));
-                self.expect(&index_ty, &Ty::Int, index.span);
+                let index_ty = self.check_expr(index, None);
                 match base_ty {
-                    Ty::List(inner) | Ty::Array(inner, _) | Ty::Slice(inner) => *inner,
+                    Ty::List(inner) | Ty::Array(inner, _) | Ty::Slice(inner) => {
+                        self.expect(&index_ty, &Ty::Int, index.span);
+                        *inner
+                    }
+                    Ty::Map(key, value) => {
+                        self.expect(&index_ty, &key, index.span);
+                        *value
+                    }
+                    Ty::Json => Ty::option(Ty::Json),
                     other => {
                         self.error("T030", format!("`{other}` cannot be indexed"), expr.span);
                         Ty::Unknown
@@ -1218,8 +1242,42 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn record_fits_struct(&self, actual: &Ty, expected: &Ty) -> bool {
+        match (actual, expected) {
+            (Ty::Record(fields), Ty::Named(name)) => match self.structs.get(name) {
+                Some(info) => {
+                    info.fields.len() == fields.len()
+                        && info.fields.iter().all(|field| {
+                            fields
+                                .iter()
+                                .any(|(name, ty)| name == &field.name && ty == &field.ty)
+                        })
+                }
+                None => false,
+            },
+            _ => false,
+        }
+    }
+
     fn field_type(&mut self, base_ty: &Ty, name: &str, span: Span) -> Ty {
         match base_ty {
+            Ty::Json => Ty::option(Ty::Json),
+            Ty::Record(fields) => {
+                if let Some((_, ty)) = fields.iter().find(|(field, _)| field == name) {
+                    return ty.clone();
+                }
+                let known = fields
+                    .iter()
+                    .map(|(field, _)| field.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.error(
+                    "T021",
+                    format!("the record has no field `{name}`; fields are: {known}"),
+                    span,
+                );
+                Ty::Unknown
+            }
             Ty::Named(type_name) => {
                 if let Some(info) = self.structs.get(type_name) {
                     if let Some(field) = info.fields.iter().find(|f| f.name == name) {
@@ -1264,7 +1322,9 @@ impl<'a> Checker<'a> {
             | Ty::Function(_, _)
             | Ty::ErrorSet(_)
             | Ty::Slice(_)
+            | Ty::Json
             | Ty::Unknown => true,
+            Ty::Record(fields) => fields.iter().all(|(_, ty)| self.is_copy_ty(ty)),
             Ty::List(inner) => self.is_copy_ty(inner),
             Ty::Map(key, value) => self.is_copy_ty(key) && self.is_copy_ty(value),
             Ty::Option(inner) => self.is_copy_ty(inner),
@@ -1786,6 +1846,8 @@ impl<'a> Checker<'a> {
                     Ty::list(element_ty)
                 }
             }
+            ExprKind::Object(fields) => self.check_object_literal(fields, expected, expr.span),
+            ExprKind::MapLit(entries) => self.check_map_literal(entries, expected, expr.span),
             ExprKind::Path(segments) => self.check_path_value(segments, expr.span),
             ExprKind::Variant { name, args } => {
                 self.check_variant_expr(name, args, expected, expr.span)
@@ -1796,14 +1858,79 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Index { base, index } => {
                 let base_ty = self.check_expr(base, None);
-                let index_ty = self.check_expr(index, Some(&Ty::Int));
-                self.expect(&index_ty, &Ty::Int, index.span);
+                let index_ty = self.check_expr(index, None);
                 match base_ty {
-                    Ty::List(inner) | Ty::Array(inner, _) | Ty::Slice(inner) => *inner,
+                    Ty::List(inner) | Ty::Array(inner, _) | Ty::Slice(inner) => {
+                        self.expect(&index_ty, &Ty::Int, index.span);
+                        *inner
+                    }
+                    // A missing map key is not a panic: indexing gives an
+                    // Option, just like `Json` indexing.
+                    Ty::Map(key, value) => {
+                        self.expect(&index_ty, &key, index.span);
+                        Ty::option(*value)
+                    }
+                    Ty::Json => {
+                        if index_ty != Ty::Text && index_ty != Ty::Int {
+                            self.error(
+                                "T030",
+                                format!("a `Json` index must be Text or Int, found `{index_ty}`"),
+                                index.span,
+                            );
+                        }
+                        Ty::option(Ty::Json)
+                    }
+                    Ty::Named(name) if self.structs.contains_key(&name) => {
+                        let fields = self.structs[&name].fields.clone();
+                        match literal_text(index) {
+                            Some(key) => match fields.iter().find(|field| field.name == key) {
+                                Some(field) => field.ty.clone(),
+                                None => {
+                                    self.error(
+                                        "T021",
+                                        format!("`{name}` has no field `{key}`"),
+                                        expr.span,
+                                    );
+                                    Ty::Unknown
+                                }
+                            },
+                            None => {
+                                self.error(
+                                    "T030",
+                                    "a record needs a fixed text key; use `.field` or a map for a runtime key",
+                                    index.span,
+                                );
+                                Ty::Unknown
+                            }
+                        }
+                    }
+                    Ty::Record(fields) => match literal_text(index) {
+                        Some(key) => match fields.iter().find(|(name, _)| name == &key) {
+                            Some((_, ty)) => ty.clone(),
+                            None => {
+                                self.error(
+                                    "T021",
+                                    format!(
+                                        "the record has no field `{key}`; use `.name` only for a declared field, or a map for dynamic keys"
+                                    ),
+                                    expr.span,
+                                );
+                                Ty::Unknown
+                            }
+                        },
+                        None => {
+                            self.error(
+                                "T030",
+                                "a record needs a fixed text key; use `.field` or a map for a runtime key",
+                                index.span,
+                            );
+                            Ty::Unknown
+                        }
+                    },
                     other => {
                         self.error(
                             "T030",
-                            format!("`{other}` cannot be indexed with `[]`; use `.get(index)` for `Map`"),
+                            format!("`{other}` cannot be indexed with `[]`"),
                             expr.span,
                         );
                         Ty::Unknown
@@ -1811,6 +1938,11 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Call { callee, args } => self.check_call(callee, args, expr.span, expected),
+            ExprKind::GenericCall {
+                path,
+                type_args,
+                args,
+            } => self.check_generic_call(path, type_args, args, expr.span),
             ExprKind::MethodCall {
                 receiver,
                 name,
@@ -2090,6 +2222,10 @@ impl<'a> Checker<'a> {
     }
 
     fn check_path_value(&mut self, segments: &[String], span: Span) -> Ty {
+        // `Json.Null` is the explicit JSON null value.
+        if segments.len() == 2 && segments[0] == "Json" && segments[1] == "Null" {
+            return Ty::Json;
+        }
         if segments.len() == 1 {
             let name = &segments[0];
             if let Some((ty, moved)) = self.lookup(name).map(|var| (var.ty.clone(), var.moved)) {
@@ -2653,6 +2789,52 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            (Some("Json"), Some("parse")) => {
+                if args.len() != 1 {
+                    self.error("T031", "`Json.parse` takes one text argument", span);
+                }
+                if let Some(arg) = args.first() {
+                    let ty = self.check_expr(&arg.value, Some(&Ty::Text));
+                    self.expect(&ty, &Ty::Text, arg.value.span);
+                }
+                let mut errors = BTreeSet::new();
+                errors.insert("JsonError".into());
+                Some(Ty::result(Ty::Json, errors))
+            }
+            (Some("Json"), Some("stringify")) => {
+                if args.is_empty() || args.len() > 2 {
+                    self.error(
+                        "T031",
+                        format!(
+                            "`Json.stringify` takes one or two arguments, found {}",
+                            args.len()
+                        ),
+                        span,
+                    );
+                }
+                if let Some(arg) = args.first() {
+                    let ty = self.check_expr(&arg.value, Some(&Ty::Json));
+                    self.expect(&ty, &Ty::Json, arg.value.span);
+                }
+                if let Some(arg) = args.get(1) {
+                    let ty = self.check_expr(&arg.value, Some(&Ty::Bool));
+                    self.expect(&ty, &Ty::Bool, arg.value.span);
+                }
+                let mut errors = BTreeSet::new();
+                errors.insert("JsonError".into());
+                Some(Ty::result(Ty::Text, errors))
+            }
+            (Some("Json"), Some("encode")) => {
+                if args.len() != 1 {
+                    self.error("T031", "`Json.encode` takes one argument", span);
+                }
+                if let Some(arg) = args.first() {
+                    self.check_expr(&arg.value, None);
+                }
+                let mut errors = BTreeSet::new();
+                errors.insert("JsonError".into());
+                Some(Ty::result(Ty::Text, errors))
+            }
             (Some("Int"), Some("parse")) => {
                 if args.len() != 1 {
                     self.error("T031", "`Int.parse` takes one text argument", span);
@@ -2716,12 +2898,57 @@ impl<'a> Checker<'a> {
             }
             return self.check_signature_call(&sig, args, span, true);
         }
+        // A structural record may use the methods of a declared type when the
+        // field sets match exactly. This is the method form of the record
+        // conversion rule in SYNTAX-REDESIGN.md §5.2.
+        if let Ty::Record(fields) = &receiver_ty {
+            if let Some(type_name) = self.struct_for_record(fields) {
+                if let Some(sig) = self
+                    .methods
+                    .get(&(type_name.clone(), name.to_string()))
+                    .cloned()
+                {
+                    if let Some(param) = sig.params.first() {
+                        match param.mode {
+                            Mode::Value => self.consume(receiver),
+                            Mode::Read => {}
+                            Mode::Write => {
+                                if !self.is_mutable_place(receiver) {
+                                    self.error(
+                                        "M020",
+                                        format!(
+                                            "`{type_name}.{name}` needs a write view; the receiver must be a mutable place"
+                                        ),
+                                        receiver.span,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    return self.check_signature_call(&sig, args, span, true);
+                }
+            }
+        }
         self.error(
             "T032",
             format!("`{receiver_ty}` has no method `{name}`"),
             span,
         );
         Ty::Unknown
+    }
+
+    fn struct_for_record(&self, fields: &[(String, Ty)]) -> Option<String> {
+        self.structs
+            .iter()
+            .find(|(_, info)| {
+                info.fields.len() == fields.len()
+                    && info.fields.iter().all(|field| {
+                        fields
+                            .iter()
+                            .any(|(name, ty)| name == &field.name && ty == &field.ty)
+                    })
+            })
+            .map(|(name, _)| name.clone())
     }
 
     fn check_builtin_method(
@@ -2857,6 +3084,25 @@ impl<'a> Checker<'a> {
                 is_mut = true;
                 Ty::Unit
             }
+            (Ty::List(element), "sortedBy") => {
+                if args.len() != 1 {
+                    self.error("T031", "`sortedBy` takes one key function", span);
+                }
+                let expected = Ty::Function(vec![(**element).clone()], Box::new(Ty::Unknown));
+                if let Some(arg) = args.first() {
+                    let key_ty = self.check_expr(&arg.value, Some(&expected));
+                    if let Ty::Function(_, ret) = &key_ty {
+                        if !ret.is_ordered() && **ret != Ty::Unknown {
+                            self.error(
+                                "T030",
+                                format!("`sortedBy` key must be ordered, found `{ret}`"),
+                                span,
+                            );
+                        }
+                    }
+                }
+                Ty::list((**element).clone())
+            }
             (Ty::List(element), "map") => {
                 if args.len() != 1 {
                     self.error("T031", "`map` takes one function", span);
@@ -2921,6 +3167,14 @@ impl<'a> Checker<'a> {
                 self.no_args(args, name, span);
                 Ty::list((**value).clone())
             }
+            (Ty::Map(key, value), "sorted") => {
+                self.no_args(args, name, span);
+                Ty::Map(key.clone(), value.clone())
+            }
+            (Ty::Map(key, value), "entries") => {
+                self.no_args(args, name, span);
+                Ty::list(Ty::Tuple(vec![(**key).clone(), (**value).clone()]))
+            }
             (Ty::Option(inner), "isSome") | (Ty::Option(inner), "isNone") => {
                 let _ = inner;
                 self.no_args(args, name, span);
@@ -2970,6 +3224,72 @@ impl<'a> Checker<'a> {
             (Ty::Capability(cap), "nowMillis") if cap == "Clock" => {
                 self.no_args(args, name, span);
                 Ty::Int
+            }
+            (Ty::Json, "asText") => {
+                self.no_args(args, name, span);
+                Ty::option(Ty::Text)
+            }
+            (Ty::Json, "asInt") => {
+                self.no_args(args, name, span);
+                Ty::option(Ty::Int)
+            }
+            (Ty::Json, "asFloat") => {
+                self.no_args(args, name, span);
+                Ty::option(Ty::Float)
+            }
+            (Ty::Json, "asBool") => {
+                self.no_args(args, name, span);
+                Ty::option(Ty::Bool)
+            }
+            (Ty::Json, "asArray") | (Ty::Json, "asList") => {
+                self.no_args(args, name, span);
+                Ty::option(Ty::list(Ty::Json))
+            }
+            (Ty::Json, "asObject") => {
+                self.no_args(args, name, span);
+                Ty::option(Ty::Map(Box::new(Ty::Text), Box::new(Ty::Json)))
+            }
+            (Ty::Json, "has") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::Bool
+            }
+            (Ty::Json, "len") => {
+                self.no_args(args, name, span);
+                Ty::Int
+            }
+            (Ty::Json, "text") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::option(Ty::Text)
+            }
+            (Ty::Json, "int") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::option(Ty::Int)
+            }
+            (Ty::Json, "float") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::option(Ty::Float)
+            }
+            (Ty::Json, "bool") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::option(Ty::Bool)
+            }
+            (Ty::Json, "array") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::option(Ty::list(Ty::Json))
+            }
+            (Ty::Json, "object") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::option(Ty::Map(Box::new(Ty::Text), Box::new(Ty::Json)))
+            }
+            (Ty::Json, "at") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::option(Ty::Json)
+            }
+            (Ty::Json, "require") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                let mut errors = BTreeSet::new();
+                errors.insert("JsonError".into());
+                Ty::result(Ty::Json, errors)
             }
             (_, "clone") => {
                 self.no_args(args, name, span);
@@ -3041,6 +3361,192 @@ impl<'a> Checker<'a> {
             let ty = self.check_expr(&arg.value, Some(second));
             self.expect(&ty, second, arg.value.span);
         }
+    }
+
+    /// An object literal is a structural record. When the expected type is a
+    /// declared record, the literal is checked against its fields and takes the
+    /// declared type, which is the one conversion the proposal allows.
+    fn check_object_literal(
+        &mut self,
+        fields: &[(String, Expr)],
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Ty {
+        if let Some(Ty::Named(name)) = expected {
+            if self.structs.contains_key(name) {
+                let path = vec![name.clone()];
+                return self.check_struct_literal(&path, fields, span);
+            }
+        }
+        if matches!(expected, Some(Ty::Json)) {
+            for (_, value) in fields {
+                self.check_json_literal(value);
+            }
+            return Ty::Json;
+        }
+        let expected_fields = match expected {
+            Some(Ty::Record(expected_fields)) => Some(expected_fields.clone()),
+            _ => None,
+        };
+        if fields.is_empty() && expected_fields.is_none() {
+            self.error(
+                "T033",
+                "cannot infer the type of `{}`; add a type annotation, write `map {}`, or write a field",
+                span,
+            );
+            return Ty::Record(Vec::new());
+        }
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for (name, value) in fields {
+            if !seen.insert(name.clone()) {
+                self.error(
+                    "T031",
+                    format!("field `{name}` is supplied twice"),
+                    value.span,
+                );
+            }
+            let field_expected = expected_fields
+                .as_ref()
+                .and_then(|fields| fields.iter().find(|(field, _)| field == name))
+                .map(|(_, ty)| ty.clone());
+            let ty = self.check_expr(value, field_expected.as_ref());
+            if let Some(field_expected) = &field_expected {
+                self.expect(&ty, field_expected, value.span);
+            }
+            out.push((name.clone(), ty));
+        }
+        if let Some(expected_fields) = expected_fields {
+            let missing: Vec<_> = expected_fields
+                .iter()
+                .filter(|(name, _)| !seen.contains(name))
+                .map(|(name, _)| name.clone())
+                .collect();
+            if !missing.is_empty() {
+                self.error(
+                    "T031",
+                    format!("missing field(s): {}", missing.join(", ")),
+                    span,
+                );
+            }
+            for (name, _) in &out {
+                if !expected_fields.iter().any(|(field, _)| field == name) {
+                    self.error(
+                        "T021",
+                        format!("this record type has no field `{name}`"),
+                        span,
+                    );
+                }
+            }
+            return Ty::Record(expected_fields);
+        }
+        Ty::Record(out)
+    }
+
+    /// A literal may be typed as `Json`; a variable may not convert implicitly.
+    fn check_json_literal(&mut self, value: &Expr) {
+        let ty = self.check_expr(value, Some(&Ty::Json));
+        if matches!(ty, Ty::Json | Ty::Int | Ty::Float | Ty::Bool | Ty::Text) {
+            return;
+        }
+        self.error(
+            "T030",
+            format!("`{ty}` does not convert to `Json` implicitly; encode it with `Json.encode`"),
+            value.span,
+        );
+    }
+
+    fn check_map_literal(
+        &mut self,
+        entries: &[(Expr, Expr)],
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Ty {
+        let (key_expected, value_expected) = match expected {
+            Some(Ty::Map(key, value)) => (Some((**key).clone()), Some((**value).clone())),
+            _ => (None, None),
+        };
+        if entries.is_empty() {
+            if let (Some(key), Some(value)) = (&key_expected, &value_expected) {
+                return Ty::Map(Box::new(key.clone()), Box::new(value.clone()));
+            }
+            self.error(
+                "T033",
+                "cannot infer the types of `map {}`; add a type annotation",
+                span,
+            );
+            return Ty::Map(Box::new(Ty::Unknown), Box::new(Ty::Unknown));
+        }
+        let mut key_ty = key_expected.unwrap_or(Ty::Unknown);
+        let mut value_ty = value_expected.unwrap_or(Ty::Unknown);
+        for (key, value) in entries {
+            let this_key = self.check_expr(key, None);
+            if !matches!(this_key, Ty::Text | Ty::Int) {
+                self.error(
+                    "T030",
+                    format!("a map key must be Text or Int, found `{this_key}`"),
+                    key.span,
+                );
+            } else if key_ty == Ty::Unknown {
+                key_ty = this_key;
+            } else {
+                self.expect(&this_key, &key_ty, key.span);
+            }
+            let this_value = self.check_expr(
+                value,
+                if value_ty == Ty::Unknown {
+                    None
+                } else {
+                    Some(&value_ty)
+                },
+            );
+            if value_ty == Ty::Unknown {
+                value_ty = this_value;
+            } else {
+                self.expect(&this_value, &value_ty, value.span);
+            }
+        }
+        Ty::Map(Box::new(key_ty), Box::new(value_ty))
+    }
+
+    fn check_generic_call(
+        &mut self,
+        path: &[String],
+        type_args: &[TypeExpr],
+        args: &[Arg],
+        span: Span,
+    ) -> Ty {
+        if path.len() == 2 && path[0] == "Json" && path[1] == "decode" {
+            if type_args.len() != 1 {
+                self.error(
+                    "T008",
+                    "`Json.decode` needs exactly one type argument, such as `Json.decode<User>(text)`",
+                    span,
+                );
+                return Ty::Unknown;
+            }
+            if args.len() != 1 {
+                self.error(
+                    "T031",
+                    format!("`Json.decode` takes one argument, found {}", args.len()),
+                    span,
+                );
+            }
+            if let Some(arg) = args.first() {
+                let ty = self.check_expr(&arg.value, Some(&Ty::Text));
+                self.expect(&ty, &Ty::Text, arg.value.span);
+            }
+            let target = self.resolve_type(&type_args[0]);
+            let mut errors = BTreeSet::new();
+            errors.insert("JsonError".into());
+            return Ty::result(target, errors);
+        }
+        self.error(
+            "T011",
+            format!("`{}` does not take type arguments", path.join(".")),
+            span,
+        );
+        Ty::Unknown
     }
 
     fn check_struct_literal(
@@ -3185,6 +3691,23 @@ impl<'a> Checker<'a> {
                 span,
             );
         }
+    }
+}
+
+/// Error types that the language predeclares. They have no declaration in
+/// source, so `throws` and `Result` must accept them by name.
+fn is_builtin_error(name: &str) -> bool {
+    matches!(name, "JsonError" | "IOError" | "ParseError" | "Timeout")
+}
+
+/// The text of a string literal with no interpolation, used for a record key.
+fn literal_text(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Text(parts) if parts.len() == 1 => match &parts[0] {
+            TextPart::Literal(text) => Some(text.clone()),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

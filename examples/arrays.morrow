@@ -1,0 +1,19 @@
+// List literals, indexing, bounds-safe `get`, and nested lists.
+fn main() {
+    var numbers = [3, 1, 4, 1, 5]
+    numbers.push(9)
+    print("length {numbers.len()}")
+    print("first {numbers[0]}, last {numbers[numbers.len() - 1]}")
+
+    // `get` returns an Option instead of panicking on a bad index.
+    print(numbers.get(100) ?? -1)
+
+    let doubled = numbers.map(|value| value * 2)
+    print(doubled)
+
+    let evens = numbers.filter(|value| value % 2 == 0)
+    print("evens {evens}")
+
+    let grid = [[1, 2], [3, 4]]
+    print("corner {grid[1][0]}")
+}

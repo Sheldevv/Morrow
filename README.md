@@ -45,18 +45,18 @@ backend.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) and [DECISIONS.md](DECISIONS.md).
 
-## Proposed syntax and data redesign
+## Syntax and data design
 
-[SYNTAX-REDESIGN.md](SYNTAX-REDESIGN.md) is a design proposal, not a change to
-the language. It compares three complete syntax directions and recommends one
-with JSON-shaped data: `[1, 2, 3]` for lists, `{ name: "Ada", age: 36 }` for
-records, `map { "ada": 36 }` for maps, a first-class `Json` type, and `view T`
-in place of `&T`.
+[SYNTAX-REDESIGN.md](SYNTAX-REDESIGN.md) records the design. The redesigned
+syntax is implemented: `[1, 2, 3]` for lists, `{ name: "Ada", age: 36 }` for
+records, `map { "ada": 36 }` for maps, a first-class `Json` type, `view T` for
+read views, `T?` for `Option<T>`, `0..n`/`0..=n` ranges and the `|>` pipeline.
 
-The proposal is not implemented, and the compiler parses only v0.1. Programs in
-[examples/](examples) are the current, runnable examples. Programs in
-[examples/proposed/](examples/proposed) use the proposed syntax and do not run
-today. The specification still describes v0.1.
+[examples/](examples) uses the redesigned syntax and runs.
+[examples/v0.1/](examples/v0.1) keeps the old programs as history.
+[examples/proposed/](examples/proposed) holds design sketches; they are not part
+of the supported example set, even when a file happens to run. See [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) for the exact
+matrix and [MIGRATION.md](MIGRATION.md) for the breaking changes.
 
 ---
 
@@ -93,7 +93,7 @@ Four subsystems carry that idea:
   reference-counted heaps, garbage-collected heaps and foreign memory are all
   regions with different *policies*. Ownership and borrowing are not a separate
   feature; they are the static part of region discipline.
-- **Views** (`&T` read, `mut T` write) are the only way to share access. All
+- **Views** (`view T` read, `mut T` write; `&T` is a legacy spelling) are the only way to share access. All
   mutation requires either a unique view or an explicit synchronisation type.
   Data-race freedom falls out of the same rule.
 - **Capabilities** are values you must hold to do anything outside the program:
@@ -134,12 +134,12 @@ type Header = {
     flags: u16
 }
 
-fn parseHeader(raw: &[u8]) -> Option<Header> {
+fn parseHeader(raw: view [u8]) -> Header? {
     if raw.len() < 8 { return .None }
     return .Some(Header {
-        magic:   u32.fromLeBytes(raw.view(0..<4)),
-        version: u16.fromLeBytes(raw.view(4..<6)),
-        flags:   u16.fromLeBytes(raw.view(6..<8)),
+        magic:   u32.fromLeBytes(raw.view(0..4)),
+        version: u16.fromLeBytes(raw.view(4..6)),
+        flags:   u16.fromLeBytes(raw.view(6..8)),
     })
 }
 ```

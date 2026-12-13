@@ -76,7 +76,7 @@ fn runs_every_executable_example() {
 #[test]
 fn example_outputs_are_exact() {
     let output = run(&["run", "examples/structs.morrow"]);
-    assert_eq!(stdout(&output), "25\n(5, 3)\n");
+    assert_eq!(stdout(&output), "25\n(5, 3)\n(1, 1)\n");
 
     let output = run(&["run", "examples/wordcount.morrow"]);
     assert_eq!(

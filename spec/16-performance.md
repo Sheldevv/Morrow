@@ -12,7 +12,7 @@ justify the classification, and `morrow explain --cost` reports it.
 
 | Class | Meaning | Examples |
 |---|---|---|
-| **Free** | no code beyond the obvious | field access, arithmetic on machine types, `&T`/`mut T` passing, generic instantiation, `const`, zero-cost newtype, `match` on an enum (jump table), `for` over an array |
+| **Free** | no code beyond the obvious | field access, arithmetic on machine types, `view T`/`mut T` passing, generic instantiation, `const`, zero-cost newtype, `match` on an enum (jump table), `for` over an array |
 | **Bounded** | one small, predictable cost at a known position | COW check on first mutation, bounds check, vtable call, refcount increment, `?` on an error, capability path check, task spawn (allocation + schedule) |
 | **Explicit** | you named it | `Box.new`, `Shared.new`, `Arena.new`, `clone`, `sort`, `json.encode`, `spawn`, `gpu.launch` |
 

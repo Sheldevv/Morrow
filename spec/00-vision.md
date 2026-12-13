@@ -50,7 +50,7 @@ compiler must establish, and what the runtime is allowed to do.
 | Level | Programmer writes | Compiler does | Runtime may do |
 |---|---|---|---|
 | **Inferred** | Nothing | Proves what it can; inserts a documented check or fallback otherwise | Allocate, collect, suspend, unwind, check |
-| **Checked** | A local annotation (`&T`, `mut T`, `region r`, `requires`, `pure`) | Verifies the annotation; rejects the program when it does not hold | Only what the annotation permits |
+| **Checked** | A local annotation (`view T`, `mut T`, `region r`, `requires`, `pure`) | Verifies the annotation; rejects the program when it does not hold | Only what the annotation permits |
 | **Ruled** | Nothing; the *profile* chooses | Rejects whole classes of behaviour, and reports which call broke the rule | Nothing beyond the profile's contract |
 
 The critical property: **a program at level 3 is still written in the same
@@ -251,7 +251,7 @@ Precision here saves thousands of words later.
 |---|---|
 | **Value** | A typed piece of data. Values are owned, unless they are views or handles. |
 | **Place** | A storage location: a local, a field, an element, the target of a view. |
-| **View** | A non-owning reference to a place: `&T` (read) or `mut T` (write). Bounded by a region. |
+| **View** | A non-owning reference to a place: `view T` (read) or `mut T` (write). Bounded by a region. |
 | **Region** | A set of allocations with one lifetime and one policy: stack frame, named arena, runtime heap, `static`, or foreign. Also the *name* used to relate view lifetimes. |
 | **Policy** | What a region does at runtime: free at scope exit, reference-count, garbage-collect, never free (foreign). |
 | **Ownership** | The rule that each value has exactly one owner, which decides when the value dies. Copyable values opt out by copying. |

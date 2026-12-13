@@ -113,3 +113,70 @@ Those need the real borrow checker and are documented as incomplete.
 `catch` over `throws A, B` binds the error value, but `match` on it with typed
 variant patterns is not implemented; the binding can be printed or passed to a
 function. Single-error sets and `Option`/`Result` match normally.
+
+## D17 — Object keys are spellings, never a type switch
+
+`{ "a": 1 }` and `{ a: 1 }` are the same record literal. Maps require the
+`map { }` prefix. This removes the only rule in revision 1 that made a quote
+change the collection kind.
+
+## D18 — Option and JSON null
+
+A record field whose value is `Option.None` is omitted by the encoder.
+`Some(Json.Null)` is written as `null`. A standalone `None` is also `null`; that
+case loses the difference on purpose, so absence that must survive is encoded
+as a record field. Decoding mirrors the rule: a missing field takes its default,
+an explicit `null` gives `None` for ordinary option types and
+`Some(Json.Null)` for `Json?`. `Option<Option<T>>` is rejected.
+
+## D19 — Pipeline forms
+
+`|>` is sugar in the parser, not a runtime case:
+
+| Form | Meaning |
+|---|---|
+| `x \|> f` | `f(x)` |
+| `x \|> f(a)` | `f(x, a)` |
+| `x \|> Mod.f(a)` | `Mod.f(x, a)` |
+| `x \|> obj.m` | `obj.m(x)` |
+| `x \|> obj.m(a)` | `obj.m(x, a)` |
+| `x \|> .m(a)` | `x.m(a)` |
+
+The value is the first argument, except in the leading-dot form, where it is the
+receiver. Precedence: `catch` > `|>` > `??`. `|>` is left-associative.
+
+## D20 — Records convert only at a typed boundary
+
+An anonymous record converts to a declared `type` when the annotation, parameter,
+return or field supplies that type and the field sets match exactly. The
+conversion is not a cast: there is no runtime choice among types with the same
+shape. Methods from `extend Point` also resolve on a structural record with the
+same fields; this is method lookup, not nominal identity.
+
+## D21 — Iteration binds copies
+
+`for item in collection` binds an immutable copy. Writes to the binding are
+`M020` errors. A change to the collection needs a place such as
+`items[index].field = value`. Because the loop holds copies, a structural change
+during iteration cannot invalidate it.
+
+## D22 — `shape` is not in v1
+
+The grammar has no `shape` declaration and the parser rejects it. Inline
+anonymous record types cover the use case. A future addition is possible; it is
+not a synonym for `type` and must not be documented as implemented.
+
+## D23 — `catch` handles thrown errors and Err results
+
+A call declared `throws` raises a signal on failure and returns its plain value
+on success. A call returning `Result` produces a value. `catch` handles both, so
+`Int.parse(text) catch { 0 }` and `parse(text) catch (e) { 0 }` agree. `?`
+unwraps a `Result` and passes a plain value through, because a `throws` call has
+already raised its error.
+
+## D24 — JSON is one public type
+
+`Json` is the only public JSON type. `Json.parse`, `Json.stringify`,
+`Json.encode`, `Json.decode<T>` and `Json.Null` are the whole construction and
+output surface. `encode` and `stringify` share one encoder; the two names make
+the intent clear. `Value` is not public and is not used in the specification.

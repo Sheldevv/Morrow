@@ -1,0 +1,35 @@
+// Object literals are records. Fields can have different types, and a record
+// literal converts to a declared record type when the fields match exactly.
+type Player = {
+    name: Text,
+    score: Int,
+    active: Bool
+}
+
+extend Player {
+    fn label(self: view Player) -> Text {
+        let state = if self.active { "active" } else { "resting" }
+        return "{self.name}: {self.score} ({state})"
+    }
+}
+
+fn main() {
+    let player: Player = {
+        name: "Ada",
+        score: 42,
+        active: true
+    }
+    print(player.label())
+
+    // Dot access and a fixed text key reach the same field.
+    print(player.name)
+    print(player["score"])
+
+    // A record without a declared type keeps its inferred structural type.
+    let settings = {
+        title: "Morrow",
+        volume: 0.8,
+        fullscreen: false
+    }
+    print("{settings.title} at {settings.volume}")
+}

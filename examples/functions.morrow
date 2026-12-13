@@ -1,0 +1,19 @@
+// Functions come in block form and expression form.
+fn square(value: Int) -> Int = value * value
+
+fn greet(name: Text) -> Text {
+    return "Hello, {name}!"
+}
+
+fn factorial(n: Int) -> Int {
+    if n <= 1 {
+        return 1
+    }
+    return n * factorial(n - 1)
+}
+
+fn main() {
+    print(square(7))
+    print(greet("Morrow"))
+    print("5! = {factorial(5)}")
+}

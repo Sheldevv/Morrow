@@ -1,8 +1,8 @@
-// Product types, extension methods and a write-view receiver.
+// Product types, extension methods, and read and write views.
 type Point = { x: Int, y: Int }
 
 extend Point {
-    fn lengthSquared(self: &Point) -> Int = self.x * self.x + self.y * self.y
+    fn lengthSquared(self: view Point) -> Int = self.x * self.x + self.y * self.y
 
     fn shift(self: mut Point, dx: Int, dy: Int) {
         self.x += dx
@@ -11,8 +11,14 @@ extend Point {
 }
 
 fn main() {
-    var point = Point { x: 3, y: 4 }
+    // A record literal converts to `Point` when the fields match exactly.
+    var point = { x: 3, y: 4 }
     print(point.lengthSquared())
     point.shift(2, -1)
     print("({point.x}, {point.y})")
+
+    // The named-constructor spelling also works.
+    var origin = Point { x: 0, y: 0 }
+    origin.shift(1, 1)
+    print("({origin.x}, {origin.y})")
 }

@@ -325,7 +325,7 @@ Tightest first:
 | 8 | `^` |
 | 9 | `\|` |
 | 10 | `..` `..=` |
-| 11 | `==` `!=` `<` `<=` `>` `>=` `is` |
+| 11 | `==` `!=` `<` `<=` `>` `>=` |
 | 12 | `&&` |
 | 13 | `\|\|` |
 | 14 | `??` |
@@ -336,7 +336,7 @@ Changes:
 
 - **Ranges lose a glyph.** `0..<n` becomes `0..n` (exclusive); `0..=n` stays.
 - **One pipe.** `x |> f` is `f(x)`. Its rules are in §9.3.
-- `is` stays the type test. Assignment stays a statement.
+- `is` is not in v1 (revision 3): the grammar and parser have no type-test operator. Assignment stays a statement.
 
 ### 4.6 Blocks, statements and termination
 
@@ -362,8 +362,6 @@ type Metres = distinct Float
 // An alias: no new type.
 type Handler = fn(Request) -> Response
 
-// A structural shape: a name for a field set, not a new type. Optional.
-shape Size = { width: Int, height: Int }
 ```
 
 Rules:
@@ -374,9 +372,8 @@ Rules:
   used where a `User` is expected; see the conversion rule in §5.2.
 - **`distinct T`** gives nominal identity to a scalar. Unchanged.
 - **`type X = Y`** aliases. Unchanged.
-- **`shape X = { ... }`** names a structural field set so a signature can be
-  short. `shape` types have no methods and cannot implement traits; this is the
-  price of being open. Marked **unresolved** in §10.4.
+- **`shape X = { ... }`** was removed from v1; write the fields inline or use a
+  nominal `type`. See §10.4 and §11.7 F. It is not parsed.
 - `Option<T>` gains the postfix sugar `T?`.
 - `throws` stays a comma list, because it is a set.
 
@@ -685,7 +682,7 @@ table is normative for the proposal:
 | Receiver | `x.name` | `x["name"]` (literal key) | `x[key]` (runtime key) | Missing key |
 |---|---|---|---|---|
 | record | field, type is the field type | same field | **compile error** | cannot happen |
-| `Map<Text, V>` | sugar for `x["name"]` | `V` | `V` | `x[key]` **panics**; `x.get(key)` gives `Option<V>` |
+| `Map<Text, V>` | sugar for `x["name"]` | `Option<V>` | `Option<V>` | `None`; `x[key] ?? fallback` is the short form |
 | `Json` | sugar for `x["name"]` | `Json?` | `Json?` | `None` |
 
 The reasons:
@@ -928,15 +925,17 @@ Sequence inside `decode<User>`:
 
 Revision 1 said both "omitted or null" and "null". The rule is now one sentence:
 
-> **`None` encodes as `null` by default. Omission is opt-in per field.**
+> **`None` in a record field is omitted; `Some(Json.Null)` is written as
+> `null`. A standalone `None` is also `null` (see §11.7 C).**
 
 | Source | Encoded | Decoded back |
 |---|---|---|
 | `Some(1)` on `Int?` | `1` | `Some(1)` |
-| `None` on `Int?` | `null` | `None` |
-| field missing from input | — | default, or `.None` if the field is `Option` and has no other default |
+| `None` in a record field | omitted | default, or `.None` |
+| standalone `None` | `null` | `None` (absence is not recoverable) |
+| `Some(Json.Null)` | `null` | `Some(Json.Null)` |
 | `Json.Null` in a `Json` field | `null` | `Json.Null` |
-| `Option<Json>` | see below | |
+| field missing from input | — | default, or `.None` |
 | `T` (not optional) | the value | `WrongType` if null |
 
 Attributes:
@@ -1736,8 +1735,6 @@ type_body      = record_type                          (* nominal product *)
                | "distinct" type
                | type ;
 
-shape_decl     = "shape" ident [ "<" generic_params ">" ] "=" record_type ;
-
 record_type    = "{" [ field { "," field } [ "," ] ] "}" ;
 field          = { attribute } visibility? ident ":" type [ "=" expr ] ;
 
@@ -1771,10 +1768,11 @@ catch_expr     = pipe_expr { "catch" [ "(" ident [ ":" type ] ")" ] block } ;
 
 pipe_expr      = coalesce_expr { "|>" pipe_target } ;   (* left-associative *)
 
-pipe_target    = path [ "<" type_args ">" ] "(" [ args ] ")"   (* f, f(a), Foo.f(a) *)
-               | "." ident [ "(" [ args ] ")" ]                (* obj.m, obj.m(a) *) ;
+pipe_target    = path [ "<" type_args ">" ] [ "(" [ args ] ")" ]   (* f, f(a), Mod.f(a) *)
+               | path "." ident [ "(" [ args ] ")" ]               (* obj.m, obj.m(a) *)
+               | "." ident [ "(" [ args ] ")" ] ;                  (* .m(a): method on the value *)
 
-coalesce_expr  = or_expr { "??" or_expr } ;            (* right-associative *)
+coalesce_expr  = or_expr [ "??" or_expr ] ;            (* right-associative *)
 or_expr        = and_expr { "||" and_expr } ;
 and_expr       = cmp_expr { "&&" cmp_expr } ;
 cmp_expr       = bitor_expr [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" | "is" ) bitor_expr ] ;
@@ -1849,7 +1847,7 @@ field_pattern  = ident [ ":" pattern ] ;
 range_pattern  = literal ( ".." | "..=" ) literal ;
 ```
 
-Item kinds gain `shape_decl`. `type_decl` keeps the nominal meaning.
+Item kinds do not gain `shape_decl`; revision 3 removed `shape` from v1. `type_decl` keeps the nominal meaning.
 
 ### 7.3 Object literal versus block
 
@@ -1907,7 +1905,7 @@ Unchanged from §4.5. `..` replaces `..<`.
 
 | Not syntax | Because |
 |---|---|
-| `x |> .map(...)` | A placeholder rule would be needed; method chains already cover it |
+| `x |> .map(...)` | Allowed by revision 3: the piped value is the method receiver, not an extra argument |
 | `map { 1.5: "a" }` | Map keys are `Text` or integer; document the limit |
 | `{ name }` shorthand | It would make `{` ambiguous with a block |
 | `[1, "a"]` without a type | The element type must unify; use `Json` or an enum |
@@ -2020,20 +2018,22 @@ remove.
 The hybrid keeps both: the literal is short, and the declared name means
 something.
 
-### 10.3 Anonymous shape in a signature — accepted, with a limit
+### 10.3 Anonymous shape in a signature — not in v1
 
-A parameter can be written `{ width: Int, height: Int }`. It accepts any value
-with exactly those fields. It cannot be extended, cannot satisfy a trait bound
-and has no methods. That is the honest meaning of "structural".
+Revision 3 does not accept an inline record type in a signature: write
+`type Size = { width: Int, height: Int }` and use `Size`. Anonymous record
+*literals* still have structural types and convert at a typed boundary. This
+keeps the parser, checker and grammar honest; an inline type annotation can be
+added later without changing the value rules.
 
-### 10.4 `shape` — unresolved
+### 10.4 `shape` — removed from v1 (decided)
 
-A named structural shape (`shape Size = { width: Int, height: Int }`) is useful
-for signatures and for JSON-ish data, but it adds a declaration kind and a rule
-about where it may be used. Options: adopt `shape`; use a `type` plus a
-`@structural` attribute; or write the fields inline every time. **Needs a
-decision.** The proposal shows the inline form as the default and keeps `shape`
-optional.
+A named structural shape (`shape Size = { width: Int, height: Int }`) adds a
+declaration kind and a rule about where it may be used. Revision 3 removes it
+from v1: write the field set inline at a signature, or declare a nominal `type`
+when the name should mean something. The grammar has no `shape_decl`; adding it
+later is a compatible extension if field trials show a need. Revisit after the
+beginner study in §10.10.
 
 ### 10.5 Map key types — accepted, with a limit
 
@@ -2056,11 +2056,13 @@ explicit conversion. The cost is no arithmetic on `Json`.
 One default, one attribute to omit. Nested `Option<Option<T>>` is rejected with
 an error instead of silently collapsing.
 
-### 10.9 Pipe — accepted, with a restriction
+### 10.9 Pipe — accepted, forms fixed by revision 3
 
-No placeholders, no partial application, right side must be a call. If field
-trials show that the restriction is too narrow, the fallback is to delete the
-pipe and keep method chains; the language loses nothing semantic.
+No placeholders and no partial application. The right side is one of: a bare
+function or method reference, a call, or a leading-dot method call. Bare
+references are sugar: `x |> f` is `f(x)` and `x |> obj.m` is `obj.m(x)`. The
+piped value is always the first argument, except in the leading-dot form where
+it is the receiver. See §11.7 for the authoritative rules.
 
 ### 10.10 What still needs a measurement
 
@@ -2087,7 +2089,7 @@ pipe and keep method chains; the language loses nothing semantic.
 | 4 | Map grammar allowed more keys than the prose | Grammar and prose now both allow `Text` and integer keys, and nothing else |
 | 5 | Missing JSON property equalled null | Index returns `Json?`; `has` distinguishes; typed accessors added |
 | 6 | `Json.decode` was not propagated in examples | Contracts table added; every call now uses `?`, `catch` or a `throws` signature |
-| 7 | `Option` serialisation said two things | One default (`None` encodes as null), one opt-in attribute (`@json(omitIfNone)`), nested optionals rejected |
+| 7 | `Option` serialisation said two things | Revision 3: `None` record fields omitted, `Some(Json.Null)` written as null, standalone `None` null, nested optionals rejected; see §11.7 C |
 | 8 | `call_expr` was undefined in the grammar | Full delta with `pipe_target`, `object_literal`, `map_literal` and every production defined |
 | 9 | JSON numbers lost precision | Numbers store the lexeme; conversion is explicit and checked |
 | 10 | Pipe and eager-collection semantics were unstated | Precedence, associativity, insertion rule, evaluation order, error behaviour and the fusion rule are now specified |
@@ -2102,27 +2104,30 @@ pipe and keep method chains; the language loses nothing semantic.
 3. Hybrid typing: `type` nominal, anonymous structural, exact-shape conversion.
 4. `Json` index returns `Json?`; `has` and typed accessors; `require` for strict.
 5. JSON numbers store the lexeme; conversion is explicit.
-6. `None` encodes as null; omission is opt-in.
+6. `None` record fields are omitted; `Some(Json.Null)` stays explicit.
 7. `view T` for read views, `mut T` for write views.
 8. Ranges: `..` exclusive, `..=` inclusive.
 9. Eager list operations with a defined per-element order.
 10. One pipe, call-only, first argument, no placeholders.
 
-### 11.3 Repository state and commands
+### 11.3 Repository state and commands (revision 3)
 
-This revision changes documents only. No compiler code was touched.
-
-What runs today (v0.1 syntax):
+Revision 3 is implemented in the reference interpreter. The commands below were
+run from the repository root:
 
 ```bash
 cargo build
+cargo test
 ./target/debug/morrow run examples/hello.morrow
 ./target/debug/morrow run examples/wordcount.morrow
 ./target/debug/morrow test examples/tests.morrow
+python3 tools/check_spec.py
 ```
 
-What does not run: every file in `examples/proposed/`. They are proposals and
-are labelled as such.
+`examples/` uses the redesigned syntax and runs. `examples/v0.1/` keeps the old
+programs as history. `examples/proposed/` holds programs that show later design
+work; each one says it is a proposal. The exact results are in
+`IMPLEMENTATION_STATUS.md`.
 
 ### 11.4 Unresolved decisions
 
@@ -2166,3 +2171,115 @@ are measurable and must be measured before implementation.
 ### 11.6 The shortest statement of the redesign
 
 > **Data looks like JSON. Types stay static. A signature still tells the truth.**
+
+### 11.7 Revision 3: consistency corrections (authoritative)
+
+The sections below resolve the contradictions found in review. Where an earlier
+sentence disagrees with this section, this section wins. Every rule here is
+implemented and covered by a test in `crates/morrow-interpreter/src/lib.rs`.
+
+#### A. Pipeline forms and bare references
+
+| Form | Meaning |
+|---|---|
+| `x \|> f` | `f(x)` |
+| `x \|> f(a)` | `f(x, a)` |
+| `x \|> Mod.f(a)` | `Mod.f(x, a)` (module-qualified function) |
+| `x \|> obj.m` | `obj.m(x)` |
+| `x \|> obj.m(a)` | `obj.m(x, a)` |
+| `x \|> .m(a)` | `x.m(a)`; the piped value is the receiver |
+
+Precedence: `catch` (loosest) > `|>` > `??` > `||` > `&&` > comparison >
+bitwise > shift > range > additive > multiplicative > cast > unary > postfix.
+`|>` is left-associative. `??` is right-associative. The right side is a
+reference or a call; `x |> a + b` is a parse error. The pipe is sugar: the
+parser builds an ordinary call or method call, so the interpreter has no pipe
+case. Evaluation is left to right: the left operand once, then the receiver
+(for the method form), then the written arguments. Collection calls stay eager.
+
+#### B. Record conversion and nominal identity
+
+An anonymous record converts to a declared `type` only at a typed boundary
+(annotation, parameter, return, field with a declared type) and only when the
+field names and field types match exactly. Order does not matter. Extra or
+missing fields are errors. A converted value keeps the nominal type from then
+on; the conversion is not a cast and cannot pick a type by field shape at
+runtime. Methods declared with `extend Point` also work on a structural record
+whose fields match `Point`, because method resolution looks at the field set;
+this does not give the value Point's nominal identity for assignment. Fields are
+public in v1; there is no `private` rule to reason about yet.
+
+#### C. Option and JSON null
+
+- `Option.None` in a **record field** is omitted by the encoder.
+- `Some(Json.Null)` is written as JSON `null`.
+- A standalone `Option.None` is written as JSON `null`; information is lost by
+design, so encode a record when absence must survive.
+- Decoding a **missing** field uses the declared default (`.None` by default).
+- Decoding an explicit `null` gives `None` for ordinary option types, but
+  `Some(Json.Null)` for `Json?`, because there it is data.
+- `Option<Option<T>>` is rejected. Encoding and decoding are symmetric for
+  every case above; `Json.stringify` is not a second policy.
+
+#### D. One JSON API
+
+Public surface: `Json` (type), `Json.Null`, `Json.parse`, `Json.stringify`,
+`Json.encode`, `Json.decode<T>`, and the accessors `has`, `text`, `int`,
+`float`, `bool`, `array`, `object`, `at`, `require`, `asText`, `asInt`,
+`asFloat`, `asBool`, `asArray`, `asObject`, `len`. Index and `at` return
+`Option<Json>`. `encode` and `stringify` share one encoder; `encode` names the
+intent, `stringify` names the output. `Value` is not a public type and the
+lowercase `json.parse` API is removed. Numbers keep their source lexeme and are
+never rounded; conversion is explicit.
+
+#### E. Iteration and mutation
+
+`for item in collection` binds an immutable copy of each element. A write to
+the binding is a checker error (`M020`); a write to a nested field of the copy
+is also an error. To change an element, use a place:
+`items[index].field += 1`. Structural changes during a loop do not affect the
+iteration sequence, which is fixed when the loop starts. Map iteration yields
+`(key, value)` copies in unspecified order; `sorted()` gives key order. There is
+no iterator invalidation because the loop holds copies.
+
+#### F. `shape`
+
+Removed from v1. It is not in the grammar, not parsed, and not mentioned as an
+implemented feature. Inline anonymous record types are the v1 structural tool.
+`shape` is a possible later addition, not a synonym for `type`.
+
+#### G. Precedence and associativity
+
+The table in §A is carried by `spec/grammar.ebnf` and the parser. `??` recurses
+on the right, so `a ?? b ?? c` is `a ?? (b ?? c)`. `|>` loops on the left, so
+`a |> f |> g` is `g(f(a))`. `?` is a postfix operator and binds tighter than any
+binary operator. Comparison is non-associative: `a < b < c` is a parse error.
+Unary operators are right-associative and bind tighter than `*`.
+
+#### H. Enum payloads
+
+Both forms are legal and may be mixed across variants, not within one variant:
+
+```morrow
+enum Shape {
+    Circle(Float)                    // positional
+    Rect { width: Float, height: Float }  // named
+    Named(label: Text, size: Float)  // named inside parentheses
+    Empty
+}
+```
+
+A positional payload binds by position: `.Circle(radius) => ...`. A named
+payload binds by field: `.Rect { width, height } => ...`. Named fields inside
+`()` bind by position in a positional pattern and by name in a record pattern;
+the checker uses the field order for the former. Construction mirrors the
+declaration: `Shape.Circle(1.0)`, `Shape.Rect { width: 1.0, height: 2.0 }`,
+`Shape.Named(label: "a", size: 1.0)`.
+
+#### Implementation status
+
+Implemented and tested: pipeline forms and precedence, record conversion and
+structural methods, Option/JSON null policy, one JSON API, iteration copies,
+enum payload forms, `view` parameter modes and read-view write rejection. Not
+implemented: `shape`, traits, monomorphised generic functions, region/lifetime
+checking, and the native backends. See `IMPLEMENTATION_STATUS.md`.

@@ -72,7 +72,7 @@ error sets. A change is classified by its effect on *callers that compile today*
 | Remove an effect | minor | strictly more permissive |
 | Add a capability parameter | **major** | every caller must now supply it |
 | Remove a capability parameter | **major** | every call site must drop an argument |
-| Widen a parameter type (`&Text` → `&dyn Error`) | minor | callers still type-check |
+| Widen a parameter type (`view Text` → `view dyn Error`) | minor | callers still type-check |
 | Narrow a return type | **major** | callers relying on the wider type break |
 | Add `throws E` | **major** | callers must handle or propagate |
 | Remove `throws E` | minor | callers' `?` still compiles (dead branch) |
@@ -94,7 +94,7 @@ coupling write the type explicitly — which is why the lint
 
 ```morrow
 @deprecated(since: "1.4", use: "readTextUtf8", reason: "panics on invalid UTF-8")
-pub fn readText(path: &Text) -> Text { ... }
+pub fn readText(path: view Text) -> Text { ... }
 ```
 
 - A deprecated item MUST have `since` and either `use` or `reason`.

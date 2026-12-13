@@ -1,10 +1,11 @@
 # 17 — Code examples
 
-Status: **normative for syntax and semantics**. Every construct used here is
-defined in chapters 01–08. APIs of *official packages* (`morrow-gui`,
-`morrow-gfx`, `morrow-abi`) are shown in shape only; they are design sketches and
-are labelled where they appear. Standard library APIs are consistent with
-[14](14-stdlib.md) but not frozen.
+Status: **illustrative**. Chapters 01–08 define the language; this chapter shows
+how it reads in practice. The reference implementation is the interpreter in
+`crates/morrow-interpreter`; it supports the core syntax and data system but not
+traits, monomorphised generic functions, `comptime`, `@derive`, regions, `spawn`,
+FFI or the package APIs below. **Those examples are design sketches and do not
+run.** Examples that need a feature the reference interpreter lacks say so.
 
 All examples are checked by `tools/check_spec.py` for forbidden constructs
 (`&mut`, `impl`, `async`/`await`, `Vec`, `String`, `::`, `pub struct`, semicolons)
@@ -13,16 +14,18 @@ and for balanced delimiters.
 Two conventions used throughout:
 
 - Views are created by the compiler at call boundaries, so no `&` appears at a
-  call site. `f(x)` passes a read view if `f` takes `&T`, and a write view if it
+  call site. `f(x)` passes a read view if `f` takes `view T`, and a write view if it
   takes `mut T`.
 - Capabilities (`Fs`, `Net`, `Clock`, `Args`, `Dyn`) are `Copy` handles passed by
   value. Copying a handle copies permission, not authority beyond its scope.
 
 ---
 
-> **Design proposal.** [SYNTAX-REDESIGN.md](../SYNTAX-REDESIGN.md) rewrites
-> these programs in a proposed syntax with JSON-shaped data and `view T`. The
-> examples below still describe v0.1 and still pass the checker.
+> **Redesigned syntax.** The core examples use the syntax implemented today:
+> `view T`, `T?`, `..` and `..=`, `|>`, list literals, object literals, map
+> literals and `Json`. Programs that use traits, generics, `comptime`, regions,
+> `spawn`, FFI or package APIs are design sketches for later phases, as their
+> text says. Runnable examples live in [`examples/`](../examples).
 
 ## 17.1 Hello, world
 
@@ -73,7 +76,7 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     return x
 }
 
-fn greet(name: &Text, punctuation: Text = "!") -> Text {
+fn greet(name: view Text, punctuation: Text = "!") -> Text {
     return "Hello, {name}{punctuation}"
 }
 
@@ -93,7 +96,7 @@ fn main() {
 
 `hypotenuse` uses the expression body. `clamp` has a precondition, checked in
 debug and proved when the arguments are constant. Inside `sum`, `numbers` has
-type `&[Int]`.
+type `view List<Int>`.
 
 ## 17.4 Closures
 
@@ -101,21 +104,21 @@ type `&[Int]`.
 type Person = { name: Text, age: Int }
 
 fn main() {
-    let people = List.of(
+    let people = [
         Person { name: "Ada", age: 36 },
         Person { name: "Grace", age: 45 },
         Person { name: "Linus", age: 17 },
-    )
+    ]
 
     let byAge = people.sortedBy(|p| p.age)
-    let adults: List<&Person> = people.filter(|p| p.age >= 18).collect()
-    let names: List<&Text> = people.map(|p| p.name).collect()
+    let adults: List<Person> = people.filter(|p| p.age >= 18).collect()
+    let names: List<Text> = people.map(|p| p.name).collect()
 
     print(names.join(", "))
     print("oldest: {byAge.last().unwrap().name}")
 
     let threshold = 40
-    let seniors: List<&Person> = people.filter(|p| p.age > threshold).collect()
+    let seniors: List<Person> = people.filter(|p| p.age > threshold).collect()
     print("{seniors.len()} people over {threshold}")
 }
 ```
@@ -132,7 +135,7 @@ fn main() {
     scores.insert("Grace", 95)
 
     let ada = scores.get("Ada") ?? 0
-    let keys: List<&Text> = scores.keys().collect()
+    let keys: List<Text> = scores.keys().collect()
     print("{keys.sorted().join(", ")}; Ada = {ada}")
 
     var seen: Set<Int> = Set.new()
@@ -161,7 +164,7 @@ enum Expr {
     Neg(inner: Box<Expr>)
 }
 
-fn eval(e: &Expr) -> Float {
+fn eval(e: view Expr) -> Float {
     match e {
         .Number(v) => v
         .Add(l, r) => eval(l.get()) + eval(r.get())
@@ -170,7 +173,7 @@ fn eval(e: &Expr) -> Float {
     }
 }
 
-fn describe(value: Option<Int>) -> Text {
+fn describe(value: Int?) -> Text {
     match value {
         .None => "nothing"
         .Some(0) => "zero"
@@ -198,8 +201,8 @@ case and inserts it.
 ## 17.7 Generics
 
 ```morrow
-fn largest<T: Ord>(items: &List<T>) -> Option<&T> {
-    var best: Option<&T> = .None
+fn largest<T: Ord>(items: view List<T>) -> T? {
+    var best: T? = .None
     for item in items {
         match best {
             .None => best = .Some(item)
@@ -215,13 +218,13 @@ type Stack<T> = { items: List<T> }
 extend Stack<T> {
     fn new() -> Stack<T> = Stack { items: List.new() }
     fn push(self: mut Stack<T>, item: T) { self.items.push(item) }
-    fn pop(self: mut Stack<T>) -> Option<T> = self.items.pop()
-    fn len(self: &Stack<T>) -> Int = self.items.len()
+    fn pop(self: mut Stack<T>) -> T? = self.items.pop()
+    fn len(self: view Stack<T>) -> Int = self.items.len()
 }
 
 fn dot<const N: Int>(a: [Float; N], b: [Float; N]) -> Float {
     var total = 0.0
-    for i in 0..<N { total += a[i] * b[i] }
+    for i in 0..N { total += a[i] * b[i] }
     return total
 }
 
@@ -231,13 +234,13 @@ fn main() {
     stack.push(2)
     print("{stack.pop() ?? 0}")                     // 2
 
-    let numbers = List.of(3, 9, 4)
+    let numbers = [3, 9, 4]
     print("{largest(numbers).unwrap()}")            // 9
     print("{dot([1.0, 2.0], [3.0, 4.0])}")          // 11
 }
 ```
 
-`largest` is monomorphised per `T`, `dot` per `N`. A generic body may use only
+Design-only: `largest` is monomorphised per `T`, `dot` per `N`; the reference interpreter does not monomorphise generic functions. A generic body may use only
 what its bounds promise, so `largest` cannot call a method that `Ord` does not
 declare.
 
@@ -249,41 +252,41 @@ equivalent, and identity is an explicit handle
 
 ```morrow
 trait Shape {
-    fn area(self: &Self) -> Float
-    fn name(self: &Self) -> Text { "shape" }
+    fn area(self: view Self) -> Float
+    fn name(self: view Self) -> Text { "shape" }
 }
 
 type Circle = { radius: Float }
 type Rect = { width: Float, height: Float }
 
 extend Circle : Shape {
-    fn area(self: &Circle) -> Float = 3.14159265 * self.radius * self.radius
-    fn name(self: &Circle) -> Text = "circle"
+    fn area(self: view Circle) -> Float = 3.14159265 * self.radius * self.radius
+    fn name(self: view Circle) -> Text = "circle"
 }
 
 extend Rect : Shape {
-    fn area(self: &Rect) -> Float = self.width * self.height
-    fn name(self: &Rect) -> Text = "rectangle"
+    fn area(self: view Rect) -> Float = self.width * self.height
+    fn name(self: view Rect) -> Text = "rectangle"
 }
 
-fn totalArea(shapes: &List<dyn Shape>) -> Float {
+fn totalArea(shapes: view List<dyn Shape>) -> Float {
     var total = 0.0
     for shape in shapes { total += shape.area() }
     return total
 }
 
 fn main() {
-    let shapes: List<dyn Shape> = List.of(
+    let shapes: List<dyn Shape> = [
         Circle { radius: 2.0 },
         Rect { width: 3.0, height: 4.0 },
-    )
+    ]
     print("total {totalArea(shapes):.2}")
     for s in shapes { print("{s.name()}: {s.area():.2}") }
 }
 ```
 
 `dyn Shape` is the interface: two pointers per value, one indirect call per
-method. A generic `fn totalArea<S: Shape>(shapes: &[S])` removes the indirect
+method. A generic `fn totalArea<S: Shape>(shapes: view List<S>)` removes the indirect
 call, and the `T2011` lint suggests it in hot code.
 
 ## 17.9 Data-oriented programming
@@ -308,7 +311,7 @@ fn step(particles: mut Table<Particle>, dt: Float, gravity: Vec2) {
 
 fn main() {
     var particles: Table<Particle> = Table.withCapacity(10_000)
-    for i in 0..<1_000 {
+    for i in 0..1_000 {
         particles.push(Particle {
             position: Vec2 { x: i.toFloat(), y: 0.0 },
             velocity: Vec2 { x: 0.0, y: 0.0 },
@@ -333,7 +336,7 @@ use std.io.IOError
 type Port = distinct Int requires 1..=65535
 
 extend Port {
-    fn parse(text: &Text) -> Port throws ParseError {
+    fn parse(text: view Text) -> Port throws ParseError {
         let n = Int.parse(text)?
         return Port(n)                 // `requires 1..=65535` checks the range
     }
@@ -346,7 +349,7 @@ enum ConfigError {
 }
 
 extend ConfigError : Error {
-    fn message(self: &ConfigError) -> Text {
+    fn message(self: view ConfigError) -> Text {
         match self {
             .Read(e) => "could not read the config: {e.message()}"
             .Missing(key) => "missing key `{key}`"
@@ -354,7 +357,7 @@ extend ConfigError : Error {
         }
     }
 
-    fn source(self: &ConfigError) -> Option<&dyn Error> {
+    fn source(self: view ConfigError) -> dyn Error? {
         match self {
             .Read(e) => .Some(e)
             _ => .None
@@ -368,20 +371,20 @@ extend ConfigError : From<IOError> {
 
 type Config = { host: Text, port: Port }
 
-fn findKey<'r>(text: &Text@'r, key: &Text) -> Option<&Text@'r> {
+fn findKey(text: view Text, key: view Text) -> Text? {
     for line in text.lines() {
         let trimmed = line.trim()
         if trimmed.startsWith(key) {
-            let rest = trimmed.view(key.len()..<trimmed.len()).trim()
+            let rest = trimmed.view(key.len()..trimmed.len()).trim()
             if rest.startsWith("=") {
-                return .Some(rest.view(1..<rest.len()).trim())
+                return .Some(rest.view(1..rest.len()).trim())
             }
         }
     }
     return .None
 }
 
-fn load(fs: Fs, path: &Text) -> Config throws ConfigError {
+fn load(fs: Fs, path: view Text) -> Config throws ConfigError {
     let text = fs.readText(path)?
     let host = findKey(text, "host") ?? throw ConfigError.Missing("host")
     let portText = findKey(text, "port") ?? throw ConfigError.Missing("port")
@@ -401,17 +404,16 @@ fn main(fs: Fs) throws ConfigError {
 }
 ```
 
-`?` widens `IOError` into `ConfigError` through the `From` conformance. `throw`
-has type `Never`, so `?? throw …` is a valid default. `findKey` names its region
-because it returns a view derived from `text` — the only place in this example
-where a region label is needed.
+Design-only: `?` widens `IOError` into `ConfigError` through the planned `From`
+conformance, and a `findKey` that returned a view would need a region label on
+its result. `throw` has type `Never`, so `?? throw …` is a valid default.
 
 ## 17.11 File operations
 
 ```morrow
 use std.fs.{Dir, File}
 
-fn copyAll(fs: Fs, source: &Text, destination: &Text) -> Int throws IOError {
+fn copyAll(fs: Fs, source: view Text, destination: view Text) -> Int throws IOError {
     let src = Dir.open(fs, source)?
     let dst = Dir.createAll(fs, destination)?
     var copied = 0
@@ -438,37 +440,35 @@ the source readable and the destination impossible.
 ## 17.12 JSON serialisation
 
 ```morrow
-use std.json
 
 @derive(Json, Eq, Debug)
 type User = {
     id: Int
     @json(name: "display_name")
     name: Text
-    email: Option<Text> = .None
+    email: Text? = .None
     roles: List<Text> = List.new()
 }
 
 fn main() throws JsonError {
-    let text = """
-        { "id": 7, "display_name": "Ada", "roles": ["admin", "dev"] }
-    """
-    var user = json.decode(text, User)?
+    let text = "\{ \"id\": 7, \"display_name\": \"Ada\", \"roles\": [\"admin\", \"dev\"] \}"
+    var user = Json.decode<User>(text)?
     print("{user.name} has {user.roles.len()} roles")
 
     user.email = .Some("ada@example.com")
-    let encoded = json.encode(user, pretty: true)?
+    let encoded = Json.encode(user)?
     print(encoded)
 
-    let value = json.parse(text)?
-    let name = value.field("display_name")?.asText() ?? "?"
+    let value = Json.parse(text)?
+    let name = value.text("display_name") ?? "?"
     print("dynamic name: {name}")
 }
 ```
 
-`decode` is typed and one-pass; unknown fields are an error unless the type is
-annotated `@json(ignoreUnknown)`. `parse` borrows from `text` and allocates
-nothing per string.
+Design-only: `@derive` and `@json` are not implemented, and the reference
+`Json.parse` copies text instead of borrowing it. The implemented API is
+`Json.parse(text)`, `Json.decode<T>(text)`, `Json.stringify(value)`,
+`Json.encode(value)` and `Json.Null`.
 
 ## 17.13 HTTP requests
 
@@ -479,7 +479,7 @@ use std.net.Net
 enum ApiError { Http(HttpError), Shape(JsonError) }
 
 extend ApiError : Error {
-    fn message(self: &ApiError) -> Text {
+    fn message(self: view ApiError) -> Text {
         match self {
             .Http(e) => "request failed: {e.message()}"
             .Shape(e) => "bad payload: {e.message()}"
@@ -490,10 +490,10 @@ extend ApiError : Error {
 @derive(Json)
 type Release = { tag: Text, publishedAt: Text }
 
-fn latestRelease(net: Net, repo: &Text) -> Release throws ApiError {
+fn latestRelease(net: Net, repo: view Text) -> Release throws ApiError {
     let url = "https://api.example.com/repos/{repo}/releases/latest"
     let response = http.get(url, net)?.requireStatus(200)?
-    return json.decode(response.body, Release)
+    return Json.decode<Release>(response.body)
         catch (e) { throw ApiError.Shape(e) }
 }
 
@@ -519,12 +519,12 @@ use std.task.{Task, withDeadline}
 
 type Page = { url: Text, bytes: Int }
 
-fn fetchOne(net: Net, url: &Text) -> Page throws HttpError {
+fn fetchOne(net: Net, url: view Text) -> Page throws HttpError {
     let response = http.get(url, net)?
     return Page { url: url.clone(), bytes: response.body.len() }
 }
 
-fn fetchAll(net: Net, urls: &List<Text>) -> List<Page> throws HttpError {
+fn fetchAll(net: Net, urls: view List<Text>) -> List<Page> throws HttpError {
     return scope {
         let tasks: List<Task<Page, HttpError>> = urls.map(|u| {
             let url = u.clone()
@@ -538,7 +538,7 @@ fn fetchAll(net: Net, urls: &List<Text>) -> List<Page> throws HttpError {
 }
 
 fn main(net: Net) throws HttpError, Timeout {
-    let urls = List.of("https://example.com", "https://example.org")
+    let urls = ["https://example.com", "https://example.org"]
     let pages = withDeadline(Duration.seconds(2), || fetchAll(net, urls))?
     for p in pages { print("{p.url}: {p.bytes} bytes") }
 }
@@ -558,7 +558,7 @@ use std.task.par
 type Image = { width: Int, height: Int, pixels: List<u8> }
 
 fn brighten(image: mut Image, amount: u8) {
-    for i in 0..<image.pixels.len() {
+    for i in 0..image.pixels.len() {
         image.pixels[i] = image.pixels[i].saturatingAdd(amount)
     }
 }
@@ -593,7 +593,7 @@ type Counter = { count: Int, name: Text }
 
 enum Msg { Increment, Rename(text: Text) }
 
-fn view(state: &Counter, send: fn(Msg) -> Unit) -> Element {
+fn view(state: view Counter, send: fn(Msg) -> Unit) -> Element {
     Column.new(spacing: 8.0, children: [
         Label.new("Hello, {state.name}"),
         Label.new("Count: {state.count}"),
@@ -640,7 +640,7 @@ type World = {
 
 type Game = { world: World, rng: Rng }
 
-fn updateWorld(world: mut World, input: &Input, dt: Float, random: &Rng) {
+fn updateWorld(world: mut World, input: view Input, dt: Float, random: view Rng) {
     world.player.vel = input.axis(.Left, .Right, .Up, .Down) * 300.0
     world.player.pos += world.player.vel * dt
 
@@ -652,7 +652,7 @@ fn updateWorld(world: mut World, input: &Input, dt: Float, random: &Rng) {
         })
     }
 
-    for i in 0..<world.bullets.len() {
+    for i in 0..world.bullets.len() {
         world.bullets[i].pos += world.bullets[i].vel * dt
         world.bullets[i].ttl -= dt
     }
@@ -661,11 +661,11 @@ fn updateWorld(world: mut World, input: &Input, dt: Float, random: &Rng) {
 }
 
 extend Game : App {
-    fn update(self: mut Game, input: &Input, dt: Float) {
+    fn update(self: mut Game, input: view Input, dt: Float) {
         updateWorld(self.world, input, dt, self.rng)
     }
 
-    fn draw(self: &Game, frame: mut Frame) {
+    fn draw(self: view Game, frame: mut Frame) {
         frame.clear(.Black)
         frame.circle(self.world.player.pos, 12.0, .Green)
         for b in self.world.bullets { frame.rect(b.pos, Vec2 { x: 3.0, y: 10.0 }, .Yellow) }
@@ -707,7 +707,7 @@ extern c "noise.h" as noise {
         seed: u64
     }
 
-    fn noise_create(params: NoiseParams) -> Option<Foreign<NoiseHandle>>
+    fn noise_create(params: NoiseParams) -> Foreign<NoiseHandle>?
 
     @own(noise_destroy)
     type NoiseHandle
@@ -732,7 +732,7 @@ extend Noise {
         return Noise { handle }
     }
 
-    pub fn sample(self: &Noise, x: Float, y: Float) -> Float {
+    pub fn sample(self: view Noise, x: Float, y: Float) -> Float {
         // SAFETY: `self.handle` is a live handle created above; the C function
         // is documented as reentrant and does not retain the pointer.
         unsafe { noise.noise_sample(self.handle, x, y) }
@@ -766,7 +766,7 @@ type Bump = {
 fn alignUp(value: usize, align: usize) -> usize = (value + align - 1) & ~(align - 1)
 
 extend Bump : Allocator {
-    unsafe fn allocate(self: &Bump, layout: Layout) -> Option<NonNull<u8>> {
+    unsafe fn allocate(self: view Bump, layout: Layout) -> NonNull<u8>? {
         let aligned = alignUp(self.offset.get(), layout.align)
         let end = aligned + layout.size
         if end > self.capacity { return .None }
@@ -776,7 +776,7 @@ extend Bump : Allocator {
         return .Some(NonNull.fromAddress(self.start.address() + aligned))
     }
 
-    unsafe fn deallocate(self: &Bump, ptr: NonNull<u8>, layout: Layout) {
+    unsafe fn deallocate(self: view Bump, ptr: NonNull<u8>, layout: Layout) {
         // A bump allocator frees everything at once; individual frees are no-ops.
     }
 }
@@ -790,7 +790,7 @@ fn main() {
     }
 
     var points: List<Point> = List.in(bump)
-    for i in 0..<1_000 { points.push(Point { x: i, y: i * 2 }) }
+    for i in 0..1_000 { points.push(Point { x: i, y: i * 2 }) }
     print("{points.len()} points, one allocation, no individual frees")
 }
 ```
@@ -814,11 +814,11 @@ comptime fn isPrime(n: Int) -> Bool {
     return true
 }
 
-const PRIMES: List<Int> = comptime (2..<100).filter(|n| isPrime(n)).collect()
+const PRIMES: List<Int> = comptime (2..100).filter(|n| isPrime(n)).collect()
 
 comptime fn squares<const N: Int>() -> [u32; N] {
     var table = [0u32; N]
-    for i in 0..<N { table[i] = (i * i) as u32 }
+    for i in 0..N { table[i] = (i * i) as u32 }
     return table
 }
 
@@ -847,18 +847,18 @@ use std.dyn.{Dyn, PluginPolicy}
 use std.mem.Memory
 
 trait Filter {
-    fn apply(self: &Self, input: &[u8]) -> List<u8>
+    fn apply(self: view Self, input: view List<u8>) -> List<u8>
 }
 
 type Redactor = { plugin: PluginHandle }
 
 extend Redactor : Filter {
-    fn apply(self: &Redactor, input: &[u8]) -> List<u8> {
+    fn apply(self: view Redactor, input: view List<u8>) -> List<u8> {
         return self.plugin.callBytes("apply", input) catch (e) { List.new() }
     }
 }
 
-fn loadFilter(loader: Dyn, path: &Text) -> Filter throws PluginError {
+fn loadFilter(loader: Dyn, path: view Text) -> Filter throws PluginError {
     let policy = PluginPolicy.new()
         .allowHeap(Memory.mebibytes(8))
         .allowFuel(1_000_000)
@@ -919,14 +919,14 @@ extend Uart {
         return regs
     }
 
-    pub fn write(self: &Uart, byte: u8) {
+    pub fn write(self: view Uart, byte: u8) {
         // SAFETY: `self.base` was initialised in `init`; polling TX_READY is the
         // documented handshake for this UART.
         while (self.base.offset(STATUS).readVolatile() & TX_READY) == 0 {}
         self.base.offset(DATA).writeVolatile(byte.toU32())
     }
 
-    pub fn writeText(self: &Uart, text: &Text) {
+    pub fn writeText(self: view Uart, text: view Text) {
         for byte in text.bytes() { self.write(byte) }
     }
 }
@@ -948,7 +948,6 @@ each.
 
 ```morrow
 use std.fs.Fs
-use std.json
 use std.time.{Clock, DateTime}
 
 @derive(Json, Eq, Debug)
@@ -971,7 +970,7 @@ enum AppError {
 }
 
 extend AppError : Error {
-    fn message(self: &AppError) -> Text {
+    fn message(self: view AppError) -> Text {
         match self {
             .Io(e) => "storage error: {e.message()}"
             .Json(e) => "corrupt store: {e.message()}"
@@ -989,14 +988,14 @@ const STORE_PATH: Text = "tasks.json"
 
 fn load(fs: Fs) -> Store throws AppError {
     if !fs.exists(STORE_PATH) { return Store { nextId: 1, tasks: List.new() } }
-    return json.decode(fs.readText(STORE_PATH)?, Store)?
+    return Json.decode<Store>(fs.readText(STORE_PATH)?)?
 }
 
-fn save(fs: Fs, store: &Store) throws AppError {
-    fs.writeText(STORE_PATH, json.encode(store, pretty: true)?)?
+fn save(fs: Fs, store: view Store) throws AppError {
+    fs.writeText(STORE_PATH, Json.encode(store)?)?
 }
 
-fn add(store: mut Store, title: &Text, now: DateTime) -> Int throws AppError {
+fn add(store: mut Store, title: view Text, now: DateTime) -> Int throws AppError {
     if title.trim().isEmpty() { throw AppError.InvalidTitle(title.clone()) }
     let id = store.nextId
     store.nextId += 1
@@ -1005,7 +1004,7 @@ fn add(store: mut Store, title: &Text, now: DateTime) -> Int throws AppError {
 }
 
 fn complete(store: mut Store, id: Int) throws AppError {
-    for i in 0..<store.tasks.len() {
+    for i in 0..store.tasks.len() {
         if store.tasks[i].id == id {
             store.tasks[i].done = true
             return

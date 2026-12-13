@@ -1,116 +1,81 @@
 # Morrow implementation status
 
-Version 0.1.0 — 13 December 2026.
+Version 0.2.0 — 13 December 2026.
 
-This file is the honest account of what the repository actually does. The
-language specification in `spec/` is the authority; this implementation is the
-first reference toolchain, not the finished language.
+This file is the honest account of what the repository does. The specification
+in `spec/` describes the language; this implementation is the reference
+toolchain. A feature is listed as **implemented** only when its syntax, type
+checking and runtime behaviour work and a test executes it. Parsing alone is
+not support.
 
-## Designed, not implemented: syntax and data redesign
+## Redesigned syntax and data system
 
-[SYNTAX-REDESIGN.md](SYNTAX-REDESIGN.md), revision 2, proposes a new surface
-syntax and a JSON-inspired data system. **None of it is in the compiler.** The
-current binary parses v0.1 only.
+The redesign in [SYNTAX-REDESIGN.md](SYNTAX-REDESIGN.md) is implemented in the
+reference interpreter. Revision 3 resolves the consistency review: pipeline
+forms, record conversion, Option/JSON null, one JSON API, iteration copies,
+`shape` removal, precedence and enum payloads.
 
-The proposal adds: list literals `[1, 2, 3]`, record literals
-`{ name: "Ada", age: 36 }` with anonymous structural types, `map { ... }` for
-maps, a first-class `Json` type with `parse`/`decode`/`encode`/`stringify`,
-`view T` in place of `&T`, `T?` for `Option<T>`, `0..n` exclusive ranges, eager
-list operations without `.collect()`, and one pipe operator `|>`.
+Implemented and tested:
 
-`examples/` holds the runnable v0.1 programs, and `cargo test` passes on them.
-`examples/proposed/` holds the same programs in the proposed syntax. They are
-read-through examples; the toolchain does not parse them. No compiler code was
-changed for this proposal.
+| Area | What works | Test |
+|---|---|---|
+| List literals | `[1, 2, 3]`, nesting, indexing, `len`, `push`, `get`, `map`, `filter`, `sort`, `sortBy` | `object_literals_are_records_with_mixed_field_types`, `arrays` example |
+| Object literals | `{ name: "Ada", age: 36 }`, quoted or bare keys, mixed field types, dot and fixed-key access, nesting, mutation through a place | `object_literals_are_records_with_mixed_field_types` |
+| Records | exact-field conversion to a declared `type` at a typed boundary, structural method resolution, no implicit nominal identity | `a_record_converts_to_a_named_type_only_with_exact_fields`, `a_record_with_the_wrong_fields_does_not_convert` |
+| Maps | `map { "a": 1 }`, Text and integer keys, index returns `Option`, `insert`, `get`, `sorted` | `map_literals_index_and_iterate_in_key_order` |
+| `Option` | `T?`, `.Some`, `.None`, `??` right-associative, `match`, `isSome`/`unwrapOr` | `coalesce_is_right_associative`, `nullable` example |
+| Ranges | `0..n` exclusive, `0..=n` inclusive; `..<` accepted as legacy | `pipelines_insert_the_value_and_ranges_change_spelling` |
+| Pipeline | `x \|> f`, `x \|> f(a)`, `x \|> Mod.f(a)`, `x \|> obj.m`, `x \|> obj.m(a)`, `x \|> .m(a)`; left-associative, tighter than `catch`, looser than `??`; eager | `pipelines_accept_bare_calls_calls_and_methods`, `pipe_dot_form_uses_the_value_as_the_receiver`, `pipelines_stay_eager_and_catch_wraps_the_whole_pipe` |
+| Enum payloads | positional `Code(Int, Text)`, named `User { name: Text }`, named inside `()`, matching by position or field | `enum_payloads_support_positional_and_named_forms` |
+| `catch` | handles a thrown error and an `Err` result; optional binding | `throws_and_catch`, `pipelines_stay_eager_and_catch_wraps_the_whole_pipe` |
+| Iteration | binds an immutable copy; writes need a place and then persist | `iterating_a_list_binds_copies` |
+| JSON | `Json.parse`, `Json.stringify`, `Json.encode`, `Json.decode<T>`, `Json.Null`, `has`, typed accessors, index returns `Option<Json>` | `json_distinguishes_missing_from_null_and_round_trips_numbers`, `json_decodes_into_a_typed_record_and_encodes_it_back` |
+| JSON null policy | `None` record fields omitted; `Some(Json.Null)` written as null; missing key vs explicit null kept; decoding symmetric | `none_is_omitted_from_a_record_but_some_json_null_is_written` |
+| JSON numbers | stored as source lexemes, never rounded | same test (large integer round trip) |
+| Views | `view T` read receivers and parameters; `mut T` write receivers; writes through a read view rejected (`M020`) | `a_read_view_cannot_be_mutated` |
+
+`&T` is still accepted as a legacy spelling of `view T`, and `..<` as `..`.
+New code should use the new spellings.
+
+## Not implemented
+
+| Feature | Status |
+|---|---|
+| `shape` | Removed from v1. Not in the grammar, not parsed. Inline anonymous record types are available. |
+| Traits and conformance | Parsed; explicit error (`P0102`, `T091`). |
+| Generic functions and user generic types | Parsed; explicit error (`T090`). Built-in `List`, `Map`, `Option`, `Result` are generic. |
+| Full borrow checker | Views are parameter modes plus direct-root alias checks (`M030`). No lifetimes, no view-returning functions. |
+| Copy-on-write | Containers copy eagerly; the semantic model is value semantics. |
+| Regions | `region`/`scope` are lexical blocks. |
+| Native backend | None. `morrow run` interprets. Cranelift is planned. |
+| Modules and packages | One file per program; `use std.*` is accepted and ignored. |
+| `morrow fmt`, `lint`, `repl`, `add`, `remove`, `update` | Not implemented; the CLI says so. |
 
 ## How to check the claims
 
 ```bash
-cargo build                 # builds the `morrow` binary
-cargo test                  # 58 tests
-./target/debug/morrow run examples/hello.morrow
+cargo fmt --all -- --check
+cargo build
+cargo test
+python3 tools/check_spec.py
+./target/debug/morrow run examples/wordcount.morrow
 ./target/debug/morrow test examples/tests.morrow
 ```
 
-A feature is listed as **implemented and tested** only when a test executes it.
-Parsing a construct is not support.
+## Repository layout
 
-## Implemented and tested
+- `crates/morrow-syntax` — lexer, AST, parser.
+- `crates/morrow-semantics` — types and checker.
+- `crates/morrow-interpreter` — runtime, JSON codec, test runner.
+- `crates/morrow-diagnostics` — codes, spans, rendering.
+- `crates/morrow-cli` — `morrow` command.
 
-| Area | What works | Where |
-|---|---|---|
-| Lexer | identifiers, all 47 keywords, integer/float/char/text/byte/raw literals, nested block comments, lifetimes, attributes, newlines, spans | `crates/morrow-syntax/src/lexer.rs` |
-| Text | escape sequences, `{expr}` interpolation, format specs (`:.2`, `:x`, `:?`, width) | lexer/parser/interpreter |
-| Parser | functions, `const`, product types, `distinct`, aliases, enums, `extend`, `use`, attributes, blocks, `let`/`var`, assignment, `if`/`if let`, `while`, `for`, `loop`, `match`, closures, ranges, `?`, `catch`, `throws`, `return`/`throw`/`break`/`continue`, `defer`, `region`/`scope`, `unsafe` blocks, contract clauses | `parser.rs` |
-| Newline rule | statement terminators, trailing operators, `else`/`catch`/`.` continuation with an indentation check | `parser.rs` |
-| Diagnostics | stable codes, source span, caret excerpt, notes and help | `morrow-diagnostics` |
-| Types | `Int`, `Float`, `Bool`, `Char`, `Text`, `Bytes`, `Unit`, tuples, arrays, slices, `List<T>`, `Map<K,V>`, `Option<T>`, `Result<T,E>`, functions, named structs/enums, `distinct`, aliases | `morrow-semantics` |
-| Type checking | nominal type identity, generics for built-in containers, field/variant checks, call and method resolution, named arguments, defaults, contract typing, exhaustiveness for booleans and enums | `check.rs` |
-| Copy semantics | scalars and COW values (`Text`, `List`, `Map`) stay usable after assignment; products and enums are copyable when every field is; move infrastructure (`M010`) awaits affine resource types | `check.rs` |
-| Views | `&T` read and `mut T` write parameters, write-back for every `mut` parameter and receiver, no assignment through a read view, direct-root alias rejection for calls and method receivers (`M030`) | `check.rs`, interpreter |
-| Errors | `throws` sets, `throw`, `?` widening rules, `catch`, `Result`/`Option` values and matching; matching a catch binding from a multi-type set is not implemented | checker + interpreter |
-| Capabilities | `Fs`, `Args`, `Clock` values supplied by the runtime to `main`; source cannot create one (`T033`); `Fs` file read/write/exists | interpreter |
-| Purity | `pure` is parsed and enforced; pure functions cannot call effectful functions or built-ins | `parser.rs`, `check.rs` |
-| Interpreter | functions, recursion, closures, structs, enums, methods, mutation through `mut`, patterns, lists/maps, `defer`, `??`, interpolation, contracts at run time | `morrow-interpreter` |
-| Test runner | `@test` functions run in a fresh interpreter; pass/fail summary | interpreter + CLI |
-| CLI | `new`, `init`, `run`, `check`, `test`, `doc`, `audit`, `clean`, `help`, `version` | `morrow-cli` |
-| Examples | nine executable example programs, plus a test file | `examples/` |
-| Tests | 58 unit and CLI integration tests | `cargo test` |
-
-## Implemented but incomplete
-
-| Area | Current behaviour | Missing |
-|---|---|---|
-| Value semantics | deep copies on assignment; lists and maps are copied, not shared | copy-on-write, uniqueness elision, O(1) copy |
-| Views | parameter modes only; a `mut` parameter copies in and writes back; alias checks compare direct roots | first-class views, full borrow checking, view-returning functions |
-| Regions | `region`/`scope` are lexical blocks | arena allocation, region labels in types, escape checking |
-| Capabilities | `Fs`, `Args`, `Clock`; other names bind but have no methods | sandbox policy derived from the set |
-| Effects | `pure` rejects obvious effectful calls | `alloc`, `suspend`, `block`, `panic`, `unsafe` effect inference and profiles |
-| Integer overflow | checked arithmetic panics (`+`, `-`, `*`, `/`, `%`, unary `-`) | overflow semantics per sized integer type |
-| Contracts | `requires`/`ensures` are checked at run time | static verification |
-| `unsafe` | parsed and executed as a normal block | the eight unsafe operations, `SAFETY` lint, pointer types |
-| Modules | one file; `std.*` imports are accepted and ignored | multi-file modules, packages, manifests, resolver |
-| Closures | capture every visible binding by value | minimal per-field capture, views, `move` distinction |
-| Integers | one 64-bit `Int`; suffixes are accepted | `i8`…`u128`, sized overflow rules |
-| Formatting | common specs only | the complete format grammar |
-| Diagnostics | codes, spans, help for some errors | machine-applicable fix-its |
-
-## Parsed but not semantically supported
-
-These produce an explicit diagnostic and are listed here rather than claimed:
-
-- traits and trait conformance (`P0102`, `T091`);
-- generic functions and generic user types (`T090`);
-- `dyn` trait objects (`T091`);
-- `extern` blocks and C FFI (`P0100`);
-- `static` items (`P0101`);
-- `Set` (`T091`);
-- variadic parameters (`T092`);
-- `break` with a value (`T093`);
-- slice patterns (`P0018`);
-- multi-dimensional indexing (`P0010`);
-- `crate` imports and multi-file modules (`M010`);
-- multi-line `"""` text literals.
-
-## Planned
-
-1. Cranelift native backend with interpreter/native equivalence tests.
-2. Copy-on-write containers and a real view/borrow checker.
-3. Region arenas and escape checking.
-4. Multi-file modules, `morrow.toml` resolution, packages.
-5. Effect inference and profiles (`core`, `realtime`, `system`, `app`).
-6. Structured concurrency: scopes, tasks, cancellation, channels.
-7. Standard library tiers and C FFI.
-8. Formatter, linter, LSP, REPL.
-9. WebAssembly backend.
-
-## Blocked
-
-Nothing in the current milestone is blocked. Later phases that need decisions
-from the specification are tracked in `spec/22-limitations.md` (`U1`–`U14`).
+`examples/` uses the redesigned syntax and runs. `examples/v0.1/` keeps the
+previous programs as history. `examples/proposed/` holds later design sketches;
+each file says it is a proposal.
 
 ## Explicitly unsupported (by design)
 
 Implementation inheritance, token macros, implicit numeric conversion,
-truthiness, assignment as an expression, `static mut`, and stable language ABI
-are absent from Morrow by design, not by omission.
+truthiness, assignment as an expression, `static mut`, and a stable language ABI
+are absent from Morrow by design.

@@ -1,8 +1,11 @@
 # 03 — Memory and regions
 
-Status: **normative**. This is the chapter that makes the rest of the language
-possible and it is the one most likely to be wrong, so it is written as rules a
-compiler can implement and a test suite can falsify.
+Status: **normative design, not fully implemented**. Regions, lifetime labels
+and the borrow checker below describe the target model. The reference compiler
+implements views as parameter modes: `view T` rejects writes through the
+parameter, `mut T` permits them and writes back, and a read view cannot be
+passed where a write view is required. It does not yet check regions, aliasing
+or escape, and this chapter says so where that matters.
 
 ## 3.1 The single abstraction: regions
 
@@ -19,7 +22,7 @@ Four roles, one concept. That is why arenas, borrows, the GC heap and foreign
 memory do not need separate mental models.
 
 ```morrow
-fn summarize(text: &Text) -> Summary {
+fn summarize(text: view Text) -> Summary {
     region scratch {                                  // arena: freed at '}' 
         let words = text.split(' ').collect(List.in(scratch))
         let counts = count(words)                     // List lives in scratch
@@ -55,7 +58,7 @@ and `--explain=allocations` reports where values actually went.
 - A **value** is typed data. Every value has exactly one **owner**.
 - A **place** is storage: a local, a field, an element, the target of a view.
 - A value is **copyable** if its type implements `Copy`: primitives, tuples and
-  arrays of copyable types, `&T`, `fn` pointers, and product types whose fields
+  arrays of copyable types, `view T`, `fn` pointers, and product types whose fields
   are all `Copy`. Copying a copyable value duplicates it; the original stays
   valid.
 - Every other value is **affine**: it may be moved once. A moved place is
@@ -63,7 +66,7 @@ and `--explain=allocations` reports where values actually went.
   location and the use location shown.
 
 ```morrow
-let a = List.of(1, 2, 3)
+let a = [1, 2, 3]
 let b = a            // O(1): copy-on-write, both valid
 b.push(4)            // copies the buffer because it is shared
 
@@ -86,12 +89,13 @@ Two forms, both explicit in the type:
 
 | Type | Name | Copyable | Mutation | Aliasing |
 |---|---|---|---|---|
-| `&T` | read view | yes | no (except interior-mutable fields) | any number |
+| `view T` | read view | yes | no (except interior-mutable fields) | any number |
 | `mut T` | write view | no | yes | exactly one |
 
-Views are created in three ways: (1) the compiler inserts one at a call boundary
-when the parameter type is a view; (2) an explicit ascription `let v: &List<Int> = xs`
-or a function returning a view; (3) `x.view(range)` for slices.
+In the implemented subset a view is created by the call itself: passing a value
+where the parameter says `view T` or `mut T` creates the view for the call. An
+explicit ascription `let v: view List<Int> = xs`, a function returning a view and
+`x.view(range)` for slices are design-only until the lifetime checker exists.
 
 ### The borrow rules
 
@@ -113,7 +117,7 @@ annotations from application code: **if you do not write a region label, the vie
 cannot escape, and the compiler needs no label to check it.**
 
 **M-8 (naming).** A view that escapes MUST carry a named region, either a
-function's region parameter (`fn f<'r>(x: &Text@'r) -> &Text@'r`) or a concrete
+function's region parameter (`fn f<'r>(x: view Text@'r) -> view Text@'r`) or a concrete
 region created by a `region` block. Names are required only where a view
 genuinely outlives the call.
 
@@ -132,7 +136,7 @@ Their internal discipline (`Mutex` locks, `Cell` checks uniqueness at run time,
 `Atomic` is atomic) preserves safety; their cost is visible in the type.
 
 **M-12 (temporaries).** A temporary lives to the end of its enclosing statement.
-`let name = user.name()` where `name()` returns `&Text` is an error if the
+`let name = user.name()` where `name()` returns `view Text` is an error if the
 temporary user is dropped at the semicolon; the fix-it extends the binding:
 `let user = ...; let name = user.name()`.
 
@@ -147,6 +151,25 @@ that is still owned, in reverse order of establishment. Fields drop in reverse
 declaration order. Panics, `throw`, `return` and cancellation all run the same
 sequence (the "cleanup ladder"), because errors in Morrow are *returns*, not
 unwinding ([04](04-errors.md)).
+
+### Iteration and mutation
+
+`for item in items` binds an immutable **copy** of each element. Writing to the
+loop binding is an error (`cannot assign through an immutable binding`), so a
+statement such as `for item in items { item.value += 1 }` cannot silently look
+like a mutation. To change an element, assign through its place:
+
+```morrow
+for index in 0..items.len() {
+    items[index].value += 1
+}
+```
+
+Map iteration yields `(key, value)` pairs as copies for the same reason.
+Adding or removing elements while a loop runs does not change the snapshot the
+loop is walking; a structural change is visible only to code that runs after
+the loop. This is copy-on-write value semantics, not iterator invalidation.
+There is no mutable element iterator in the implemented language.
 
 ### Why `mut T` and not `&mut T`
 
@@ -216,11 +239,11 @@ or reports the exact call that cannot be satisfied.
 ### Named arenas
 
 ```morrow
-fn process(request: &Request) -> Response {
+fn process(request: view Request) -> Response {
     region scratch {
         var headers = List<Header>.in(scratch)
         headers.push(parseHeaders(request)?)
-        let body = decode(request.body, scratch)     // &[u8] in 'scratch
+        let body = decode(request.body, scratch)     // bytes in 'scratch
         return build(headers, body)                  // copies the response out
     }
 }
@@ -245,7 +268,7 @@ fn process(request: &Request) -> Response {
 ### Passing a region
 
 ```morrow
-fn parse<'r>(text: &Text, into: Region@'r) -> Ast@'r { ... }
+fn parse<'r>(text: view Text, into: Region@'r) -> Ast@'r { ... }
 ```
 
 This is the advanced form. It lets a caller own the lifetime of everything a
@@ -256,7 +279,7 @@ and how long it lives.
 ## 3.6 Drop, `defer`, and resource safety
 
 ```morrow
-fn readAll(path: &Text) -> List<u8> throws IOError {
+fn readAll(path: view Text) -> List<u8> throws IOError {
     let file = File.open(path)?       // File is affine
     defer file.close()                // runs on return, throw, panic, cancel
     let size = file.size()?
@@ -319,11 +342,11 @@ tool lists every one.
 
 Morrow gives exactly three escapes, in increasing cost:
 
-1. **Split the borrow.** `list.view(a..<b)` and `list.viewMut(c..<d)` produce
+1. **Split the borrow.** `list.view(a..b)` and `list.viewMut(c..d)` produce
    disjoint views checked by the borrow checker (`M-23`: a range view is a view
    of the elements, not the container, so two disjoint element views coexist).
    `M-26` extends this across task boundaries.
-2. **Use an index or an ID.** Store `usize`/`NodeId` instead of `&Node`. This is
+2. **Use an index or an ID.** Store `usize`/`NodeId` instead of `view Node`. This is
    the standard fix for graphs and is what data-oriented code does anyway.
 3. **Use a checked shared cell.** `Cell<T>` (single-thread, runtime-checked) or
    `Mutex<T>` (cross-thread). The check is a cost you can see; the type is the
@@ -333,13 +356,14 @@ There is no fourth escape in safe code, and no `Rc<RefCell<...>>` culture: the
 types say what they cost.
 
 **M-26 (disjoint range views).** For a list or array `p`, two range views
-`p.viewMut(a..<b)` and `p.viewMut(c..<d)` are disjoint when `b <= c` or `d <= a`.
+`p.viewMut(a..b)` and `p.viewMut(c..d)` are disjoint when `b <= c` or `d <= a`.
 The checker proves this from constants or affine loop bounds, not from arbitrary
 arithmetic. A proven-disjoint write view may be **moved into a child task**
 ([06 C-9](06-concurrency.md#65-data-race-freedom)), because it cannot alias any
 other live view. This is the whole mechanism behind `par.map` and
 `par.forEach`; there is no hidden `unsafe` in the parallel library, and the rule
-is available to user code as `list.splitMut(n) -> List<mut [T]>` in `std`.
+is available to user code as `list.splitMut(n) -> List<mut List<T>>` in `std`
+(design-only, not implemented).
 
 **M-27 (representation is not observable).** Whether a container's buffer sits
 on the stack, in an arena, or on the runtime heap is an *optimisation* within the
@@ -417,7 +441,7 @@ graph, because a supply-chain review needs to know which crates contain
 | Large buffer reused per frame | `Buffer` in a `Frame` struct passed as `mut` | zero allocation in steady state |
 | Read-only config shared by threads | `Shared<Config>` where `Config: Shareable` | GC once, no locks |
 | Cache with eviction | `Rc<Entry>` in a `Map` | refcount, deterministic |
-| Zero-copy network parse | `&[u8]` view over the receive buffer | zero copies |
+| Zero-copy network parse | `view [u8]` view over the receive buffer | zero copies |
 | FFI object ownership | `Foreign<T>` handle with a `free` function | explicit |
 | Fixed-size packet | `[u8; 1500]` on the stack | zero |
 

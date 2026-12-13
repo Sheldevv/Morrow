@@ -1,10 +1,13 @@
 // Read a file through the `Fs` capability and count words.
-fn countWords(text: &Text) -> Map<Text, Int> {
+fn countWords(text: view Text) -> Map<Text, Int> {
     var counts: Map<Text, Int> = Map.new()
     for word in text.splitWhitespace() {
         let clean = word.trim().toLower()
-        if clean.len() == 0 { continue }
-        counts.insert(clean, (counts.get(clean) ?? 0) + 1)
+        if clean.len() == 0 {
+            continue
+        }
+        let seen = counts[clean] ?? 0
+        counts[clean] = seen + 1
     }
     return counts
 }
@@ -12,6 +15,7 @@ fn countWords(text: &Text) -> Map<Text, Int> {
 fn main(fs: Fs) throws IOError {
     let text = fs.readText("examples/words.txt")?
     let counts = countWords(text)
+    let morrow = counts["morrow"] ?? 0
     print("distinct words: {counts.len()}")
-    print("morrow appears {counts.get("morrow") ?? 0} times")
+    print("morrow appears {morrow} times")
 }

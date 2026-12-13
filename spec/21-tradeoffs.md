@@ -442,7 +442,7 @@ run and a program that behaves differently (fewer resources) under the mode.
 
 | Feature | Why it is absent |
 |---|---|
-| `null` | `Option<T>` makes absence explicit and composable; null is a billion-dollar mistake with no remaining defenders |
+| `null` | `T?` makes absence explicit and composable; null is a billion-dollar mistake with no remaining defenders |
 | Implementation inheritance | §21.4 |
 | Token macros | §21.15 |
 | Operator overloading outside traits | Precedence and readability; the trait set covers the useful cases |
@@ -472,7 +472,7 @@ run and a program that behaves differently (fewer resources) under the mode.
 | Stackful tasks | on in `app` | off by profile |
 | Determinism | off | `--deterministic` |
 | `unsafe` | available | forbidden by profile/capability |
-| `Any` | available in `app`/`script` | forbidden elsewhere |
+| `Json` | available in `app`/`script` | forbidden elsewhere |
 | Contracts at runtime | on in debug | off in release, `@alwaysCheck` for exceptions |
 | Indent syntax | off | per project |
 
@@ -537,8 +537,8 @@ or what the compiler can *prove*; otherwise it is a library.
   profiles that must forbid it.
 - **A visual/graphical language.** Accessibility and tooling lose more than
   learnability gains.
-- **Gradual typing as a spectrum.** `Any` as a boxed type preserves the static
-  promise ([02 §2.3](02-types.md#any-and-dynamic-checking)).
+- **Gradual typing as a spectrum.** `Json` as a data type preserves the static
+  promise ([02 §2.3](02-types.md#json-and-dynamic-data)).
 
 ## 21.31 Trade-offs that cannot be eliminated
 

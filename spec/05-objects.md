@@ -4,10 +4,13 @@ Status: **normative**. This chapter answers one question: what is the best way
 to model a domain in a language that must serve beginners and systems
 programmers alike? The answer is four declarations and no inheritance.
 
-> **Design proposal.** [SYNTAX-REDESIGN.md](../SYNTAX-REDESIGN.md) proposes that
-> `type X = { }` name a **structural** record and that nominal identity come
-> only from `distinct`. It is not adopted, and the nominal rule below is
-> unchanged.
+Records have a hybrid model. A record literal with no annotation is structural:
+`{ x: 1, y: 2 }` has the anonymous type `{ x: Int, y: Int }`. `type Point = {
+... }` declares a **nominal** product type. The anonymous value converts to
+`Point` at a typed boundary only when every field matches exactly, and the
+conversion is not a cast or a subtype. Traits, `dyn` and inheritance below are
+design-only unless [IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md) says
+they are implemented.
 
 ## 5.1 The four declarations
 
@@ -21,6 +24,34 @@ programmers alike? The answer is four declarations and no inheritance.
 Everything else in object-oriented programming is built from these four. The
 deliberate absence is **implementation inheritance**.
 
+### 5.1.1 Anonymous records, nominal types and methods
+
+```morrow
+type Point = { x: Int, y: Int }
+
+let raw = { x: 3, y: 4 }          // type: { x: Int, y: Int }
+let point: Point = raw            // exact match: converts at the typed boundary
+
+// let bad: Point = { x: 3 }      // error: missing `y`
+// let worse: Point = { x: 3, y: 4, z: 5 }  // error: extra `z`
+```
+
+- A literal field may be written `x: 1` or `"x": 1`. The quotes are a spelling;
+  both produce a record, never a map.
+- Dot access `point.x` and a **fixed** text key `point["x"]` reach a field. A
+  runtime key is an error on a record; use `Map` for that.
+- An `extend` method applies to a structural value when the receiver's field set
+  matches the method's receiver type exactly. The method does not make the value
+  nominal.
+- Two declared types with the same fields stay distinct. Passing a `Point` where
+  `Vec2` is expected is an error even if the layout is identical.
+- A record with no expected type keeps its structural type; printing or storing
+  it never guesses a declared name.
+- JSON-shaped data uses the predeclared `Json` type, not a record and not a map.
+  `Json.parse` returns a `Json`; indexing it returns `Option<Json>`, where a
+  missing key is `.None` and an explicit JSON null is `.Some(Json.Null)`. There
+  is no public `Value` type. See [14](14-stdlib.md#146-json-the-worked-example).
+
 ```morrow
 pub type Vec2 = { pub x: Float, pub y: Float }
 
@@ -31,10 +62,10 @@ pub enum Event {
 }
 
 pub trait Widget {
-    fn measure(self: &Self, available: Vec2) -> Vec2
-    fn draw(self: &Self, canvas: mut Canvas)
-    fn children(self: &Self) -> &[dyn Widget] { &[] }
-    fn onEvent(self: mut Self, event: &Event) -> Handled { .Ignored }
+    fn measure(self: view Self, available: Vec2) -> Vec2
+    fn draw(self: view Self, canvas: mut Canvas)
+    fn children(self: view Self) -> view List<dyn Widget> { [] }
+    fn onEvent(self: mut Self, event: view Event) -> Handled { .Ignored }
 }
 ```
 
@@ -89,17 +120,17 @@ wrong: a `delegate` clause in `extend` blocks, not inheritance.
 pub type Padded = { inner: Button, padding: Float }
 
 extend Padded : Widget {
-    fn measure(self: &Padded, available: Vec2) -> Vec2 {
+    fn measure(self: view Padded, available: Vec2) -> Vec2 {
         let inner = self.inner.measure(available - Vec2(padding, padding) * 2.0)
         return inner + Vec2(self.padding, self.padding) * 2.0
     }
-    fn draw(self: &Padded, canvas: mut Canvas) {
+    fn draw(self: view Padded, canvas: mut Canvas) {
         canvas.save()
         canvas.translate(self.padding, self.padding)
         self.inner.draw(canvas)
         canvas.restore()
     }
-    fn onEvent(self: mut Padded, event: &Event) -> Handled {
+    fn onEvent(self: mut Padded, event: view Event) -> Handled {
         return self.inner.onEvent(event)      // explicit forwarding, one line
     }
 }
@@ -118,7 +149,7 @@ with a literal, and validation lives in a named function:
 pub type Email = distinct Text
 
 extend Email {
-    pub fn parse(text: &Text) -> Email throws ValidationError {
+    pub fn parse(text: view Text) -> Email throws ValidationError {
         let trimmed = text.trim()
         if !trimmed.contains('@') { throw ValidationError.missingAt(trimmed) }
         return Email(trimmed)               // legal here: same module
@@ -156,13 +187,19 @@ let closed = account.close()   // close(self: Account) consumes
 
 ## 5.4 Polymorphism, and what each kind costs
 
+Generic **types** (`List<T>`, `Map<Text, Int>`, nested combinations) work in the
+reference compiler. Generic **functions** with type parameters are parsed and
+checked syntactically, but monomorphisation is not implemented; a generic
+function body is reported as not yet supported. Trait objects (`dyn`) remain
+design-only. Do not read the static-dispatch row below as a working feature.
+
 | Form | Syntax | Dispatch | Code size | Use when |
 |---|---|---|---|---|
 | Generic (static) | `fn f<T: Draw>(x: T)` | none, monomorphised | grows per type | hot paths, no shared code needed |
 | Trait object | `dyn Draw` | vtable, indirect | one copy | heterogeneous collections, plugins |
 | Sum type | `enum Shape` | tag switch | one copy, branch | closed set of cases |
 | Closure | `dyn Fn` or `<F: Fn>` | indirect or none | one copy | callbacks |
-| Runtime check | `Any` | type id compare | one copy | JSON, plugins, scripts |
+| Dynamic data | `Json` | checked accessors | one copy | JSON, configuration, scripts |
 
 **O-6.** The choice is always visible in the type. The compiler never silently
 boxes a generic into a trait object, never silently monomorphises a `dyn`, and
@@ -228,11 +265,10 @@ there is no `operator+` declaration, no custom precedence, and no overloading of
 `=` or `&&`/`||`. Assignment is a statement, not an operator, so it cannot be
 overloaded at all.
 
-**O-15.** There is no `Deref` coercion. The single most confusing feature of Rust
-for newcomers — a `&String` becoming a `&str` through a chain of user-defined
-derefs at a call site — does not exist. Views are inserted only at call
-boundaries and only from the same type (`T` → `&T`/`mut T`, `02 S-7`). If a
-function wants a slice, take `&[T]` and call it with `list.view(..)`.
+**O-15.** There is no `Deref` coercion. A value does not silently become another
+type through a chain of user-defined derefs at a call site. Views are inserted only at call
+boundaries and only from the same type (`T` → `view T`/`mut T`, `02 S-7`). A
+function that reads a list takes `view List<T>`; there is no slice coercion.
 
 ### Derives
 
@@ -322,7 +358,7 @@ for i in particles.rows() {              // index-based, no aliasing
   `@layout(packed)`, `@layout(align(N))`, `@layout(soa)` (arrays of fields for
   SIMD-friendly access).
 - Arrays of product types are contiguous; iterating `for p in particles` gives
-  `&Particle` values in order, which is the cache-friendly default.
+  `view Particle` values in order, which is the cache-friendly default.
 
 ## 5.7 Visibility
 
@@ -356,7 +392,7 @@ Morrow unbundles them:
 | `final` class | `@sealed` trait or no `dyn` |
 | `static` members | module-level `fn`/`const` |
 | anonymous class | closure or `dyn` object with a local type |
-| `instanceof` | `match` on an enum, or `Any.cast` |
+| `instanceof` | `match` on an enum, or a checked `Json` accessor |
 
 Every row is a smaller concept than the class, and the whole table is four
 declarations. The cost is verbosity in designs that lean on inheritance for

@@ -1,0 +1,19 @@
+// Bindings: `let` is fixed after its first value, `var` can change, and
+// `const` is computed once and belongs to the whole program.
+const greeting = "Hello"
+const limit: Int = 3
+
+fn main() {
+    let name = "Ada"
+    let age: Int = 36
+    var count = 0
+
+    count += 1
+    count += 1
+
+    let nickname: Text? = .None
+    let shown = nickname ?? name
+
+    print("{greeting}, {shown}!")
+    print("{age} years old, counted {count} of {limit}")
+}

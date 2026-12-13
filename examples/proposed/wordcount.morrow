@@ -1,5 +1,5 @@
 // Read a file through the `Fs` capability and count words in a map.
-// Proposal only: the reference compiler does not parse this file yet.
+// Design sketch: this file is not part of the supported example set.
 fn countWords(text: view Text) -> Map<Text, Int> {
     var counts: Map<Text, Int> = map {}
 
@@ -29,7 +29,7 @@ fn main(fs: Fs) throws IOError {
     print("the word 'morrow' appears {morrow} times")
 
     // Sort by key, because map iteration order is not specified.
-    for (word, count) in counts.sortedBy(|entry| entry.key) {
+    for (word, count) in counts.sorted() {
         print("{word}: {count}")
     }
 }

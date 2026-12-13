@@ -1,9 +1,12 @@
 # 18 — Progressive control: one task at three levels
 
-This chapter is the proof of the central claim. The task is a word-frequency
-analyzer. It is written three times, at the three proof levels of
-[00 §0.2](00-vision.md#02-the-thesis). All three are valid Morrow, in the same
-language, with the same syntax and the same standard library.
+This chapter is a design sketch of the central claim. The task is a word-frequency
+analyzer, written three times at the three proof levels of
+[00 §0.2](00-vision.md#02-the-thesis). The examples show how the levels are meant
+to relate. **They are not runnable today:** the reference interpreter implements
+only the core language, and APIs such as `Map.update`, `entries`, `sortByDescending`,
+`MappedFile` and regions are design-only. The runnable word counter is
+[`examples/wordcount.morrow`](../examples/wordcount.morrow).
 
 The input is `book.txt`, about 1 MB of UTF-8. The output is the ten most frequent
 words with counts.
@@ -75,7 +78,7 @@ enum AnalyzeError {
 }
 
 extend AnalyzeError : Error {
-    fn message(self: &AnalyzeError) -> Text {
+    fn message(self: view AnalyzeError) -> Text {
         match self {
             .Io(e) => "could not read the input: {e.message()}"
             .NoWords => "the input contained no words"
@@ -88,7 +91,7 @@ extend AnalyzeError : From<IOError> {
 }
 
 /// Counts one chunk and returns a partial table.
-fn countChunk(chunk: &Text) -> Map<Text, Int> {
+fn countChunk(chunk: view Text) -> Map<Text, Int> {
     var counts: Map<Text, Int> = Map.new()
     for word in chunk.splitWhitespace() {
         let clean = word.trim().toLower()
@@ -105,7 +108,7 @@ fn merge(into: mut Map<Text, Int>, from: Map<Text, Int>) {
     }
 }
 
-fn analyze(fs: Fs, path: &Text) -> Map<Text, Int> throws AnalyzeError {
+fn analyze(fs: Fs, path: view Text) -> Map<Text, Int> throws AnalyzeError {
     let file = fs.open(path)?
     var seenWords = 0
     var total: Map<Text, Int> = Map.new()
@@ -173,18 +176,18 @@ use std.hash.FxHasher
 
 fn main(fs: Fs) throws IOError {
     let mapping = MappedFile.open(fs, "logs/2026-12-13.log")?
-    let bytes = mapping.bytes()                 // &[u8], valid while `mapping` lives
+    let bytes = mapping.bytes()                 // view List<u8>, valid while `mapping` lives
 
     region scratch {                            // arena: one bulk free at '}'
-        var counts: Map<&Text, Int, FxHasher> = Map.in(scratch)
+        var counts: Map<Text, Int> = Map.in(scratch)
 
-        for span in bytes.wordSpans() {          // &[u8] views into the mapping
+        for span in bytes.wordSpans() {          // view List<u8> views into the mapping
             if span.len() < 2 { continue }
             let word = Text.fromUtf8(span) catch (e) { continue }
             counts.update(word, 0, |n| *n + 1)   // key is a view: copied, not cloned
         }
 
-        var top: List<(&Text, Int)> = List.in(scratch)
+        var top: List<(view Text, Int)> = List.in(scratch)
         for entry in counts.entries() {
             let count = *entry.value
             if top.len() < 10 {
@@ -208,7 +211,7 @@ What is different, and why each difference exists:
 | Change | Why | What stayed the same |
 |---|---|---|
 | `MappedFile` instead of `readText` | zero copies; the OS pages what is needed | `fs`, errors, `?` |
-| keys are `&Text` views into the mapping | no per-word allocation | `Map`, `update`, `entries` |
+| keys are `view Text` views into the mapping (design-only) | no per-word allocation | `Map`, `update`, `entries` |
 | `Map.in(scratch)` | one bulk free; no per-entry free | the map API |
 | views never outlive the mapping | no copying, enforced by the region rules | `update`, `entries` |
 | a ten-element top list | constant ranking memory | `sortBy`, indexing |
@@ -216,13 +219,14 @@ What is different, and why each difference exists:
 
 The advanced version is **safe code end to end**: no `unsafe`, no raw pointers,
 no manual `free`. The one place where the programmer takes control is in the
-*type annotation* (`Map<&Text, Int, FxHasher>`) and the `region` block, and those
+*type annotation* (`Map<Text, Int, FxHasher>`) and the `region` block, and those
 are checked. That is the design's answer to "performance requires abandoning the
-language's model": it does not. It requires saying where memory comes from.
+language's model": it does not. It requires saying where memory comes from. Both
+constructs are design-only in the reference interpreter.
 
 The code is a single function on purpose. A reusable version that **returns**
 arena data must name both regions in its signature (`fn count<'a, 'r>(bytes:
-&[u8]@'a, arena: Region@'r) -> Map<&Text@'a, Int>@'r`), which is exactly what
+view List<u8>@'a, arena: Region@'r) -> Map<Text, Int>@'r`), which is exactly what
 [17.10](17-examples.md#1710-error-handling) shows for a borrowed view. Keeping
 the arena local to `main` keeps the example honest and short; the region label on
 the block is the only annotation the compiler needs.
@@ -272,7 +276,7 @@ types, not as promises.**
 ## 18.5 What would falsify this chapter
 
 If, in the prototype, the level-3 version required `unsafe` for the common case,
-or its annotations leaked into level-1 code (forcing a beginner to write `&Text`
+or its annotations leaked into level-1 code (forcing a beginner to write `view Text`
 or `arena`), then the three-level thesis would be wrong. The measurements are
 defined in [00 §0.9](00-vision.md#09-what-would-make-this-design-wrong):
 

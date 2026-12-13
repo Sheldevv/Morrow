@@ -1,0 +1,22 @@
+// Sum types and exhaustive matching.
+enum Shape {
+    Circle(radius: Float)
+    Rect { width: Float, height: Float }
+}
+
+fn area(shape: &Shape) -> Float {
+    return match shape {
+        .Circle(radius) => 3.14159 * radius * radius
+        .Rect { width, height } => width * height
+    }
+}
+
+fn main() {
+    let shapes: List<Shape> = List.of(
+        Shape.Circle(1.0),
+        Shape.Rect { width: 2.0, height: 3.0 }
+    )
+    for shape in shapes {
+        print("{area(shape):.2}")
+    }
+}
