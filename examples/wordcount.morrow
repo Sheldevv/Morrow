@@ -13,5 +13,5 @@ fn main(fs: Fs) throws IOError {
     let text = fs.readText("examples/words.txt")?
     let counts = countWords(text)
     print("distinct words: {counts.len()}")
-    print("morrow appears {(counts.get("morrow") ?? 0)} times")
+    print("morrow appears {counts.get("morrow") ?? 0} times")
 }
