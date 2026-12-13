@@ -4,7 +4,7 @@ enum Shape {
     Rect { width: Float, height: Float }
 }
 
-fn area(shape: &Shape) -> Float {
+fn area(shape: Shape) -> Float {
     return match shape {
         .Circle(radius) => 3.14159 * radius * radius
         .Rect { width, height } => width * height
@@ -12,10 +12,10 @@ fn area(shape: &Shape) -> Float {
 }
 
 fn main() {
-    let shapes: List<Shape> = List.of(
+    let shapes = [
         Shape.Circle(1.0),
         Shape.Rect { width: 2.0, height: 3.0 }
-    )
+    ]
     for shape in shapes {
         print("{area(shape):.2}")
     }

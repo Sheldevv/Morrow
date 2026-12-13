@@ -1,10 +1,10 @@
-// Read a file through the `Fs` capability and count words in a map.
-fn countWords(text: view Text) -> Map<Text, Int> {
-    var counts: Map<Text, Int> = {}
+// Read a file through the `Fs` capability and count words.
+fn countWords(text: &Text) -> Map<Text, Int> {
+    var counts: Map<Text, Int> = Map.new()
     for word in text.splitWhitespace() {
         let clean = word.trim().toLower()
         if clean.len() == 0 { continue }
-        counts[clean] = (counts.get(clean) ?? 0) + 1
+        counts.insert(clean, (counts.get(clean) ?? 0) + 1)
     }
     return counts
 }

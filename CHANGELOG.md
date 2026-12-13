@@ -4,6 +4,23 @@
 
 No compiler change. Documents only.
 
+### Revision 2 — correction pass
+
+- Object literals are always records, so quoted and unquoted keys no longer
+  change the type. Maps use the explicit `map { ... }` literal.
+- `type` stays nominal. Anonymous object shapes are structural and convert to a
+  declared type only when the field sets match exactly.
+- JSON object lookup returns `Option`, so a missing key and an explicit null
+  stay different. Typed accessors and a strict `require` were added.
+- JSON numbers keep their exact lexeme instead of becoming `Float`.
+- `Option` encodes as null by default; omission is opt-in per field.
+- The grammar delta is complete, with no undefined production. Pipeline and
+  eager-collection semantics are defined.
+- `examples/` is back to the runnable v0.1 programs. The proposed programs live
+  in `examples/proposed/` and are labelled as proposals.
+- The test count in `IMPLEMENTATION_STATUS.md` now matches a real run: 58
+  passed, 0 failed.
+
 ### Added
 
 - `SYNTAX-REDESIGN.md`: three syntax directions, an evaluation, a recommended
