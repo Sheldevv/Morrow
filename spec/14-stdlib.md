@@ -3,6 +3,13 @@
 Status: **normative** for the tier boundaries and the rules; **design sketch** for
 individual APIs, which are not frozen and are marked as such in `morrow doc`.
 
+**Implementation status.** The reference interpreter implements a small but real
+subset of this chapter: `List`, `Map`, `Text`, `Option`, `Result`, `Json`, and
+the `Fs`, `Args` and `Clock` capabilities. Everything else below is a design
+sketch. When this chapter and
+[IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md) disagree, the status file
+is correct for the reference implementation.
+
 ## 14.1 Four tiers, one rule each
 
 | Tier | Ships with | Stability | Rule for inclusion |
@@ -31,11 +38,11 @@ kernels, bootloaders, and freestanding embedded.
 | `core.cmp` | `Eq`, `Ord`, `PartialOrd`, `Ordering` |
 | `core.hash` | `Hasher`, `Hash`, the default SipHash-1-3 |
 | `core.num` | integer/float traits, checked/wrapping/saturating ops, `NonZero` |
-| `core.text` | `Text` view operations: `len`, `chars`, `bytes`, `split`, `splitWhitespace`, `wordSpans` (on `&[u8]`), `lines`, `trim`, `toLower`, `parse`, `find`, `startsWith`, `replace`, comparisons, `TextBuilder` over a caller buffer |
+| `core.text` | `Text` view operations: `len`, `chars`, `bytes`, `split`, `splitWhitespace`, `wordSpans` (on `view [u8]`), `lines`, `trim`, `toLower`, `parse`, `find`, `startsWith`, `replace`, comparisons, `TextBuilder` over a caller buffer |
 | `core.mem` | `sizeOf`, `alignOf`, `swap`, `replace`, `take`, `MaybeUninit` |
 | `core.ptr` | `Ptr`, `MutPtr`, `NonNull`, pointer arithmetic (unsafe) |
 | `core.fmt` | `Display`, `Debug`, the interpolation machinery |
-| `core.slice` | `&[T]`, `mut [T]`, sorting, searching, chunking |
+| `core.slice` | `view [T]`, `mut [T]`, sorting, searching, chunking |
 | `core.array` | `[T; N]` operations, `zip`, `map` |
 | `core.async` | nothing (no tasks in `core`) |
 
@@ -48,10 +55,10 @@ without a heap.
 | Module | Contents | Notes |
 |---|---|---|
 | `alloc.list` | `List<T>`; constructors `new`, `of`, `withCapacity`, `zeros`, `in(allocator)`; `push`, `pop`, `insert`, `remove`, `retain`, `len`, `view(range)`, `viewMut(range)`, `splitMut(n)`, `take(n) -> &[T]`, `sort`, `sorted`, `sortBy`, `sortByDescending`, `join`, `enumerate` | COW, region-parametric |
-| `alloc.map` | `Map<K, V, H = DefaultHasher>`, `Set<T>`; `get`, `getOrInsert` (returns a write view), `update(key, default, f)`, `entries()` yielding `Entry { key: &K, value: &V }` | hash, insertion order unspecified outside determinism mode |
+| `alloc.map` | `Map<K, V, H = DefaultHasher>`, `Set<T>`; `get`, `getOrInsert` (returns a write view), `update(key, default, f)`, `entries()` yielding `Entry { key: view K, value: view V }` | hash, insertion order unspecified outside determinism mode |
 | `alloc.sorted` | `SortedMap`, `SortedSet`, `BTree` | deterministic iteration |
 | `alloc.text` | owning `Text`, `TextBuilder` | UTF-8, no integer indexing |
-| `alloc.boxed` | `Box<T>`; `new`, `get -> &T`, `getMut -> mut T`, `take -> T` (no implicit deref) | unique heap value |
+| `alloc.boxed` | `Box<T>`; `new`, `get -> view T`, `getMut -> mut T`, `take -> T` (no implicit deref) | unique heap value |
 | `alloc.rc` | `Rc<T>`, `Weak<T>` | refcount, single thread |
 | `alloc.shared` | `Shared<T>` | GC, `NoObservableDrop` |
 | `alloc.arena` | `Region`, `SyncRegion` | bump allocation |
@@ -72,8 +79,8 @@ capability as a parameter; none uses a global.
 | `std.net` | `TcpListener`, `TcpStream`, `UdpSocket`, `resolve` | `Net` |
 | `std.http` | `Client` (pooling, TLS, redirects, timeouts), `Server` primitives (routing is a package) | `Net` + a `Tls` config |
 | `std.tls` | TLS 1.3 client/server, certificate verification | `Net` + `TrustStore` |
-| `std.json` | `Value`, `parse`, `encode`, `@derive(Json)`, streaming, zero-copy views | none |
-| `std.toml` | `Value`, `parse`, `encode`, `@derive(Toml)` | none |
+| `std.json` | `Json`, `Json.parse`, `Json.stringify`, `Json.encode`, `Json.decode<T>`, typed accessors, `Json.Null` | none |
+| `std.toml` | `Toml`, `parse`, `encode` | none |
 | `std.time` | `Instant`, `Duration`, `DateTime`, calendars, formatting/parsing | `Clock` for `now` |
 | `std.sync` | `Mutex`, `RwLock`, `Once`, `Semaphore`, `Barrier`, `Atomic*`, `Lazy` | none |
 | `std.thread` | `Thread`, `pool`, `pin`, `yield` | `Threads` |
@@ -135,32 +142,104 @@ Deliberately **not** in `std`:
 JSON is in `std` because every program that talks to a network needs it, and
 because a hand-rolled parser is a security bug waiting to happen.
 
+There is **one public JSON type: `Json`**. The internal representation is not
+part of the API. `Json` is a dynamic value, and a *typed boundary* turns it into
+a record or back.
+
 ```morrow
-@derive(Json)
 type User = {
-    id: Int,
-    @json(name: "display_name")
     name: Text,
-    email: Option<Text> = .None,
+    age: Int,
+    email: Text? = .None
 }
 
-let user = json.decode(text, User)?            // typed, checked, one pass
-let value = json.parse(text)?                  // dynamic: Value, zero-copy views
-let name = value.field("display_name")?.asText() ?? "anonymous"
-let encoded = json.encode(user, pretty: true)?
+fn main() throws JsonError {
+    let text = "\{ \"name\": \"Ada\", \"age\": 36 \}"
+
+    // Dynamic access: parsing returns Result, indexing returns Option.
+    let data = Json.parse(text)?
+    let name = data.text("name") ?? "anonymous"
+    print(name)
+    print(data.has("email"))
+
+    // Typed access: the field types drive the conversion.
+    let user = Json.decode<User>(text)?
+    let email = user.email ?? "none"
+    print("{user.name} {user.age} {email}")
+
+    // Encoding writes a value back to text.
+    print(Json.encode(user)?)
+    print(Json.stringify(data, pretty: true)?)
+}
 ```
 
-- `json.decode` is a pull parser over the input bytes, allocating only what the
-  target type needs. Unknown fields are an error unless the type is marked
-  `@json(ignoreUnknown)`.
-- `json.parse` produces a `Value` that borrows from the input (`&Text` views), so
-  it is O(n) with no per-string allocation.
-- Numbers: integers that do not fit `i64` become `f64` only if the target type is
-  a float; otherwise a `NumberOutOfRange` error. There is no silent precision
-  loss.
-- Duplicate keys are an error by default (configurable).
-- Depth is limited (default 128) to prevent stack exhaustion; the limit is a
-  parameter, and exceeding it is an error, not a crash.
+### The API
+
+| Call | Type | Meaning |
+|---|---|---|
+| `Json.parse(text)` | `Result<Json, JsonError>` | parse JSON text into a dynamic value |
+| `Json.stringify(value, pretty: Bool = false)` | `Result<Text, JsonError>` | write a value as compact or pretty text |
+| `Json.encode(value)` | `Result<Text, JsonError>` | the same encoder under an explicit name |
+| `Json.decode<T>(text)` | `Result<T, JsonError>` | parse and convert to the static type `T` |
+| `json[key]` | `Option<Json>` | index by text or integer |
+| `json.has(key)` | `Bool` | true when the key exists, even if its value is null |
+| `json.text(key)`, `int`, `float`, `bool`, `array`, `object` | `Option<...>` | typed field lookup |
+| `json.at(key)`, `json.require(key)` | `Option<Json>`, `Result<Json, JsonError>` | dynamic lookup and required lookup |
+| `json.asText()`, `asInt()`, `asFloat()`, `asBool()`, `asArray()`, `asObject()` | `Option<...>` | convert the value itself |
+| `json.len()` | `Int` | length of an array, object or text |
+
+`Json.Null` is the explicit JSON null. It is a value, not the absence of a
+value.
+
+### Missing key versus explicit null
+
+```morrow
+let present = Json.parse("\{ \"nick\": null \}")?
+let absent = Json.parse("\{ \}")?
+
+present["nick"]     // .Some(Json.Null)
+absent["nick"]      // .None
+present.has("nick") // true
+absent.has("nick")  // false
+```
+
+`Option<Json>` keeps the two cases apart. A beginner can use `??` or a match;
+the typed accessors keep the common case short.
+
+### Numbers keep their lexeme
+
+A JSON number is stored as the text that appeared in the input. `Json.stringify`
+writes it back unchanged, so an integer larger than `i64` survives a round trip.
+`asInt`/`int` accept only an exact integer that fits; `asFloat`/`float` convert
+explicitly. A plain `Float` writes one decimal place when it is integral
+(`1.0`, not `1`).
+
+### Option and record fields
+
+Encoding follows one rule set, and decoding is symmetric:
+
+- A **record field** whose value is `Option.None` is **omitted**.
+- `Some(Json.Null)` is written as `null`; it is not omitted.
+- A **standalone** `Option.None` is written as `null`.
+- A `Json?` field keeps `null` as `Some(Json.Null)` when decoded.
+- A missing field with an `Option` type decodes to `.None`; a missing required
+  field is a `JsonError`.
+- An explicit `null` decodes to `.None` for an ordinary `Option<T>`, and to
+  `Some(Json.Null)` for `Json?`.
+- `Option<Option<T>>` is rejected: one spelling of absence is enough.
+
+### Limits and errors
+
+- Unknown fields in the input are ignored when decoding into a record, so a
+  service can add fields without breaking clients.
+- A wrong type, a missing required field, or invalid JSON returns
+  `JsonError`; `?` propagates it and `catch` handles it.
+- Duplicate keys use the first value in the reference interpreter. The final
+  specification will make this an error by default.
+- The reference interpreter has no depth limit yet; the final runtime will use a
+  bounded depth (default 128) and return an error, not crash.
+- `@derive(Json)` and renamed fields are design-only; write an explicit record
+  type and use `Json.decode<T>`.
 
 ## 14.7 Stability and size
 

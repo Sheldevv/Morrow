@@ -1,14 +1,15 @@
 # 01 — Syntax
 
-Status: **normative** for v0.1. The companion EBNF is
+Status: **normative** for the redesigned syntax. The companion EBNF is
 [grammar.ebnf](grammar.ebnf). Where this chapter and the grammar disagree, the
 grammar is the tie-breaker for parsing questions and this chapter is the
-tie-breaker for meaning.
+tie-breaker for meaning. `&T` and `..<` are accepted only as legacy v0.1
+spellings; new code uses `view T`, `T?` and `..`.
 
-> **Design proposal.** [SYNTAX-REDESIGN.md](../SYNTAX-REDESIGN.md) recommends a
-> different surface syntax: `view T` instead of `&T`, JSON-shaped data literals,
-> structural records, a first-class `Json` type, `T?` and `0..n`. It is not
-> adopted and this chapter is unchanged.
+[SYNTAX-REDESIGN.md](../SYNTAX-REDESIGN.md) holds the rationale for the change.
+[IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md) says which parts the
+reference compiler implements today; this chapter describes the language the
+compiler is converging on and marks design-only parts where they appear.
 
 ## 1.1 Source form
 
@@ -108,7 +109,7 @@ b"bytes" b"\x00\xff"
   is no separate `format!` macro language.
 - Raw strings `r"..."` take no escapes and no interpolation. Multi-line strings
   strip the common indentation of the closing delimiter.
-- Byte strings have type `&[u8; N]` and are used for FFI and binary protocols.
+- Byte strings have type `view [u8; N]` and are used for FFI and binary protocols.
 
 ### 1.2 Keywords
 
@@ -120,12 +121,12 @@ dyn     else     enum     ensures   extend    extern    false    fn
 for     if       in       is        let       loop      match    move
 mut     pub      pure     region    requires  return    scope    self
 Self    spawn    static   throw     throws    trait     true     type
-unsafe  use      var      where     while     Any       Unit
+unsafe  use      var      where     while     Unit
 ```
 
-`Any` and `Unit` are ordinary names in the type namespace, listed here only
-because they are predeclared. There are 47 reserved words; the language has no
-contextual keywords.
+`Unit` is an ordinary name in the type namespace, listed here only because it is
+predeclared. `Json` is a predeclared nominal type, not a keyword. There are 46
+reserved words; the language has no contextual keywords.
 
 Not in the language, by design: `class`, `interface`, `struct`, `record`,
 `async`, `await`, `yield`, `null`, `nil`, `try`, `finally`, `macro`, `impl`,
@@ -146,8 +147,8 @@ what is stated:
 |---|---|---|
 | `print<T: Display>(value: T)` | writes `value` and a newline to stdout | `app`, `script`, `wasm` (with stdout imported) |
 | `eprintln<T: Display>(value: T)` | writes `value` and a newline to stderr | same as `print` |
-| `panic(message: &Text) -> Never` | aborts or unwinds ([04 §4.5](04-errors.md#45-panic-bugs-not-failures)) | all, but forbidden in `realtime` |
-| `assert(condition: Bool, message: &Text)` | panics when false | same as `panic` |
+| `panic(message: view Text) -> Never` | aborts or unwinds ([04 §4.5](04-errors.md#45-panic-bugs-not-failures)) | all, but forbidden in `realtime` |
+| `assert(condition: Bool, message: view Text)` | panics when false | same as `panic` |
 
 Everything else comes from `core`, `alloc` or `std`. There are no other
 implicitly imported names, and no prelude that changes between editions.
@@ -174,7 +175,7 @@ fn distance(a: Point, b: Point) -> Float {
 
 fn square(x: Float) -> Float = x * x
 
-pub fn parsePort(text: &Text) -> Port throws ParseError {
+pub fn parsePort(text: view Text) -> Port throws ParseError {
     let n = Int.parse(text.trim())?
     if n < 1 || n > 65535 { throw ParseError("port out of range") }
     return Port(n)
@@ -225,11 +226,19 @@ type Metres = distinct Float
 
 // 3. Alias: no new type, only another name.
 type Handler = fn(Request) -> Response
-type Predicate<T> = fn(&T) -> Bool
+type Predicate<T> = fn(view T) -> Bool
 ```
 
-- `{ }` after `=` declares a product type. Fields are separated by newlines or
-  commas. `pub` marks a field visible outside the module; default is private.
+- `{ }` after `=` declares a **nominal** product type. Fields are separated by
+  newlines or commas. `pub` marks a field visible outside the module; default is
+  private.
+- A record literal with no declared type, such as `{ x: 1, y: 2 }`, has an
+  **anonymous structural record type**. It converts to a declared product type
+  only at a typed boundary and only when the field sets and field types match
+  exactly. The conversion creates the nominal value; it is not a cast, and the
+  anonymous value never gains nominal identity on its own.
+- `T?` is the readable spelling of `Option<T>`: `let port: Int? = .None`.
+  `Option<Option<T>>` is rejected instead of collapsing two absences into one.
 - `distinct T` declares a newtype with the same representation as `T` and no
   implicit conversion in either direction. `UserId(3)` constructs it **only
   inside the defining module**; other modules use a declared constructor. This
@@ -250,23 +259,33 @@ pub enum Shape {
 ```
 
 Variants are namespaced: `Shape.Circle(1.0)` in expression position, `.Circle(r)`
-when the expected type is known (in a `match` arm, or a typed `let`). Payloads
-are either positional with names for documentation, or named fields. Commas are
-optional between variants and required between inline fields.
+when the expected type is known (in a `match` arm, or a typed `let`).
+
+A payload has two forms:
+
+- **Positional**: `Code(Int, Text)`, constructed `Message.Code(7, "seven")` and
+  matched `.Code(number, label)`. A name in parentheses such as
+  `Circle(radius: Float)` documents a positional field and is matched by
+  position or by that name.
+- **Named**: `User { name: Text, age: Int }`, constructed
+  `Message.User { name: "Ada", age: 36 }` and matched
+  `.User { name, age }`.
+
+Commas are optional between variants and required between inline fields.
 
 ### Traits
 
 ```morrow
 pub trait Shape {
-    fn area(self: &Self) -> Float
-    fn perimeter(self: &Self) -> Float
-    fn describe(self: &Self) -> Text { "a shape with area {self.area():.2}" }
+    fn area(self: view Self) -> Float
+    fn perimeter(self: view Self) -> Float
+    fn describe(self: view Self) -> Text { "a shape with area {self.area():.2}" }
 }
 
 pub trait Repository {
     type Entity
     const VERSION: Int = 1
-    fn find(self: &Self, id: Int) -> Option<Self.Entity>
+    fn find(self: view Self, id: Int) -> Option<Self.Entity>
     fn save(self: mut Self, entity: Self.Entity) throws StoreError
 }
 ```
@@ -278,7 +297,7 @@ constants. They hold no fields. See [05](05-objects.md).
 
 ```morrow
 extend Point {
-    fn length(self: &Point) -> Float = (self.x * self.x + self.y * self.y).sqrt()
+    fn length(self: view Point) -> Float = (self.x * self.x + self.y * self.y).sqrt()
     fn shift(self: mut Point, dx: Float, dy: Float) {
         self.x += dx
         self.y += dy
@@ -286,8 +305,8 @@ extend Point {
 }
 
 extend Circle : Shape {
-    fn area(self: &Circle) -> Float = 3.14159 * self.radius * self.radius
-    fn perimeter(self: &Circle) -> Float = 6.28318 * self.radius
+    fn area(self: view Circle) -> Float = 3.14159 * self.radius * self.radius
+    fn perimeter(self: view Circle) -> Float = 6.28318 * self.radius
 }
 ```
 
@@ -394,17 +413,19 @@ this way triggers `unused-value` lint unless prefixed with `_ =`.
 42                  // Int, or the integer type required by context
 "text"              // Text
 'c'                 // Char
-b"bytes"            // &[u8; 5]
+b"bytes"            // immutable byte string
 (1, "two")          // tuple
-[1, 2, 3]           // [Int; 3] if the expected type is an array, else List<Int>
+[1, 2, 3]           // List<Int>, or [Int; 3] when the expected type is an array
 [0u8; 1024]         // [u8; 1024], repeated value
-List.of(1, 2)
-Map.of("a": 1, "b": 2)
-Set.of(1, 2, 3)
+{ name: "Ada", age: 36 }        // anonymous record, fields may differ in type
+map { "a": 1, "b": 2 }          // Map<Text, Int>
 ```
 
-There is no empty literal syntax for a generic container: `List.new()` needs an
-expected type (`let xs: List<Int> = List.new()`), and the diagnostic says so.
+Object literals use `key: value` or `"key": value`; the quotes are only a
+spelling and do not change the kind of value. A record is not a map: use `map {
+... }` when the key is computed at run time. `{}`, `map {}` and `[]` are valid
+empty literals, but they need an expected type; the diagnostic is `cannot infer
+type` with a fix-it that adds the annotation.
 
 ### Calls, fields, methods
 
@@ -414,7 +435,7 @@ user.name
 items.len()
 items.push(3)
 matrix[0, 1]                  // multi-dimensional index, one Index impl
-text.view(0..<5)              // read view of a range
+text.view(0..5)              // read view of a range (design-only; see 03)
 Config.parse(text)
 Shape.Circle(1.0)
 ```
@@ -425,14 +446,16 @@ Shape.Circle(1.0)
   deprecation period ([20 §20.3](20-evolution.md#203-semver-for-a-language-with-effects)).
 - Default parameter values are allowed: `fn connect(host: Text, port: Int = 80)`.
 - Variadic parameters: `fn log(level: Level, parts: ...Text)`. A `...T`
-  parameter MUST be last and is typed `&[T]` inside the body. Only one variadic
+  parameter MUST be last and is typed `List<T>` inside the body. Only one variadic
   parameter is allowed and it cannot be combined with a default.
 - No positional-after-named, no argument reordering, no overload sets. A name
   resolves to exactly one function.
 
-**Explicit type arguments are never written at a call site** (`Map<Text, Int>.new()`
-is not syntax). Inference runs from the expected type, so the idiom is a typed
-binding:
+**Explicit type arguments are written only on a call whose path starts with a
+type name**, and only where the API needs them: `Json.decode<User>(text)`,
+`List<Int>.new()`. `Map<Text, Int>.new()` is also accepted because `Map` starts
+with a type name. A lowercase name followed by `<` is always a comparison, so the
+idiom for a value is still a typed binding:
 
 ```morrow
 let scores: Map<Text, Int> = Map.new()
@@ -444,10 +467,32 @@ fix-it inserts the annotation on the binding. This is the same rule that keeps
 parsing unambiguous: `<` after a name in expression position is always
 comparison, never a type argument.
 
+### Pipelines
+
+`|>` passes the value on its left as the **first** argument of the call on its
+right. The right side is a call target, not an arbitrary expression.
+
+```morrow
+let total = values |> sum                 // sum(values)
+let positive = values |> filter(|v| v > 0)
+print(total |> double)                     // double(total)
+
+let labelled = values
+    |> normalize(1)
+    |> join(", ")
+```
+
+The steps run left to right, one at a time, and collection calls are eager. The
+pipeline does not unwrap a `Result`; write `value |> parse catch (e) { ... }` or
+`(value |> parse)?`. Method form inserts after the receiver:
+`x |> obj.m(a)` is `obj.m(x, a)`. A bare `x |> f` is allowed; its meaning is
+`f(x)`.
+
 ### Operators
 
 Precedence, tightest first. All binary operators are left-associative except
-`??` (right) and `..<`/`..=` (non-associative, cannot chain).
+`??` (right) and `..`/`..=` (non-associative, cannot chain). `|>` is
+left-associative and binds tighter than `catch` and looser than `??`.
 
 | Level | Operators | Notes |
 |---|---|---|
@@ -460,16 +505,17 @@ Precedence, tightest first. All binary operators are left-associative except
 | 7 | `&` | bitwise and |
 | 8 | `^` | bitwise xor |
 | 9 | `\|` | bitwise or |
-| 10 | `..<` `..=` | range; non-associative |
-| 11 | `==` `!=` `<` `<=` `>` `>=` `is` | non-associative: `a < b < c` is an error |
+| 10 | `..` `..=` | range; non-associative |
+| 11 | `==` `!=` `<` `<=` `>` `>=` | non-associative: `a < b < c` is an error |
 | 12 | `&&` | short-circuits |
 | 13 | `\|\|` | short-circuits |
 | 14 | `??` | `Option` default, right-associative |
-| 15 | `catch` | postfix on an expression or block |
+| 15 | `\|>` | pipeline, left-associative; right side is a call target |
+| 16 | `catch` | postfix on an expression or block |
 
 Assignment is not an operator; `=` and its compounds are statements at the
-lowest level. There is no comma operator, no ternary `?:`, no pipe, no
-user-defined precedence.
+lowest level. There is no comma operator, no ternary `?:`, and no user-defined
+precedence.
 
 `&`, `^`, `|` are unambiguous because unary `&` does not exist: you never take
 the address of a value with an operator. Views are created by type ascription or
@@ -485,7 +531,7 @@ while let .Some(item) = queue.pop() { consume(item) }
 
 for item in items { ... }
 for (index, item) in items.enumerate() { ... }
-for i in 0..<items.len() { ... }
+for i in 0..items.len() { ... }
 for i in 0..=10 { ... }
 
 loop {
@@ -501,7 +547,8 @@ loop {
 }
 ```
 
-- `0..<n` is half-open, `0..=n` is inclusive. Two forms, no `..`, no `step`.
+- `0..n` is exclusive, `0..=n` is inclusive. Two forms, no `step`. `..<` is
+  accepted as a legacy spelling of `..` and the formatter rewrites it.
   Iterating a range of integers is the only C-style loop the language has.
 - Labels are written `'name:` and used as `break 'name` / `continue 'name`.
 - `loop` may `break value`; its type is the type of that value.
@@ -546,7 +593,7 @@ items.filter(|x| x > 0).map(|x| x * x)
 let description = match event {
     .KeyPress { key: 'q', modifiers } if modifiers.ctrl => "quit"
     .KeyPress { key, .. } => "key {key}"
-    .MouseMove { x: 0..<10, y } => "left edge at {y}"
+    .MouseMove { x: 0..10, y } => "left edge at {y}"
     .MouseMove { .. } => "elsewhere"
     .Quit => "bye"
 }
@@ -574,28 +621,29 @@ pattern = "_"
 
 - Matching MUST be exhaustive. Missing arms are a compile error that lists them;
   the fix-it inserts the missing patterns.
-- `..` in struct patterns ignores remaining fields; in slice patterns it binds
-  the rest as a `&[T]` (or `List<T>` when matching an owned list).
+- `..` in record patterns ignores remaining fields; in list patterns it binds
+  the rest as a `List<T>`.
 - Guards are `if expr` after the pattern. A guarded arm does not count toward
   exhaustiveness.
-- `match` on `Bool`, integers, enums, tuples, product types, slices and `Text`
+- `match` on `Bool`, integers, enums, tuples, records, lists and `Text`
   is allowed. On `Text`, matching is exact string comparison, not regex.
 - Bindings in patterns are immutable. To mutate, bind with `mut` prefix is
   **not** allowed in patterns; use `var` bindings before the match or bind and
-  copy.
+  copy. Iterating a collection binds an immutable copy of each element, so
+  `for item in items { item.value += 1 }` changes only the copy. To change an
+  element, assign through its place: `items[0].value += 1`.
 
-### Ranges, indexing and slicing
+### Ranges and indexing
 
 ```morrow
-let slice = list.view(1..<4)     // &[T] element range, no copy
-let head = text.view(0..<3)      // &Text, fails if the boundary splits a char
-let tail = list.view(1..=4)
-let byIndex = list[0]            // checks bounds, panics with the length in the message
+let first = list[0]             // bounds checked, panics with the length in the message
+let maybe = list.get(0)         // Option<T>, no panic
+for i in 1..list.len() { print(list[i]) }
 ```
 
-`view(range)` returns a view (`&[T]`, `&Text`) and never copies. Indices may be
-any integer type; bounds are checked against the length. `len()` returns `Int`,
-so `list[i]` with an `Int` is idiomatic.
+An index must be `Int`; bounds are checked against the length. `len()` returns
+`Int`, so `list[i]` is idiomatic. A range is a value for `for` loops; slice
+views over a range are design-only and are not part of the implemented syntax.
 
 ### Error propagation and catching
 
@@ -611,8 +659,11 @@ let page = http.get(url, net) catch (e) { retry(url)? }
 - `expr catch (binding) { ... }` catches any error from `expr`. The binding's
   type is the error set of `expr`. To narrow, `match` inside the block:
   `catch (e) { match e { .Timeout => ..., ... } }`. There is no typed catch arm.
-- `catch` binds looser than `??`, so `x() catch (e) { d } ?? fallback` parses as
-  `(x() catch (e) { d }) ?? fallback`.
+- `catch` binds looser than `|>` and `??`, so `x() catch (e) { d } ?? fallback`
+  parses as `(x() catch (e) { d }) ?? fallback`, and `x |> parse catch (e) { d }`
+  parses as `(x |> parse) catch (e) { d }`.
+- `catch` handles a thrown error and a `Result` value alike, so a `throws`
+  function and a `Result`-returning function are handled the same way.
 
 ## 1.6 Methods and receivers
 
@@ -622,13 +673,13 @@ parameter name:
 
 | Receiver | Meaning | Call site |
 |---|---|---|
-| `self: &T` | read view: cannot mutate, callers may share | `x.m()` |
+| `self: view T` | read view: cannot mutate, callers may share | `x.m()` |
 | `self: mut T` | write view: exclusive access, may mutate | `x.m()` requires `x` to be a mutable place |
 | `self: T` | consuming: takes ownership | `x.m()` moves `x` |
 
 ```morrow
 extend Text {
-    fn len(self: &Text) -> Int
+    fn len(self: view Text) -> Int
     fn push(self: mut Text, ch: Char)
     fn intoBytes(self: Text) -> List<u8>
 }
@@ -668,7 +719,8 @@ fn peek(address: usize) -> u32 {
 
 ## 1.8 Optional indentation syntax
 
-Morrow MUST parse two surface forms into the same AST:
+The target design parses two surface forms into the same AST. The reference
+compiler implements the brace form only; the indent form below is design-only:
 
 - **Brace form** (default): blocks delimited by `{ }`.
 - **Indent form** (option): blocks opened by `:` at end of line and delimited by
@@ -718,9 +770,9 @@ and `--style braces` are lossless conversions of one AST. There are no
 indent-only constructs (`:` type ascription still exists; the transform only
 fires at end-of-line block headers).
 
-Status: **optional, experimental** until the formatter has two years of
-real-world round-trip tests. Both forms are normative for semantics; only the
-brace form is normative for the initial reference implementation's test suite.
+Status: **design-only**. The reference compiler parses the brace form only. The
+indent form is specified here so a future implementation has one semantics, not
+two; do not present it as working today.
 
 ## 1.9 Modules on disk
 

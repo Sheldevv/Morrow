@@ -3,10 +3,12 @@
 Status: **normative** except where marked unresolved. Rule identifiers (`T-1`,
 `T-2`, …) are referenced from later chapters and from compiler tests.
 
-> **Design proposal.** [SYNTAX-REDESIGN.md](../SYNTAX-REDESIGN.md) proposes
-> structural record types, `T?` as sugar for `Option<T>`, and a narrow
-> literal-only conversion to `Json`. It is not adopted, and the rules below are
-> unchanged.
+The redesigned type system is normative here: anonymous records are structural,
+`type` stays nominal, `T?` is `Option<T>`, and `Json` is a predeclared dynamic
+type. [SYNTAX-REDESIGN.md](../SYNTAX-REDESIGN.md) gives the rationale;
+[IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md) says which rules the
+reference compiler enforces today. Trait objects, regions and const generics
+remain design-only below and are marked where they appear.
 
 ## 2.1 What the type system is for
 
@@ -28,11 +30,12 @@ sets a hard budget for each:
 
 ```text
 Type ::= Int | UInt | i8..i128 | u8..u128 | isize | usize
-       | Float | f32 | f64 | Bool | Char | Text | Unit | Any | Never
+              | Float | f32 | f64 | Bool | Char | Text | Unit | Json | Never
        | [T; N]                      fixed array
-       | [T]                         slice (only behind a view)
+       | List<T> | Map<K, V>         generic collections
+       | { f: T, g: U }              anonymous structural record
        | (T, U, ...)                 tuple
-       | &T | mut T                  views
+       | view T | mut T              views
        | fn(T, ...) -> U [pure]      function pointer
        | dyn Trait (+ Auto)*         dynamic trait value
        | TypeName<Args>              nominal type
@@ -71,30 +74,46 @@ enum Shape { Circle(radius: Float), Rect { width: Float, height: Float } }
 
 Products are nominal and have value semantics. Sums are nominal, and the
 compiler guarantees an exhaustive match (`T-1`). A sum with one variant is the
-idiom for a newtype with a private constructor. There is no structural record
-type in the language; anonymous products are tuples, anonymous sums are `Any`
-or an enum you declare. Rationale: structural records make error messages
-enormous and make API evolution silent.
+idiom for a newtype with a private constructor.
+
+A record literal with no declared type has an **anonymous structural record
+type**: `{ x: 1, y: 2 }` has type `{ x: Int, y: Int }`. It has no name, no
+nominal identity and no implicit conversion to a nominal type. It converts only
+at a typed boundary (binding, argument, return, field) and only when the field
+sets and field types match exactly; the result is a value of the declared type,
+not a cast. A structural value can use an `extend` method when the method's
+receiver type has exactly the same fields. Nominal types keep their identity:
+`type Point = { x: Float, y: Float }` and `type Vec2 = { x: Float, y: Float }`
+are different types even though both accept the same literal.
 
 ### Arrays, slices, tuples
 
 - `[T; N]` is inline storage, fixed length, `N` a const expression. Arrays are
   `Copy` when `T` is.
-- `[T]` is an unsized slice type and MUST appear behind a view: `&[T]`,
-  `mut [T]`. A slice has a length; its bounds are checked at the access point.
+- `List<T>` is the growable collection. Views of collections are written
+  `view List<T>`; slices and range views are design-only.
 - Tuples are structural, up to 12 elements, and are for local plumbing only. A
   tuple in a public API is a lint (`public-tuple`): name the fields instead.
 
+### Option and `T?`
+
+`T?` is exactly `Option<T>`, the built-in sum type `Some(T) | None`.
+`Option<Option<T>>` is rejected with an error rather than silently collapsing
+two different absences. `??` supplies a default and is right-associative;
+`match` handles both variants when the two cases differ.
+
 ### Views
 
-`&T` is a read view; `mut T` is a write view. Both are [03](03-memory.md)'s
+`view T` is a read view; `mut T` is a write view. Both are [03](03-memory.md)'s
 subject. In the type system they matter because:
 
-- `&T` is `Copy` and **covariant** in `T`.
+- `view T` is `Copy` and **covariant** in `T`.
 - `mut T` is affine (not `Copy`) and **invariant** in `T`.
-- Views are the only types with a region bound; every other type is owned.
-- A view of a view collapses: `&&T` is not a type; the compiler normalises it to
-  `&T` (`T-2`). This removes a whole family of confusing signatures.
+- In the reference compiler a view is a parameter mode: `view T` forbids writes
+  through the parameter, `mut T` allows them and writes back to the caller. Full
+  region and lifetime checking is design-only (`03`), not implemented.
+- A view of a view is not a type; the compiler treats it as the same view
+  (`T-2`). This removes a whole family of confusing signatures.
 
 ### Function types
 
@@ -106,8 +125,8 @@ dyn Fn(Int) -> Int                       // boxed closure, one indirect call
 dyn Fn(Int) -> Int + Shareable           // boxed closure that may cross threads
 ```
 
-- `fn` types are `Copy`, compare to null? No: they are non-null; use
-  `Option<fn(..)>`.
+- `fn` types are `Copy` and never null; use `Option<fn(..)>` for an absent
+  callback.
 - A capture-free closure coerces to `fn`. A capturing closure coerces to
   `dyn Fn` by allocation, or is passed generically (`F: Fn(Int) -> Int`) with no
   allocation and static dispatch.
@@ -120,12 +139,12 @@ dyn Fn(Int) -> Int + Shareable           // boxed closure that may cross threads
 - Effects on function types: only `throws E` and `pure` may be written. All
   other effects are inferred and unified at the call site; see
   [07 §7.4](07-effects.md#74-inference-and-its-limits) for the limitation this
-  creates and why it is acceptable in v0.1.
+  creates and why it is acceptable in this version.
 
 ### Traits and dynamic dispatch
 
 ```morrow
-trait Draw { fn draw(self: &Self, canvas: mut Canvas) }
+trait Draw { fn draw(self: view Self, canvas: mut Canvas) }
 let shapes: List<dyn Draw> = ...
 ```
 
@@ -144,34 +163,31 @@ method returning `Self` by value, a method with `self: Self` receiver, or an
 associated constant used in a signature. Non-object-safe traits are still usable
 as bounds. The diagnostic names the method that blocks object safety.
 
-### `Any` and dynamic checking
+### `Json` and dynamic data
 
-`Any` is an opaque, boxed, dynamically typed value. It exists for exactly three
-jobs: JSON-shaped data, plugin boundaries, and the `script` profile REPL.
+`Json` is the one dynamic type. It holds a JSON value exactly: object, array,
+string, number, Boolean or null. It exists so JSON can be read and written
+without turning the whole language dynamic.
 
 ```morrow
-let value: Any = json.parse(text)?
-let name = value.field("name")?.asText() ?? "unknown"
-match value {
-    .Object(fields) => ...
-    _ => ...
-}
+let data = Json.parse(text)?
+let name = data.text("name") ?? "unknown"
+print(data.has("name"))
+let user = Json.decode<User>(text)?      // typed at the boundary
 ```
 
-- `Any` is available unless the profile forbids it (`realtime`, `embedded`,
-  `core`), because it requires allocation and runtime type information.
-- Downcasts are checked at run time and return `Option<T>`; there is no unchecked
-  downcast in safe code.
-- **Static code cannot silently degrade.** Passing `Any` where `Int` is expected
-  is a compile error, not a runtime failure. Gradual typing in Morrow is not a
-  spectrum; it is a boxed type with checked extraction. This preserves the
-  guarantee that code without `Any` in its signature has no dynamic type errors
-  (`T-5`).
+- Indexing a `Json` returns `Option<Json>`: a missing key is `.None`, and an
+  explicit JSON null is `.Some(Json.Null)`. That distinction is the whole point.
+- `text(key)`, `int(key)`, `float(key)`, `bool(key)`, `array(key)` and
+  `object(key)` return `Option<T>` and never throw on a wrong type.
+- Numbers are stored as their source lexeme, so a round trip does not round.
+  Convert explicitly with `asInt()` / `asFloat()` when arithmetic is needed.
+- **Static code cannot silently degrade.** Passing `Json` where `Int` is
+  expected is a compile error. `Json.decode<T>` is the checked boundary, and it
+  returns `Result<T, JsonError>`.
 
-Rationale for rejecting full gradual typing: the value of a static type system
-is that a signature is a *promise*. If a `Text` parameter can receive an `Any`
-that turns out to be an `Int`, the promise becomes a hope. Other languages
-accept that trade; Morrow does not.
+`Json` requires allocation on the heap in every profile that offers it. There is
+no public `Value` type; `Json` is the only name for dynamic data.
 
 ## 2.4 Inference
 
@@ -199,7 +215,7 @@ Rules:
 - **T-10.** Closures infer from the expected function type. A closure with no
   expected type must annotate its parameters.
 - **T-11.** No implicit numeric conversion in either direction, and no implicit
-  conversion between `Text` and `&Text` in a *generic* position (views are
+  conversion between `Text` and `view Text` in a *generic* position (views are
   inserted only at direct call boundaries). Both rules exist to keep inference
   and error messages tractable.
 - **T-12.** An interface file records every inferred type, so downstream
@@ -215,13 +231,13 @@ propagate through blocks; the type of a block is the type of its tail expression
 ## 2.5 Generics
 
 ```morrow
-fn largest<T: Ord>(items: &List<T>) -> Option<&T> { ... }
+fn largest<T: Ord>(items: view List<T>) -> Option<view T> { ... }
 
 type Cache<K: Hash + Eq, V> = { entries: Map<K, V>, capacity: usize }
 
 fn dot<const N: usize>(a: [f32; N], b: [f32; N]) -> f32 { ... }
 
-fn firstWord<'r>(text: &Text@'r) -> Option<&Text@'r> { ... }
+fn firstWord<'r>(text: view Text@'r) -> Option<view Text@'r> { ... }
 ```
 
 Three parameter kinds: type (`T`), const (`const N: usize`), region (`'r`).
@@ -239,7 +255,7 @@ Three parameter kinds: type (`T`), const (`const N: usize`), region (`'r`).
   [22](22-limitations.md#224-no-higher-kinded-types).
 - **T-16. No variance annotations.** User generic types are invariant in their
   parameters. Covariance is available where it is sound without annotation:
-  read views (`&T`), `dyn Trait` upcasting to a supertrait, and tuples of
+  read views (`view T`), `dyn Trait` upcasting to a supertrait, and tuples of
   covariant components. Invariance avoids the variance-annotation puzzle and the
   unsoundness of inferred variance across separate compilation.
 - **T-17. Coherence.** A conformance is legal only if the type or the trait is
@@ -263,20 +279,22 @@ Morrow's subtyping is intentionally small:
 | Rule | Statement |
 |---|---|
 | `S-1` | `T <: T` (reflexive) and transitive |
-| `S-2` | `&T <: &U` if `T <: U` (covariant read view) |
+| `S-2` | `view T <: view U` if `T <: U` (covariant read view) |
 | `S-3` | `mut T <: mut U` never, unless `T = U` (invariant write view) |
 | `S-4` | `dyn Sub <: dyn Super` for trait supertraits |
 | `S-5` | `fn(A) -> B <: fn(A') -> B'` when `A' <: A` and `B <: B'` (contravariant in arguments). Function pointers are not subtyped in practice; this rule exists for trait upcasting |
 | `S-6` | `Never <: T` for every `T` |
-| `S-7` | No numeric, array, `Text`, or `Any` subtyping; no implicit `T -> dyn Trait` coercion except at an explicit ascription or argument position with expected type `dyn Trait` |
-| `S-8` | `&[T; N] <: &[T]` and `mut [T; N] <: mut [T]` (array view to slice view, no copy) |
-| `S-9` | `&&T` normalises to `&T`; field access and method receivers dereference views automatically (no user code, no `Deref` trait) |
-| `S-10` | `fn(A) -> B throws E1 <: fn(A) -> B throws E2` when `E1 ⊆ E2` (a function that fails with fewer errors is usable where more are allowed); argument and return types follow `S-5` |
+| `S-7` | No numeric, collection, `Text` or `Json` subtyping; no implicit `T -> dyn Trait` coercion except at an explicit ascription or argument position with expected type `dyn Trait` |
+| `S-8` | `[T; N]` converts to `List<T>` only where a list is expected, by copying; no implicit array-to-slice view |
+| `S-9` | A view of a view is the same view; field access works through a view (no user code, no `Deref` trait) |
+| `S-10` | An anonymous record converts to a declared product type at a typed boundary when the field sets and types match exactly; the conversion is not a subtype relation |
+| `S-11` | `fn(A) -> B throws E1 <: fn(A) -> B throws E2` when `E1 ⊆ E2` (a function that fails with fewer errors is usable where more are allowed); argument and return types follow `S-5` |
 
-Values otherwise coerce by **view insertion only**: at a call, `T` becomes `&T`
-or `mut T` when the parameter asks for it, and `&[T; N]` becomes `&[T]` where a
-slice is expected. That is the entire implicit conversion set of the language,
-and it is visible in the LSP on hover.
+Values otherwise coerce by **view insertion only**: at a call, `T` becomes `view T`
+or `mut T` when the parameter asks for it. The exact-shape record conversion of
+`S-10` is the other implicit step, and it happens only at a typed boundary, never
+between two nominal types. That is the entire implicit conversion set of the
+language, and it is visible in the LSP on hover.
 
 ## 2.7 Numeric and text details that prevent real bugs
 
@@ -290,8 +308,8 @@ and it is visible in the LSP on hover.
   conversions that are provably lossless are allowed as `as` casts. Lossy casts
   require `.truncating()` / `.wrapping()` and produce the `lossy-cast` lint.
 - **`Text` is not indexable by integer.** `text[0]` is an error: it suggests
-  `text.view(0, 1)` (which returns `&Text` and fails cleanly on a char boundary)
-  or `text.chars().next()`. This prevents the classic UTF-8 slicing panic class.
+  `text.chars().next()` or a `for` loop over `text.chars()`. This prevents the
+  classic UTF-8 slicing panic class.
 - **`Map` iteration order is unspecified.** To get determinism, use
   `SortedMap` or `--deterministic` (which makes `Map` insertion-ordered and
   reproducible; [06 §6.7](06-concurrency.md#67-determinism)).
@@ -344,9 +362,9 @@ fn withdraw(self: mut Account, amount: Money) -> Money
 | Higher-kinded types | High | High | **Out** for v1 |
 | Dependent types | Very high | Very high | **Out** |
 | Refinements via contracts | Medium | Low | **In**, limited |
-| Full gradual typing | Low | High | **Out**; `Any` instead |
+| Full gradual typing | Low | High | **Out**; `Json` instead |
 | Row-polymorphic effects | Medium | Medium | **Partial** ([07](07-effects.md)) |
-| Structural typing | Low | High | **Out** |
+| Structural records | Low | Medium | **In**, anonymous only, exact conversion |
 | Variance annotations | Low | High | **Out** (invariance) |
 
 The rule that follows from this table: **when a feature makes the error message

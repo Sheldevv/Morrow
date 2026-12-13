@@ -39,6 +39,9 @@ enum Value {
     Bytes(Vec<u8>),
     List(Vec<Value>),
     Map(Vec<(Value, Value)>),
+    /// An object literal before it is known to be a declared record type.
+    Record(Vec<(String, Value)>),
+    Json(JsonValue),
     Tuple(Vec<Value>),
     Array(Vec<Value>),
     Range {
@@ -60,6 +63,18 @@ enum Value {
     Capability(String),
 }
 
+/// A JSON value that keeps numbers as their source text, so parsing never
+/// rounds (SYNTAX-REDESIGN.md §5.9).
+#[derive(Clone, Debug, PartialEq)]
+pub enum JsonValue {
+    Null,
+    Bool(bool),
+    Number(String),
+    Text(String),
+    Array(Vec<JsonValue>),
+    Object(Vec<(String, JsonValue)>),
+}
+
 #[derive(Debug)]
 struct ClosureValue {
     params: Vec<String>,
@@ -71,6 +86,8 @@ struct ClosureValue {
 enum Accessor {
     Field(String),
     Index(usize),
+    /// A map key, used by `m[key] = value`.
+    Key(Value),
 }
 
 #[derive(Clone, Debug)]
@@ -329,7 +346,43 @@ impl<'a> Interpreter<'a> {
     // Expressions
     // ------------------------------------------------------------------
 
+    /// Evaluate an expression and attach the declared type name when the
+    /// checker gave the expression a nominal record type. This is what makes
+    /// `let p: Point = { x: 3, y: 4 }` behave like `Point { x: 3, y: 4 }`.
     fn eval_expr(&mut self, expr: &Expr) -> Eval {
+        let value = self.eval_expr_raw(expr)?;
+        Ok(self.coerce_to_declared(value, expr.span.start))
+    }
+
+    fn coerce_to_declared(&self, value: Value, offset: usize) -> Value {
+        match self.types.get(&offset) {
+            Some(Ty::Named(name)) => match value {
+                Value::Record(fields) => {
+                    let ordered = match self.structs.get(name) {
+                        Some(decl) => decl
+                            .fields
+                            .iter()
+                            .filter_map(|field| {
+                                fields
+                                    .iter()
+                                    .find(|(name, _)| name == &field.name)
+                                    .map(|(_, value)| (field.name.clone(), value.clone()))
+                            })
+                            .collect(),
+                        None => fields,
+                    };
+                    Value::Struct {
+                        type_name: name.clone(),
+                        fields: ordered,
+                    }
+                }
+                value => value,
+            },
+            _ => value,
+        }
+    }
+
+    fn eval_expr_raw(&mut self, expr: &Expr) -> Eval {
         self.tick()?;
         match &expr.kind {
             ExprKind::Int(value) => Ok(Value::Int(*value)),
@@ -362,8 +415,32 @@ impl<'a> Interpreter<'a> {
                     .iter()
                     .map(|item| self.eval_expr(item))
                     .collect::<Result<Vec<_>, _>>()?;
-                Ok(Value::Array(values))
+                // A list literal is a `List`; the checker turns it into a fixed
+                // array only when the expected type asks for one, and both
+                // support the same element access.
+                Ok(Value::List(values))
             }
+            ExprKind::Object(fields) => {
+                let mut values = Vec::with_capacity(fields.len());
+                for (name, value) in fields {
+                    values.push((name.clone(), self.eval_expr(value)?));
+                }
+                Ok(Value::Record(values))
+            }
+            ExprKind::MapLit(entries) => {
+                let mut values = Vec::with_capacity(entries.len());
+                for (key, value) in entries {
+                    let key = self.eval_expr(key)?;
+                    let value = self.eval_expr(value)?;
+                    values.push((key, value));
+                }
+                Ok(Value::Map(values))
+            }
+            ExprKind::GenericCall {
+                path,
+                type_args,
+                args,
+            } => self.eval_generic_call(path, type_args, args, expr),
             ExprKind::Path(segments) => self.eval_path(segments),
             ExprKind::Variant { name, args } => {
                 let values = args
@@ -388,17 +465,14 @@ impl<'a> Interpreter<'a> {
             ExprKind::Index { base, index } => {
                 let base_value = self.eval_expr(base)?;
                 let index_value = self.eval_expr(index)?;
-                let index = match index_value {
-                    Value::Int(value) => value,
-                    other => {
-                        return Err(Signal::Panic(format!(
-                            "index must be Int, found {}",
-                            display_value(&other)
-                        )))
-                    }
-                };
                 match base_value {
                     Value::List(items) | Value::Array(items) | Value::Tuple(items) => {
+                        let Value::Int(index) = index_value else {
+                            return Err(Signal::Panic(format!(
+                                "index must be Int, found {}",
+                                display_value(&index_value)
+                            )));
+                        };
                         if index < 0 || index as usize >= items.len() {
                             return Err(Signal::Panic(format!(
                                 "index {index} is out of bounds for length {}",
@@ -406,6 +480,47 @@ impl<'a> Interpreter<'a> {
                             )));
                         }
                         Ok(items[index as usize].clone())
+                    }
+                    Value::Record(fields) | Value::Struct { fields, .. } => match &index_value {
+                        Value::Text(key) => fields
+                            .iter()
+                            .find(|(name, _)| name == key)
+                            .map(|(_, value)| value.clone())
+                            .ok_or_else(|| {
+                                Signal::Panic(format!("no field `{key}` on this record"))
+                            }),
+                        other => Err(Signal::Panic(format!(
+                            "a record key must be Text, found {}",
+                            display_value(other)
+                        ))),
+                    },
+                    Value::Map(entries) => match entries
+                        .iter()
+                        .find(|(key, _)| values_equal(key, &index_value))
+                        .map(|(_, value)| value.clone())
+                    {
+                        Some(value) => return Ok(some_value(value)),
+                        None => return Ok(none_value()),
+                    },
+                    Value::Json(json) => {
+                        let found = match (&json, &index_value) {
+                            (JsonValue::Object(fields), Value::Text(key)) => fields
+                                .iter()
+                                .find(|(name, _)| name == key)
+                                .map(|(_, value)| value.clone()),
+                            (JsonValue::Array(items), Value::Int(index)) => {
+                                if *index < 0 {
+                                    None
+                                } else {
+                                    items.get(*index as usize).cloned()
+                                }
+                            }
+                            _ => None,
+                        };
+                        Ok(match found {
+                            Some(value) => some_value(Value::Json(value)),
+                            None => none_value(),
+                        })
                     }
                     other => Err(Signal::Panic(format!(
                         "cannot index {}",
@@ -655,10 +770,9 @@ impl<'a> Interpreter<'a> {
                             Err(Signal::Error(value))
                         }
                     }
-                    other => Err(Signal::Panic(format!(
-                        "`?` needs a Result, found {}",
-                        display_value(other)
-                    ))),
+                    // A call declared `throws` hands back its plain value and
+                    // raises a signal on failure, so `?` has nothing to unwrap.
+                    other => Ok(other.clone()),
                 }
             }
             ExprKind::Catch {
@@ -666,6 +780,28 @@ impl<'a> Interpreter<'a> {
                 binding,
                 block,
             } => match self.eval_expr(inner) {
+                // `catch` handles both a thrown error and a `Result` value, so
+                // a call that returns `Result` reads the same way as `throws`.
+                Ok(Value::Enum {
+                    type_name,
+                    variant,
+                    fields,
+                }) if type_name == "Result" => {
+                    let payload = fields
+                        .into_iter()
+                        .next()
+                        .map(|(_, value)| value)
+                        .unwrap_or(Value::Unit);
+                    if variant == "Ok" {
+                        Ok(payload)
+                    } else {
+                        self.push_scope();
+                        self.declare(binding, payload);
+                        let result = self.eval_block(block);
+                        self.pop_scope();
+                        result
+                    }
+                }
                 Ok(value) => Ok(value),
                 Err(Signal::Error(error)) => {
                     self.push_scope();
@@ -706,6 +842,9 @@ impl<'a> Interpreter<'a> {
     }
 
     fn eval_path(&mut self, segments: &[String]) -> Eval {
+        if segments.len() == 2 && segments[0] == "Json" && segments[1] == "Null" {
+            return Ok(Value::Json(JsonValue::Null));
+        }
         if segments.len() == 1 {
             let name = &segments[0];
             if let Some(value) = self.lookup(name) {
@@ -808,6 +947,29 @@ impl<'a> Interpreter<'a> {
                 if segments.len() == 2 && segments[0] == "Map" && segments[1] == "new" {
                     return Ok(Value::Map(Vec::new()));
                 }
+                if segments.len() == 2 && segments[0] == "Json" && segments[1] == "parse" {
+                    let text = values.first().map(display_value).unwrap_or_default();
+                    return Ok(match parse_json(&text) {
+                        Ok(json) => ok_value(Value::Json(json)),
+                        Err(message) => json_error("InvalidSyntax", message),
+                    });
+                }
+                if segments.len() == 2 && segments[0] == "Json" && segments[1] == "stringify" {
+                    let json = match values.first() {
+                        Some(Value::Json(json)) => json.clone(),
+                        _ => JsonValue::Null,
+                    };
+                    let pretty = matches!(values.get(1), Some(Value::Bool(true)));
+                    let text = stringify_json(&json, pretty, 0);
+                    return Ok(ok_value(Value::Text(text)));
+                }
+                if segments.len() == 2 && segments[0] == "Json" && segments[1] == "encode" {
+                    let value = values.first().cloned().unwrap_or(Value::Unit);
+                    return Ok(match value_to_json(&value) {
+                        Ok(json) => ok_value(Value::Text(stringify_json(&json, false, 0))),
+                        Err(message) => json_error("NotSerializable", message),
+                    });
+                }
                 if segments.len() == 2 && segments[0] == "Int" && segments[1] == "parse" {
                     let text = values.first().map(display_value).unwrap_or_default();
                     return Ok(match text.trim().parse::<i64>() {
@@ -876,12 +1038,81 @@ impl<'a> Interpreter<'a> {
         result
     }
 
+    fn eval_generic_call(
+        &mut self,
+        path: &[String],
+        type_args: &[TypeExpr],
+        args: &[Arg],
+        _expr: &Expr,
+    ) -> Eval {
+        if path.len() == 2 && path[0] == "Json" && path[1] == "decode" {
+            let target = type_args
+                .first()
+                .and_then(type_expr_to_ty)
+                .unwrap_or(Ty::Unknown);
+            let mut values = Vec::with_capacity(args.len());
+            for arg in args {
+                values.push(self.eval_expr(&arg.value)?);
+            }
+            let text = match values.first() {
+                Some(Value::Text(text)) => text.clone(),
+                _ => return Err(Signal::Panic("Json.decode needs a Text argument".into())),
+            };
+            let json = match parse_json(&text) {
+                Ok(json) => json,
+                Err(message) => return Ok(json_error("InvalidSyntax", message)),
+            };
+            return Ok(self.decode_json(&json, &target));
+        }
+        Err(Signal::Panic(format!(
+            "unknown generic function `{}`",
+            path.join(".")
+        )))
+    }
+
+    /// Turn a JSON value into a value of a static type. Every failure becomes a
+    /// `JsonError` value with a path, never a panic.
+    fn decode_json(&mut self, json: &JsonValue, ty: &Ty) -> Value {
+        match decode_json_value(json, ty, &self.structs) {
+            Ok(value) => ok_value(value),
+            Err((kind, message)) => json_error(&kind, message),
+        }
+    }
+
     fn eval_method_call(&mut self, receiver: &Expr, name: &str, args: &[Arg], expr: &Expr) -> Eval {
         let mut receiver_value = self.eval_expr(receiver)?;
         let values = args
             .iter()
             .map(|arg| self.eval_expr(&arg.value))
             .collect::<Result<Vec<_>, _>>()?;
+        if let Value::Json(json) = &receiver_value {
+            return eval_json_method(json, name, values);
+        }
+        // `let p = { x: 3, y: 4 }; p.shift(1, 2)` uses the declared type's
+        // methods when the field sets match exactly.
+        if let Value::Record(fields) = &receiver_value {
+            if let Some(type_name) = self.struct_for_fields(fields) {
+                let ordered = self
+                    .structs
+                    .get(&type_name)
+                    .map(|decl| {
+                        decl.fields
+                            .iter()
+                            .filter_map(|field| {
+                                fields
+                                    .iter()
+                                    .find(|(name, _)| name == &field.name)
+                                    .map(|(_, value)| (field.name.clone(), value.clone()))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_else(|| fields.clone());
+                receiver_value = Value::Struct {
+                    type_name,
+                    fields: ordered,
+                };
+            }
+        }
         let place = self.resolve_place(receiver);
         if let Some(result) =
             self.eval_builtin_method(&mut receiver_value, name, values.clone(), expr)
@@ -914,6 +1145,19 @@ impl<'a> Interpreter<'a> {
             "no method `{name}` for {}",
             display_value(&receiver_value)
         )))
+    }
+
+    fn struct_for_fields(&self, fields: &[(String, Value)]) -> Option<String> {
+        self.structs
+            .iter()
+            .find(|(_, decl)| {
+                decl.fields.len() == fields.len()
+                    && decl
+                        .fields
+                        .iter()
+                        .all(|field| fields.iter().any(|(name, _)| name == &field.name))
+            })
+            .map(|(name, _)| name.clone())
     }
 
     fn eval_builtin_method(
@@ -1032,6 +1276,33 @@ impl<'a> Interpreter<'a> {
                 copy.sort_by(compare_values);
                 Some(Ok(Value::List(copy)))
             }
+            (Value::List(items), "sortedBy") => {
+                let key = args.first().cloned().unwrap_or(Value::Unit);
+                let mut keyed = Vec::with_capacity(items.len());
+                for item in items.iter() {
+                    let key_value =
+                        match self.call_value(key.clone(), vec![item.clone()], Span::default()) {
+                            Ok(value) => value,
+                            Err(signal) => return Some(Err(signal)),
+                        };
+                    keyed.push((key_value, item.clone()));
+                }
+                keyed.sort_by(|a, b| compare_values(&a.0, &b.0));
+                Some(Ok(Value::List(
+                    keyed.into_iter().map(|(_, item)| item).collect(),
+                )))
+            }
+            (Value::Map(entries), "sorted") => {
+                let mut copy = entries.clone();
+                copy.sort_by(|a, b| compare_values(&a.0, &b.0));
+                Some(Ok(Value::Map(copy)))
+            }
+            (Value::Map(entries), "entries") => Some(Ok(Value::List(
+                entries
+                    .iter()
+                    .map(|(key, value)| Value::Tuple(vec![key.clone(), value.clone()]))
+                    .collect(),
+            ))),
             (Value::List(items), "reverse") => {
                 items.reverse();
                 Some(Ok(Value::Unit))
@@ -1359,6 +1630,18 @@ impl<'a> Interpreter<'a> {
 
     fn read_field(&self, base: &Value, name: &str, expr: &Expr) -> Eval {
         match base {
+            Value::Record(fields) => fields
+                .iter()
+                .find(|(field, _)| field == name)
+                .map(|(_, value)| value.clone())
+                .ok_or_else(|| {
+                    Signal::Panic(format!("no field `{name}` on {}", display_value(base)))
+                }),
+            Value::Json(JsonValue::Object(fields)) => Ok(fields
+                .iter()
+                .find(|(field, _)| field == name)
+                .map(|(_, value)| some_value(Value::Json(value.clone())))
+                .unwrap_or_else(none_value)),
             Value::Struct { fields, .. } => fields
                 .iter()
                 .find(|(field, _)| field == name)
@@ -1671,13 +1954,16 @@ impl<'a> Interpreter<'a> {
             ExprKind::Index { base, index } => {
                 let (root, mut accessors) = self.resolve_place(base)?;
                 let index_value = self.eval_expr(index).ok()?;
-                let Value::Int(index) = index_value else {
-                    return None;
+                let accessor = match index_value {
+                    Value::Int(index) => {
+                        if index < 0 {
+                            return None;
+                        }
+                        Accessor::Index(index as usize)
+                    }
+                    other => Accessor::Key(other),
                 };
-                if index < 0 {
-                    return None;
-                }
-                accessors.push(Accessor::Index(index as usize));
+                accessors.push(accessor);
                 Some((root, accessors))
             }
             _ => None,
@@ -2011,7 +2297,7 @@ fn set_accessor(value: &mut Value, accessors: &[Accessor], new_value: Value) -> 
     };
     match first {
         Accessor::Field(name) => match value {
-            Value::Struct { fields, .. } | Value::Enum { fields, .. } => {
+            Value::Struct { fields, .. } | Value::Enum { fields, .. } | Value::Record(fields) => {
                 let slot = fields
                     .iter_mut()
                     .find(|(field, _)| field == name)
@@ -2028,6 +2314,22 @@ fn set_accessor(value: &mut Value, accessors: &[Accessor], new_value: Value) -> 
                 set_accessor(slot, rest, new_value)
             }
             _ => Err(Signal::Panic("index access on a non-list value".into())),
+        },
+        Accessor::Key(key) => match value {
+            Value::Map(entries) => {
+                if let Some(slot) = entries
+                    .iter_mut()
+                    .find(|(existing, _)| values_equal(existing, key))
+                {
+                    set_accessor(&mut slot.1, rest, new_value)
+                } else {
+                    let mut entry = Value::Unit;
+                    set_accessor(&mut entry, rest, new_value)?;
+                    entries.push((key.clone(), entry));
+                    Ok(())
+                }
+            }
+            _ => Err(Signal::Panic("key access on a non-map value".into())),
         },
     }
 }
@@ -2219,6 +2521,8 @@ fn value_type_name(value: &Value) -> String {
         Value::Array(_) => "Array".into(),
         Value::Range { .. } => "Range".into(),
         Value::Struct { type_name, .. } => type_name.clone(),
+        Value::Record(_) => "Record".into(),
+        Value::Json(_) => "Json".into(),
         Value::Enum { type_name, .. } => type_name.clone(),
         Value::Function(_) => "Fn".into(),
         Value::Closure(_) => "Fn".into(),
@@ -2263,6 +2567,15 @@ fn format_value(value: &Value, spec: Option<&str>) -> String {
                 .join(", ");
             format!("{{{parts}}}")
         }
+        Value::Record(fields) => {
+            let parts = fields
+                .iter()
+                .map(|(name, value)| format!("{name}: {}", format_value(value, None)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{{ {parts} }}")
+        }
+        Value::Json(json) => stringify_json(json, false, 0),
         Value::Range {
             start,
             end,
@@ -2386,6 +2699,742 @@ fn default_value(ty: Option<&TypeExpr>) -> Value {
             Value::Tuple(items.iter().map(|ty| default_value(Some(ty))).collect())
         }
         _ => Value::Unit,
+    }
+}
+
+fn json_error(kind: &str, message: String) -> Value {
+    err_value(Value::Enum {
+        type_name: "JsonError".into(),
+        variant: kind.into(),
+        fields: vec![("message".into(), Value::Text(message))],
+    })
+}
+
+fn json_number_as_int(json: &JsonValue) -> Option<i64> {
+    let JsonValue::Number(text) = json else {
+        return None;
+    };
+    if let Ok(value) = text.parse::<i64>() {
+        return Some(value);
+    }
+    let value = text.parse::<f64>().ok()?;
+    if value.fract() == 0.0 && value >= i64::MIN as f64 && value <= i64::MAX as f64 {
+        Some(value as i64)
+    } else {
+        None
+    }
+}
+
+fn json_lookup<'a>(json: &'a JsonValue, key: &str) -> Option<&'a JsonValue> {
+    match json {
+        JsonValue::Object(fields) => fields.iter().find(|(name, _)| name == key).map(|(_, v)| v),
+        _ => None,
+    }
+}
+
+fn json_as_list(json: &JsonValue) -> Value {
+    match json {
+        JsonValue::Array(items) => some_value(Value::List(
+            items.iter().cloned().map(Value::Json).collect(),
+        )),
+        _ => none_value(),
+    }
+}
+
+fn json_as_object(json: &JsonValue) -> Value {
+    match json {
+        JsonValue::Object(fields) => some_value(Value::Map(
+            fields
+                .iter()
+                .map(|(key, value)| (Value::Text(key.clone()), Value::Json(value.clone())))
+                .collect(),
+        )),
+        _ => none_value(),
+    }
+}
+
+fn json_pointer<'a>(json: &'a JsonValue, pointer: &str) -> Option<&'a JsonValue> {
+    if pointer.is_empty() {
+        return Some(json);
+    }
+    let mut current = json;
+    for part in pointer.trim_start_matches('/').split('/') {
+        let part = part.replace("~1", "/").replace("~0", "~");
+        current = match current {
+            JsonValue::Object(fields) => fields
+                .iter()
+                .find(|(name, _)| *name == part)
+                .map(|(_, v)| v)?,
+            JsonValue::Array(items) => items.get(part.parse::<usize>().ok()?)?,
+            _ => return None,
+        };
+    }
+    Some(current)
+}
+
+fn eval_json_method(json: &JsonValue, name: &str, args: Vec<Value>) -> Eval {
+    let key = args.first().and_then(|value| match value {
+        Value::Text(text) => Some(text.as_str()),
+        _ => None,
+    });
+    let found = key.and_then(|key| json_lookup(json, key));
+    let convert = |value: Option<&JsonValue>| -> Value {
+        match value {
+            Some(JsonValue::Text(text)) => some_value(Value::Text(text.clone())),
+            _ => none_value(),
+        }
+    };
+    Ok(match name {
+        "asText" => convert(Some(json)),
+        "asInt" => match json_number_as_int(json) {
+            Some(value) => some_value(Value::Int(value)),
+            None => none_value(),
+        },
+        "asFloat" => match json {
+            JsonValue::Number(text) => match text.parse::<f64>() {
+                Ok(value) if value.is_finite() => some_value(Value::Float(value)),
+                _ => none_value(),
+            },
+            _ => none_value(),
+        },
+        "asBool" => match json {
+            JsonValue::Bool(value) => some_value(Value::Bool(*value)),
+            _ => none_value(),
+        },
+        "asArray" | "asList" => json_as_list(json),
+        "asObject" => json_as_object(json),
+        "has" => Value::Bool(key.is_some_and(|key| json_lookup(json, key).is_some())),
+        "len" => Value::Int(match json {
+            JsonValue::Array(items) => items.len() as i64,
+            JsonValue::Object(fields) => fields.len() as i64,
+            JsonValue::Text(text) => text.chars().count() as i64,
+            _ => 0,
+        }),
+        "text" => convert(found),
+        "int" => match found.and_then(json_number_as_int) {
+            Some(value) => some_value(Value::Int(value)),
+            None => none_value(),
+        },
+        "float" => match found {
+            Some(JsonValue::Number(text)) => match text.parse::<f64>() {
+                Ok(value) if value.is_finite() => some_value(Value::Float(value)),
+                _ => none_value(),
+            },
+            _ => none_value(),
+        },
+        "bool" => match found {
+            Some(JsonValue::Bool(value)) => some_value(Value::Bool(*value)),
+            _ => none_value(),
+        },
+        "array" => match found {
+            Some(value) => json_as_list(value),
+            None => none_value(),
+        },
+        "object" => match found {
+            Some(value) => json_as_object(value),
+            None => none_value(),
+        },
+        "at" => match key.and_then(|pointer| json_pointer(json, pointer)) {
+            Some(value) => some_value(Value::Json(value.clone())),
+            None => none_value(),
+        },
+        "require" => {
+            let pointer = key.unwrap_or("");
+            match json_pointer(json, pointer) {
+                Some(value) => ok_value(Value::Json(value.clone())),
+                None => json_error("MissingField", format!("no value at `{pointer}`")),
+            }
+        }
+        other => return Err(Signal::Panic(format!("`Json` has no method `{other}`"))),
+    })
+}
+
+fn is_none_option(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Enum {
+            type_name,
+            variant,
+            ..
+        } if type_name == "Option" && variant == "None"
+    )
+}
+
+fn value_to_json(value: &Value) -> Result<JsonValue, String> {
+    Ok(match value {
+        Value::Unit => JsonValue::Null,
+        Value::Int(number) => JsonValue::Number(number.to_string()),
+        Value::Float(number) => {
+            if !number.is_finite() {
+                return Err("a Float that is not finite cannot be encoded".into());
+            }
+            if number.fract() == 0.0 {
+                JsonValue::Number(format!("{number:.1}"))
+            } else {
+                JsonValue::Number(format!("{number}"))
+            }
+        }
+        Value::Bool(value) => JsonValue::Bool(*value),
+        Value::Char(value) => JsonValue::Text(value.to_string()),
+        Value::Text(text) => JsonValue::Text(text.clone()),
+        Value::Json(json) => json.clone(),
+        Value::List(items) | Value::Array(items) | Value::Tuple(items) => JsonValue::Array(
+            items
+                .iter()
+                .map(value_to_json)
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        Value::Map(entries) => {
+            let mut fields = Vec::with_capacity(entries.len());
+            for (key, value) in entries {
+                let Value::Text(key) = key else {
+                    return Err("only text map keys can be encoded as JSON".into());
+                };
+                fields.push((key.clone(), value_to_json(value)?));
+            }
+            JsonValue::Object(fields)
+        }
+        // A record field whose value is `Option.None` is omitted from the
+        // object, so a missing optional field and an explicit `Some(Json.Null)`
+        // stay different on the wire. Standalone `None` is `null`.
+        Value::Record(fields) | Value::Struct { fields, .. } => JsonValue::Object(
+            fields
+                .iter()
+                .filter(|(_, value)| !is_none_option(value))
+                .map(|(name, value)| Ok((name.clone(), value_to_json(value)?)))
+                .collect::<Result<Vec<_>, String>>()?,
+        ),
+        Value::Enum {
+            type_name,
+            variant,
+            fields,
+        } if type_name == "Option" => {
+            if variant == "Some" {
+                fields
+                    .first()
+                    .map(|(_, value)| value_to_json(value))
+                    .unwrap_or(Ok(JsonValue::Null))?
+            } else {
+                JsonValue::Null
+            }
+        }
+        Value::Enum {
+            variant, fields, ..
+        } => {
+            let mut object = vec![("tag".to_string(), JsonValue::Text(variant.clone()))];
+            for (name, value) in fields {
+                object.push((name.clone(), value_to_json(value)?));
+            }
+            JsonValue::Object(object)
+        }
+        other => {
+            return Err(format!(
+                "a value of type `{}` cannot be encoded",
+                value_type_name(other)
+            ))
+        }
+    })
+}
+
+fn literal_default_value(expr: &Expr) -> Option<Value> {
+    match &expr.kind {
+        ExprKind::Int(value) => Some(Value::Int(*value)),
+        ExprKind::Float(value) => Some(Value::Float(*value)),
+        ExprKind::Bool(value) => Some(Value::Bool(*value)),
+        ExprKind::Char(value) => Some(Value::Char(*value)),
+        ExprKind::Text(parts) if parts.is_empty() => Some(Value::Text(String::new())),
+        ExprKind::Variant { name, .. } if name == "None" => Some(none_value()),
+        _ => None,
+    }
+}
+
+/// Decode a JSON value into a static type. Failures carry a path so the message
+/// names where the data did not match.
+fn decode_json_value(
+    json: &JsonValue,
+    ty: &Ty,
+    structs: &HashMap<String, StructDecl>,
+) -> Result<Value, (String, String)> {
+    Ok(match ty {
+        Ty::Json => Value::Json(json.clone()),
+        Ty::Text => match json {
+            JsonValue::Text(text) => Value::Text(text.clone()),
+            other => {
+                return Err((
+                    "WrongType".into(),
+                    format!("expected Text, found {}", json_kind(other)),
+                ))
+            }
+        },
+        Ty::Int => match json_number_as_int(json) {
+            Some(value) => Value::Int(value),
+            None => return Err(("WrongType".into(), "expected an integer".into())),
+        },
+        Ty::Float => match json {
+            JsonValue::Number(text) => match text.parse::<f64>() {
+                Ok(value) => Value::Float(value),
+                Err(_) => return Err(("WrongType".into(), "expected a number".into())),
+            },
+            other => {
+                return Err((
+                    "WrongType".into(),
+                    format!("expected a number, found {}", json_kind(other)),
+                ))
+            }
+        },
+        Ty::Bool => match json {
+            JsonValue::Bool(value) => Value::Bool(*value),
+            other => {
+                return Err((
+                    "WrongType".into(),
+                    format!("expected a Boolean, found {}", json_kind(other)),
+                ))
+            }
+        },
+        // A missing key takes the field default. An explicit null is `None`
+        // for ordinary types, but `Some(Json.Null)` for `Json?`, because there
+        // it is data rather than absence.
+        Ty::Option(inner) => match json {
+            JsonValue::Null if **inner == Ty::Json => some_value(Value::Json(JsonValue::Null)),
+            JsonValue::Null => none_value(),
+            value => some_value(decode_json_value(value, inner, structs)?),
+        },
+        Ty::List(inner) => match json {
+            JsonValue::Array(items) => {
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    values.push(decode_json_value(item, inner, structs)?);
+                }
+                Value::List(values)
+            }
+            other => {
+                return Err((
+                    "WrongType".into(),
+                    format!("expected an array, found {}", json_kind(other)),
+                ))
+            }
+        },
+        Ty::Map(key, value) if **key == Ty::Text => match json {
+            JsonValue::Object(fields) => {
+                let mut values = Vec::with_capacity(fields.len());
+                for (name, field) in fields {
+                    values.push((
+                        Value::Text(name.clone()),
+                        decode_json_value(field, value, structs)?,
+                    ));
+                }
+                Value::Map(values)
+            }
+            other => {
+                return Err((
+                    "WrongType".into(),
+                    format!("expected an object, found {}", json_kind(other)),
+                ))
+            }
+        },
+        Ty::Record(fields) => {
+            let JsonValue::Object(entries) = json else {
+                return Err(("WrongType".into(), "expected an object".into()));
+            };
+            let mut values = Vec::with_capacity(fields.len());
+            for (name, field_ty) in fields {
+                let Some(value) = json_lookup(json, name) else {
+                    return Err(("MissingField".into(), format!("missing field `{name}`")));
+                };
+                let _ = entries;
+                values.push((name.clone(), decode_json_value(value, field_ty, structs)?));
+            }
+            Value::Record(values)
+        }
+        Ty::Named(name) => {
+            let Some(decl) = structs.get(name) else {
+                return Err((
+                    "NotSerializable".into(),
+                    format!("type `{name}` is not a record that can be decoded"),
+                ));
+            };
+            let JsonValue::Object(entries) = json else {
+                return Err(("WrongType".into(), "expected an object".into()));
+            };
+            let mut values = Vec::with_capacity(decl.fields.len());
+            for field in &decl.fields {
+                let Some(field_ty) = type_expr_to_ty(&field.ty) else {
+                    return Err((
+                        "NotSerializable".into(),
+                        format!("cannot decode the field `{}`", field.name),
+                    ));
+                };
+                let found = entries.iter().find(|(name, _)| name == &field.name);
+                let value = match found {
+                    Some((_, value)) => decode_json_value(value, &field_ty, structs)?,
+                    None => {
+                        if let Ty::Option(_) = field_ty {
+                            none_value()
+                        } else if let Some(default) = &field.default {
+                            literal_default_value(default).ok_or((
+                                "MissingField".into(),
+                                format!("missing field `{}`", field.name),
+                            ))?
+                        } else {
+                            return Err((
+                                "MissingField".into(),
+                                format!("missing field `{}`", field.name),
+                            ));
+                        }
+                    }
+                };
+                values.push((field.name.clone(), value));
+            }
+            Value::Struct {
+                type_name: name.clone(),
+                fields: values,
+            }
+        }
+        other => {
+            return Err((
+                "NotSerializable".into(),
+                format!("cannot decode JSON into `{other}`"),
+            ))
+        }
+    })
+}
+
+/// Resolve the small type language the interpreter needs for decoding. The
+/// checker owns real resolution; this only covers field types that appear in a
+/// record that is decoded.
+fn type_expr_to_ty(ty: &TypeExpr) -> Option<Ty> {
+    match &ty.kind {
+        TypeKind::Option(inner) => Some(Ty::option(type_expr_to_ty(inner)?)),
+        TypeKind::Read(inner) | TypeKind::Write(inner) => type_expr_to_ty(inner),
+        TypeKind::Tuple(items) if items.is_empty() => Some(Ty::Unit),
+        TypeKind::Path { path, args } => {
+            let name = path.last()?.as_str();
+            match name {
+                "Int" => Some(Ty::Int),
+                "Float" => Some(Ty::Float),
+                "Bool" => Some(Ty::Bool),
+                "Char" => Some(Ty::Char),
+                "Text" => Some(Ty::Text),
+                "Json" => Some(Ty::Json),
+                "List" if args.len() == 1 => Some(Ty::list(type_expr_to_ty(&args[0])?)),
+                "Map" if args.len() == 2 => Some(Ty::Map(
+                    Box::new(type_expr_to_ty(&args[0])?),
+                    Box::new(type_expr_to_ty(&args[1])?),
+                )),
+                other => Some(Ty::Named(other.to_string())),
+            }
+        }
+        _ => None,
+    }
+}
+
+fn json_kind(json: &JsonValue) -> &'static str {
+    match json {
+        JsonValue::Null => "null",
+        JsonValue::Bool(_) => "a Boolean",
+        JsonValue::Number(_) => "a number",
+        JsonValue::Text(_) => "Text",
+        JsonValue::Array(_) => "an array",
+        JsonValue::Object(_) => "an object",
+    }
+}
+
+fn stringify_json(json: &JsonValue, pretty: bool, indent: usize) -> String {
+    match json {
+        JsonValue::Null => "null".into(),
+        JsonValue::Bool(value) => value.to_string(),
+        JsonValue::Number(text) => text.clone(),
+        JsonValue::Text(text) => quote_json(text),
+        JsonValue::Array(items) => {
+            if items.is_empty() {
+                return "[]".into();
+            }
+            if pretty {
+                let inner = items
+                    .iter()
+                    .map(|item| {
+                        format!(
+                            "{}{}",
+                            "  ".repeat(indent + 1),
+                            stringify_json(item, true, indent + 1)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",\n");
+                format!("[\n{inner}\n{}]", "  ".repeat(indent))
+            } else {
+                let inner = items
+                    .iter()
+                    .map(|item| stringify_json(item, false, indent))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("[{inner}]")
+            }
+        }
+        JsonValue::Object(fields) => {
+            if fields.is_empty() {
+                return "{}".into();
+            }
+            if pretty {
+                let inner = fields
+                    .iter()
+                    .map(|(key, value)| {
+                        format!(
+                            "{}{}: {}",
+                            "  ".repeat(indent + 1),
+                            quote_json(key),
+                            stringify_json(value, true, indent + 1)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",\n");
+                format!("{{\n{inner}\n{}}}", "  ".repeat(indent))
+            } else {
+                let inner = fields
+                    .iter()
+                    .map(|(key, value)| {
+                        format!(
+                            "{}:{}",
+                            quote_json(key),
+                            stringify_json(value, false, indent)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("{{{inner}}}")
+            }
+        }
+    }
+}
+
+fn quote_json(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+fn parse_json(source: &str) -> Result<JsonValue, String> {
+    let mut parser = JsonParser {
+        bytes: source.as_bytes(),
+        pos: 0,
+    };
+    let value = parser.value()?;
+    parser.whitespace();
+    if parser.pos != parser.bytes.len() {
+        return Err(format!("unexpected text at byte {}", parser.pos));
+    }
+    Ok(value)
+}
+
+impl<'a> JsonParser<'a> {
+    fn whitespace(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn value(&mut self) -> Result<JsonValue, String> {
+        self.whitespace();
+        match self.bytes.get(self.pos) {
+            Some(b'{') => self.object(),
+            Some(b'[') => self.array(),
+            Some(b'"') => Ok(JsonValue::Text(self.string()?)),
+            Some(b't') => self.word("true", JsonValue::Bool(true)),
+            Some(b'f') => self.word("false", JsonValue::Bool(false)),
+            Some(b'n') => self.word("null", JsonValue::Null),
+            Some(b'-' | b'0'..=b'9') => self.number(),
+            Some(_) => Err(format!("unexpected character at byte {}", self.pos)),
+            None => Err("unexpected end of input".into()),
+        }
+    }
+
+    fn word(&mut self, word: &str, value: JsonValue) -> Result<JsonValue, String> {
+        if self.bytes[self.pos..].starts_with(word.as_bytes()) {
+            self.pos += word.len();
+            Ok(value)
+        } else {
+            Err(format!("expected `{word}` at byte {}", self.pos))
+        }
+    }
+
+    fn number(&mut self) -> Result<JsonValue, String> {
+        let start = self.pos;
+        if self.bytes.get(self.pos) == Some(&b'-') {
+            self.pos += 1;
+        }
+        match self.bytes.get(self.pos) {
+            Some(b'0') => self.pos += 1,
+            Some(b'1'..=b'9') => {
+                while matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(format!("expected a digit at byte {}", self.pos)),
+        }
+        if self.bytes.get(self.pos) == Some(&b'.') {
+            self.pos += 1;
+            if !matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                return Err(format!("expected a digit after `.` at byte {}", self.pos));
+            }
+            while matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.bytes.get(self.pos), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.bytes.get(self.pos), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                return Err(format!("expected an exponent at byte {}", self.pos));
+            }
+            while matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        let text = String::from_utf8_lossy(&self.bytes[start..self.pos]).into_owned();
+        Ok(JsonValue::Number(text))
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        self.pos += 1; // opening quote
+        let mut out = String::new();
+        loop {
+            let Some(&byte) = self.bytes.get(self.pos) else {
+                return Err("unterminated string".into());
+            };
+            match byte {
+                b'"' => {
+                    self.pos += 1;
+                    return Ok(out);
+                }
+                b'\\' => {
+                    self.pos += 1;
+                    let Some(&escape) = self.bytes.get(self.pos) else {
+                        return Err("unterminated escape".into());
+                    };
+                    self.pos += 1;
+                    match escape {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{0008}'),
+                        b'f' => out.push('\u{000c}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let digits = self
+                                .bytes
+                                .get(self.pos..self.pos + 4)
+                                .ok_or_else(|| "short unicode escape".to_string())?;
+                            let text = std::str::from_utf8(digits)
+                                .map_err(|_| "bad unicode escape".to_string())?;
+                            let code = u32::from_str_radix(text, 16)
+                                .map_err(|_| "bad unicode escape".to_string())?;
+                            self.pos += 4;
+                            out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                        }
+                        other => return Err(format!("unknown escape `{}", other as char)),
+                    }
+                }
+                byte if byte < 0x20 => {
+                    return Err(format!(
+                        "control character in a string at byte {}",
+                        self.pos
+                    ))
+                }
+                _ => {
+                    let ch = std::str::from_utf8(&self.bytes[self.pos..])
+                        .map_err(|_| "invalid UTF-8 in a string".to_string())?
+                        .chars()
+                        .next()
+                        .unwrap();
+                    out.push(ch);
+                    self.pos += ch.len_utf8();
+                }
+            }
+        }
+    }
+
+    fn array(&mut self) -> Result<JsonValue, String> {
+        self.pos += 1;
+        let mut items = Vec::new();
+        self.whitespace();
+        if self.bytes.get(self.pos) == Some(&b']') {
+            self.pos += 1;
+            return Ok(JsonValue::Array(items));
+        }
+        loop {
+            items.push(self.value()?);
+            self.whitespace();
+            match self.bytes.get(self.pos) {
+                Some(b',') => {
+                    self.pos += 1;
+                }
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(JsonValue::Array(items));
+                }
+                _ => return Err(format!("expected `,` or `]` at byte {}", self.pos)),
+            }
+        }
+    }
+
+    fn object(&mut self) -> Result<JsonValue, String> {
+        self.pos += 1;
+        let mut fields = Vec::new();
+        self.whitespace();
+        if self.bytes.get(self.pos) == Some(&b'}') {
+            self.pos += 1;
+            return Ok(JsonValue::Object(fields));
+        }
+        loop {
+            self.whitespace();
+            if self.bytes.get(self.pos) != Some(&b'"') {
+                return Err(format!("expected a key at byte {}", self.pos));
+            }
+            let key = self.string()?;
+            self.whitespace();
+            if self.bytes.get(self.pos) != Some(&b':') {
+                return Err(format!("expected `:` at byte {}", self.pos));
+            }
+            self.pos += 1;
+            let value = self.value()?;
+            if let Some(slot) = fields.iter_mut().find(|(name, _)| name == &key) {
+                slot.1 = value;
+            } else {
+                fields.push((key, value));
+            }
+            self.whitespace();
+            match self.bytes.get(self.pos) {
+                Some(b',') => {
+                    self.pos += 1;
+                }
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(JsonValue::Object(fields));
+                }
+                _ => return Err(format!("expected `,` or `}}` at byte {}", self.pos)),
+            }
+        }
     }
 }
 
@@ -2672,5 +3721,433 @@ fn main() {
         let result = execute(source);
         assert_eq!(result.exit_code, 0, "{}", result.stderr);
         assert_eq!(result.stdout, "1,2,3\n3\n2\n");
+    }
+}
+
+#[cfg(test)]
+mod redesign_tests {
+    use super::*;
+    use morrow_semantics::check;
+    use morrow_syntax::parse_program;
+
+    fn execute(source: &str) -> RunResult {
+        let parsed = parse_program(source);
+        assert!(
+            !parsed.diagnostics.iter().any(|d| d.is_error()),
+            "parse: {:?}",
+            parsed.diagnostics
+        );
+        let checked = check(&parsed.program);
+        assert!(
+            !checked.diagnostics.iter().any(|d| d.is_error()),
+            "check: {:?}",
+            checked.diagnostics
+        );
+        run(&parsed.program, &checked.types, Vec::new())
+    }
+
+    fn diagnostics(source: &str) -> Vec<String> {
+        let parsed = parse_program(source);
+        let mut messages: Vec<String> = parsed
+            .diagnostics
+            .iter()
+            .filter(|d| d.is_error())
+            .map(|d| d.message.clone())
+            .collect();
+        if messages.is_empty() {
+            messages.extend(
+                check(&parsed.program)
+                    .diagnostics
+                    .iter()
+                    .filter(|d| d.is_error())
+                    .map(|d| d.message.clone()),
+            );
+        }
+        messages
+    }
+
+    #[test]
+    fn object_literals_are_records_with_mixed_field_types() {
+        let source = r#"
+type Point = { x: Int, y: Int }
+
+extend Point {
+    fn sum(self: view Point) -> Int = self.x + self.y
+}
+
+fn main() {
+    let user = { "name": "Ada", age: 36, active: true }
+    print(user.name)
+    print(user["age"])
+    print(user.active)
+
+    var point = { x: 3, y: 4 }
+    print(point.sum())
+    point.x = 10
+    print(point["x"])
+
+    let game = { players: [ { name: "A", score: 1 }, { name: "B", score: 2 } ] }
+    for player in game.players {
+        print("{player.name}:{player.score}")
+    }
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "Ada\n36\ntrue\n7\n10\nA:1\nB:2\n");
+    }
+
+    #[test]
+    fn map_literals_index_and_iterate_in_key_order() {
+        let source = r#"
+fn main() {
+    var counts = map { "a": 1, "b": 2 }
+    counts["c"] = 3
+    print(counts["b"] ?? 0)
+    print(counts.get("z") ?? 0)
+    for (key, value) in counts.sorted() {
+        print("{key}={value}")
+    }
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "2\n0\na=1\nb=2\nc=3\n");
+    }
+
+    #[test]
+    fn pipelines_insert_the_value_and_ranges_change_spelling() {
+        let source = r#"
+fn sum(values: view List<Int>) -> Int {
+    var total = 0
+    for value in values { total += value }
+    return total
+}
+
+fn inc(value: Int) -> Int = value + 1
+
+fn main() {
+    let values = [1, 2, 3, 4]
+    let evens = values.filter(|value| value % 2 == 0)
+    print(evens.map(|value| value * 10))
+    print(values |> sum)
+    print(values |> sum |> inc)
+
+    var total = 0
+    for i in 0..3 { total += i }
+    print(total)
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "[20, 40]\n10\n11\n3\n");
+    }
+
+    #[test]
+    fn json_distinguishes_missing_from_null_and_round_trips_numbers() {
+        let source = r#"
+fn main() throws JsonError {
+    let text = "\{ \"name\": \"Ada\", \"age\": 36, \"nick\": null, \"big\": 12345678901234567890123 \}"
+    let data = Json.parse(text)?
+    print(data.text("name") ?? "?")
+    print(data.has("nick"))
+    print(data.has("missing"))
+    match data["missing"] {
+        .None => print("missing")
+        .Some(value) => print("present")
+    }
+    match data["nick"] {
+        .None => print("missing")
+        .Some(value) => print("present")
+    }
+    print(Json.stringify(data)?)
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(
+            result.stdout,
+            "Ada\ntrue\nfalse\nmissing\npresent\n{\"name\":\"Ada\",\"age\":36,\"nick\":null,\"big\":12345678901234567890123}\n"
+        );
+    }
+
+    #[test]
+    fn json_decodes_into_a_typed_record_and_encodes_it_back() {
+        let source = r#"
+type User = { name: Text, age: Int, email: Text? = .None }
+
+fn main() throws JsonError {
+    let user = Json.decode<User>("\{ \"name\": \"Ada\", \"age\": 36 \}")?
+    print("{user.name} {user.age}")
+    print(Json.encode(user)?)
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "Ada 36\n{\"name\":\"Ada\",\"age\":36}\n");
+    }
+
+    #[test]
+    fn type_questions_work_and_report_useful_errors() {
+        let source = r#"
+fn main() {
+    let answer: Int? = .Some(41)
+    print(answer ?? 0)
+    print(answer.isSome())
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "41\ntrue\n");
+    }
+
+    #[test]
+    fn a_read_view_cannot_be_mutated() {
+        let messages = diagnostics(
+            "fn touch(items: view List<Int>) { items.push(1) }\nfn main() {\n    var xs = [1]\n    touch(xs)\n}\n",
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("write view") || message.contains("mutable place")),
+            "unexpected diagnostics: {messages:?}"
+        );
+    }
+
+    #[test]
+    fn a_duplicate_object_field_is_an_error() {
+        let messages = diagnostics(
+            "fn main() {\n    let user = { name: 1, name: 2 }\n    print(user.name)\n}",
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("supplied twice")),
+            "unexpected diagnostics: {messages:?}"
+        );
+    }
+
+    #[test]
+    fn pipelines_accept_bare_calls_calls_and_methods() {
+        let source = r#"
+type Doubler = { factor: Int }
+
+extend Doubler {
+    fn apply(self: view Doubler, values: view List<Int>, extra: Int) -> List<Int> {
+        return values.map(|value| value * self.factor + extra)
+    }
+
+    fn firstValue(self: view Doubler, values: view List<Int>) -> Int {
+        return values[0] * self.factor
+    }
+}
+
+fn sum(values: view List<Int>) -> Int {
+    var total = 0
+    for value in values { total += value }
+    return total
+}
+
+fn addBase(values: view List<Int>, base: Int) -> Int {
+    return sum(values) + base
+}
+
+fn main() {
+    let values = [1, 2, 3]
+    print(values |> sum)
+    print(values |> addBase(10))
+    let doubler: Doubler = { factor: 2 }
+    print(values |> doubler.apply(1))
+    print(values |> doubler.firstValue)
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "6\n16\n[3, 5, 7]\n2\n");
+    }
+
+    #[test]
+    fn pipelines_stay_eager_and_catch_wraps_the_whole_pipe() {
+        let source = r#"
+fn mark(value: Int) -> Int {
+    print("mark {value}")
+    return value
+}
+
+fn main() {
+    let value = 1 |> mark |> mark
+    print(value)
+
+    let parsed = "42" |> Int.parse catch { 0 }
+    let failed = "nope" |> Int.parse catch { 0 }
+    print("{parsed} {failed}")
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "mark 1\nmark 1\n1\n42 0\n");
+    }
+
+    #[test]
+    fn pipe_dot_form_uses_the_value_as_the_receiver() {
+        let source = r#"
+fn main() {
+    let values = [1, 2, 3, 4]
+    let doubled = values |> .map(|value| value * 2)
+    print(doubled)
+    print(values |> .len())
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "[2, 4, 6, 8]\n4\n");
+    }
+
+    #[test]
+    fn coalesce_is_right_associative() {
+        let source = r#"
+fn main() {
+    let a: Int? = .None
+    let b: Int? = .None
+    let c: Int? = .Some(3)
+    print(a ?? b ?? c ?? 0)
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "3\n");
+    }
+
+    #[test]
+    fn a_record_converts_to_a_named_type_only_with_exact_fields() {
+        let source = r#"
+type Point = { x: Int, y: Int }
+
+extend Point {
+    fn lengthSquared(self: view Point) -> Int = self.x * self.x + self.y * self.y
+}
+
+fn main() {
+    let point: Point = { x: 3, y: 4 }
+    print(point.lengthSquared())
+    print(point.x)
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "25\n3\n");
+    }
+
+    #[test]
+    fn a_record_with_the_wrong_fields_does_not_convert() {
+        let messages = diagnostics(
+            "type Point = { x: Int, y: Int }\nfn main() {\n    let point: Point = { x: 1, y: 2, z: 3 }\n    print(point.x)\n}\n",
+        );
+        assert!(!messages.is_empty(), "expected a conversion error");
+        assert!(
+            messages.iter().any(|message| message.contains("Point")
+                || message.contains("field")
+                || message.contains("record")),
+            "unexpected diagnostics: {messages:?}"
+        );
+    }
+
+    #[test]
+    fn none_is_omitted_from_a_record_but_some_json_null_is_written() {
+        let source = r#"
+type Holder = { name: Text, note: Text? = .None }
+
+type Boxed = { payload: Json? = .None }
+
+fn main() throws JsonError {
+    let holder: Holder = { name: "a", note: .None }
+    print(Json.encode(holder)?)
+
+    let decoded = Json.decode<Holder>("\{ \"name\": \"a\", \"note\": null \}")?
+    print(decoded.note ?? "missing")
+
+    let boxed = Json.decode<Boxed>("\{ \"payload\": null \}")?
+    match boxed.payload {
+        .Some(value) => print("payload {value}")
+        .None => print("no payload")
+    }
+
+    let absent = Json.decode<Boxed>("\{ \}")?
+    match absent.payload {
+        .Some(value) => print("payload {value}")
+        .None => print("no payload")
+    }
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(
+            result.stdout,
+            "{\"name\":\"a\"}\nmissing\npayload null\nno payload\n"
+        );
+    }
+
+    #[test]
+    fn enum_payloads_support_positional_and_named_forms() {
+        let source = r#"
+enum Message {
+    Code(Int, Text)
+    User { name: Text, age: Int }
+}
+
+fn describe(message: view Message) -> Text {
+    return match message {
+        .Code(number, label) => "{number}:{label}"
+        .User { name, age } => "{name} {age}"
+    }
+}
+
+fn main() {
+    print(describe(Message.Code(7, "seven")))
+    print(describe(Message.User { name: "Ada", age: 36 }))
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "7:seven\nAda 36\n");
+    }
+
+    #[test]
+    fn iterating_a_list_binds_copies() {
+        // The loop binding is an immutable copy; changing the element needs a
+        // place in the collection, and then the change is visible.
+        let messages = diagnostics(
+            "type Counter = { value: Int }\nfn main() {\n    var items = [{ value: 1 }]\n    for item in items {\n        item.value += 100\n    }\n}\n",
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("immutable binding")),
+            "unexpected diagnostics: {messages:?}"
+        );
+
+        let source = r#"
+type Counter = { value: Int }
+
+fn main() {
+    var items = [{ value: 1 }, { value: 2 }]
+    items[0].value += 100
+    print(items[0].value)
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "101\n");
+    }
+
+    #[test]
+    fn an_empty_object_needs_an_expected_type() {
+        let messages = diagnostics("fn main() {\n    let nothing = {}\n    print(nothing)\n}");
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("cannot infer")),
+            "unexpected diagnostics: {messages:?}"
+        );
     }
 }

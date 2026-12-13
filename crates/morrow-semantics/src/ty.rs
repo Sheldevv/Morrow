@@ -23,6 +23,12 @@ pub enum Ty {
     Capability(String),
     /// A product type, `distinct` type, or enum declared in the program.
     Named(String),
+    /// An anonymous structural record type, such as `{ name: Text, age: Int }`.
+    /// Field order is the order in the literal; identity is the field set.
+    Record(Vec<(String, Ty)>),
+    /// A dynamic JSON value. It is a normal enum at run time, not a universal
+    /// value: static code converts through `Json.decode<T>`.
+    Json,
     List(Box<Ty>),
     Map(Box<Ty>, Box<Ty>),
     Option(Box<Ty>),
@@ -66,12 +72,14 @@ impl Ty {
             | Ty::Function(_, _)
             | Ty::ErrorSet(_)
             | Ty::Slice(_)
+            | Ty::Json
             | Ty::Unknown => true,
             Ty::List(inner) => inner.is_copy(),
             Ty::Map(key, value) => key.is_copy() && value.is_copy(),
             Ty::Option(inner) => inner.is_copy(),
             Ty::Result(inner, _) => inner.is_copy(),
             Ty::Tuple(items) => items.iter().all(Ty::is_copy),
+            Ty::Record(fields) => fields.iter().all(|(_, ty)| ty.is_copy()),
             Ty::Array(inner, _) => inner.is_copy(),
             Ty::Named(_) => false,
         }
@@ -108,6 +116,8 @@ impl Ty {
             Ty::Range => "Range".into(),
             Ty::Capability(name) => name.clone(),
             Ty::Named(name) => name.clone(),
+            Ty::Record(_) => "Record".into(),
+            Ty::Json => "Json".into(),
             Ty::List(_) => "List".into(),
             Ty::Map(_, _) => "Map".into(),
             Ty::Option(_) => "Option".into(),
@@ -160,6 +170,17 @@ impl fmt::Display for Ty {
             Ty::Bytes => write!(f, "Bytes"),
             Ty::Range => write!(f, "Range"),
             Ty::Capability(name) | Ty::Named(name) => write!(f, "{name}"),
+            Ty::Json => write!(f, "Json"),
+            Ty::Record(fields) => {
+                write!(f, "{{")?;
+                for (index, (name, ty)) in fields.iter().enumerate() {
+                    if index > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{name}: {ty}")?;
+                }
+                write!(f, "}}")
+            }
             Ty::List(inner) => write!(f, "List<{inner}>"),
             Ty::Map(key, value) => write!(f, "Map<{key}, {value}>"),
             Ty::Option(inner) => write!(f, "Option<{inner}>"),

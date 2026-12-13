@@ -1,0 +1,14 @@
+// Files are reached through the `Fs` capability, and every operation returns
+// a Result that must be handled.
+fn main(fs: Fs) throws IOError {
+    let path = "target/morrow-example.txt"
+    fs.writeText(path, "Morrow wrote this file.\nSecond line.\n")?
+
+    print("exists: {fs.exists(path)}")
+    let text = fs.readText(path)?
+    for line in text.split("\n") {
+        if line.len() > 0 {
+            print("| {line}")
+        }
+    }
+}

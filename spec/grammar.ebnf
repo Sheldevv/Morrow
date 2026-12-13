@@ -1,15 +1,16 @@
 (*
- * Morrow surface grammar — v0.1. This file is the ONLY normative grammar;
- * the EBNF fragments quoted in chapter 01 are excerpts that must agree with it.
+ * Morrow surface grammar — redesigned language (v0.2).
  *
- * This is a readable EBNF. Terminals are quoted; `{ x }` is zero or more,
- * `[ x ]` is optional, `( x | y )` is alternation. Comments use (* *).
- * Commas are optional wherever a newline can separate items; the notation
- * `,?` records that.
+ * This file is the ONLY normative grammar; fragments quoted in chapters are
+ * excerpts and must agree with it. Terminals are quoted; `{ x }` is zero or
+ * more, `[ x ]` optional, `( x | y )` alternation. Comments use (* *).
  *
- * Whitespace and newlines are insignificant to the parser. The
- * statement-terminator transform described in 01 §1.1 inserts VIRTUAL_SEMI
- * tokens before parsing. The indentation transform inserts LBRACE/RBRACE.
+ * Newlines separate statements. Commas are optional wherever a newline can
+ * separate items; `,?` records that. Semicolons are accepted but the
+ * formatter removes them.
+ *
+ * Legacy v0.1 spellings are accepted and marked "legacy": `&T` for `view T`,
+ * `..<` for `..`, and `catch (e)` with a binding. New code uses the new form.
  *)
 
 program        = { item } EOF ;
@@ -38,18 +39,19 @@ static_decl    = "static" ident ":" type "=" expr ;
 (* ---------- types ---------- *)
 
 type_decl      = "type" ident [ "<" generic_params ">" ] "=" type_body ;
-type_body      = "{" [ field { field } ] "}"          (* product type   *)
-               | "distinct" type                      (* newtype        *)
-               | type                                 (* alias          *) ;
+type_body      = record_type                          (* nominal product type *)
+               | "distinct" type                       (* newtype           *)
+               | type                                  (* alias             *) ;
 
-field          = { attribute } visibility? ident ":" type [ "=" expr ] ,? ;
+record_type    = "{" [ field { ","? field } [ ","? ] ] "}" ;
+field          = { attribute } visibility? ident ":" type [ "=" expr ] ;
 
 enum_decl      = "enum" ident [ "<" generic_params ">" ]
-                 "{" variant { variant } "}" ;
-variant        = { attribute } ident
-                 [ "(" [ variant_field { "," variant_field } ] ")"
-                 | "{" [ field { field } ] "}" ] ,? ;
-variant_field  = ident ":" type ;
+                 "{" { variant } "}" ;
+variant        = { attribute } ident [ variant_fields ] ,? ;
+variant_fields = "(" [ payload { ","? payload } [ ","? ] ] ")"   (* positional or named *)
+               | "{" [ field { ","? field } [ ","? ] ] "}" ;
+payload        = [ ident ":" ] type ;                 (* named or positional *)
 
 (* ---------- traits ---------- *)
 
@@ -100,20 +102,21 @@ region_decl    = "region" ident "{" block_body "}" ;
 
 (* ---------- types ---------- *)
 
-type           = type_atom [ "@" "'" ident ] ;
+type           = type_atom [ "?" ] ;                  (* T? is Option<T> *)
 
-type_atom      = "&" type
+type_atom      = "view" type                          (* read-only borrow *)
+               | "&" type                             (* legacy spelling of view *)
                | "mut" type
                | "dyn" bounds
                | "fn" "(" [ type { "," type } ] ")" [ "->" type ]
                  [ "throws" type { "," type } ] [ "pure" ]
-               | "(" [ type { "," type } ] ")"            (* tuple / unit *)
-               | "[" type ";" expr "]"                    (* array *)
-               | "[" type "]"                             (* slice, only behind a view *)
+               | "(" [ type { "," type } ] ")"        (* tuple / unit *)
+               | "[" type ";" expr "]"                (* fixed array *)
+               | "[" type "]"                         (* slice, behind a view *)
                | path [ "<" type_args ">" ] ;
 
 type_args      = type_arg { "," type_arg } ;
-type_arg       = type | "'" ident | expr ;               (* expr = const argument *)
+type_arg       = type | "'" ident | INT ;   (* const args: integers only *)
 
 (* ---------- statements ---------- *)
 
@@ -145,38 +148,51 @@ pattern        = "_"
                | path "{" [ field_pattern { "," field_pattern } ] [ "," ".." ] "}"
                | path "(" [ pattern { "," pattern } ] ")" ;
 field_pattern  = ident [ ":" pattern ] ;
-range_pattern  = literal ( "..<" | "..=" ) literal ;
+range_pattern  = literal ( ".." | "..<" | "..=" ) literal ;
 
 (* ---------- expressions ---------- *)
 
-expr           = assign_expr ;
-assign_expr    = catch_expr ;
-catch_expr     = coalesce_expr { "catch" "(" ident [ ":" type ] ")" block } ;
-coalesce_expr  = or_expr { "??" or_expr } ;
+expr           = catch_expr ;
+
+(* `catch` binds loosest; its block handles a thrown error or an Err result. *)
+catch_expr     = pipe_expr { "catch" [ "(" ident [ ":" type ] ")" ] block } ;
+
+(* Left-associative. The value on the left becomes the first argument. *)
+pipe_expr      = coalesce_expr { "|>" pipe_target } ;
+
+pipe_target    = path [ "<" type_args ">" ] [ "(" [ args ] ")" ]   (* f, f(a), Mod.f(a) *)
+               | path "." ident [ "(" [ args ] ")" ]               (* obj.m, obj.m(a) *)
+               | "." ident [ "(" [ args ] ")" ] ;                  (* .m(a): method on the piped value *)
+
+coalesce_expr  = or_expr [ "??" coalesce_expr ] ;     (* right-associative *)
 or_expr        = and_expr { "||" and_expr } ;
 and_expr       = cmp_expr { "&&" cmp_expr } ;
-cmp_expr       = bitor_expr [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" | "is" ) bitor_expr ] ;
+cmp_expr       = bitor_expr [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) bitor_expr ] ;
 bitor_expr     = bitxor_expr { "|" bitxor_expr } ;
 bitxor_expr    = bitand_expr { "^" bitand_expr } ;
 bitand_expr    = shift_expr { "&" shift_expr } ;
 shift_expr     = range_expr { ( "<<" | ">>" ) range_expr } ;
-range_expr     = additive [ ( "..<" | "..=" ) additive ] ;
+range_expr     = additive [ ( ".." | "..<" | "..=" ) additive ] ;
 additive       = multiplicative { ( "+" | "-" ) multiplicative } ;
 multiplicative = cast_expr { ( "*" | "/" | "%" ) cast_expr } ;
 cast_expr      = unary { "as" type } ;
-unary          = ( "-" | "!" | "~" | "*" ) unary | postfix ;   (* * dereferences a view *)
+unary          = ( "-" | "!" | "~" | "*" ) unary | postfix ;
 postfix        = primary { call_suffix | index_suffix | field_suffix | "?" } ;
+
 call_suffix    = "(" [ args ] ")" ;
 index_suffix   = "[" expr { "," expr } "]" ;
 field_suffix   = "." ident [ "<" type_args ">" ] [ "(" [ args ] ")" ] ;
-args           = arg { "," arg } ;
+args           = arg { "," arg } [ "," ] ;
 arg            = [ ident ":" ] expr ;
 
 primary        = literal
                | "(" [ expr { "," expr } ] ")"
-               | "[" [ expr { "," expr } ] "]"
-               | "[" expr ";" expr "]"
-               | path [ "{" [ field_init { "," field_init } ] "}" ]
+               | list_literal
+               | repeat_literal
+               | object_literal
+               | map_literal
+               | path [ "<" type_args ">" ] [ "(" [ args ] ")" ]
+               | path object_literal
                | "." ident [ "(" [ args ] ")" ]
                | closure
                | "if" [ "let" pattern "=" ] expr block [ "else" ( block | if_expr ) ]
@@ -194,11 +210,28 @@ primary        = literal
                | "continue" [ "'" ident ]
                | block ;
 
+list_literal   = "[" [ expr { "," expr } [ "," ] ] "]" ;
+repeat_literal = "[" expr ";" expr "]" ;
+object_literal = "{" [ field_init { ","? field_init } [ ","? ] ] "}" ;
+map_literal    = "map" "{" [ map_entry { ","? map_entry } [ ","? ] ] "}" ;
+map_entry      = expr ":" expr ;
+field_init     = ident ":" expr ;
+
 closure        = [ "move" ] "|" [ closure_params ] "|" [ "->" type ] ( expr | block ) ;
 closure_params = closure_param { "," closure_param } ;
 closure_param  = ident [ ":" type ] ;
 
 match_arm      = pattern [ "if" expr ] "=>" ( expr | block ) ,? ;
-field_init     = ident [ ":" expr ] ;
 
 literal        = INT | FLOAT | STRING | CHAR | BYTES | "true" | "false" ;
+
+(*
+ * Resolved design points (see DECISIONS.md):
+ *  - An object literal is always a record, whatever its keys look like.
+ *    Quoted and bare keys are two spellings of the same field name.
+ *  - A record converts to a declared `type` only at a typed boundary and
+ *    only when the field set and field types match exactly.
+ *  - `shape` is not in this grammar; inline anonymous record types are.
+ *  - Iteration yields immutable copies; a change needs a place.
+ *  - `Option.None` record fields are omitted by the JSON encoder.
+ *)

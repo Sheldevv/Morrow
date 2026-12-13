@@ -231,6 +231,8 @@ pub enum TypeKind {
     Array(Box<TypeExpr>, usize),
     Slice(Box<TypeExpr>),
     Dyn(Vec<String>),
+    /// `Text?`: sugar for `Option<Text>`.
+    Option(Box<TypeExpr>),
 }
 
 #[derive(Clone, Debug)]
@@ -335,6 +337,10 @@ pub enum ExprKind {
     Bytes(Vec<u8>),
     Tuple(Vec<Expr>),
     Array(Vec<Expr>),
+    /// An object literal: `{ name: "Ada", age: 36 }`. Keys are field names.
+    Object(Vec<(String, Expr)>),
+    /// A map literal: `map { "ada": 36 }`. Keys are text or integer literals.
+    MapLit(Vec<(Expr, Expr)>),
     /// `a`, `a.b.c`; a single segment is a local name.
     Path(Vec<String>),
     /// A leading-dot variant such as `.Some(x)`; the expected type decides which
@@ -353,6 +359,12 @@ pub enum ExprKind {
     },
     Call {
         callee: Box<Expr>,
+        args: Vec<Arg>,
+    },
+    /// `Json.decode<User>(text)`: explicit type arguments on a call.
+    GenericCall {
+        path: Vec<String>,
+        type_args: Vec<TypeExpr>,
         args: Vec<Arg>,
     },
     MethodCall {

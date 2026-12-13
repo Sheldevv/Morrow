@@ -11,7 +11,7 @@ every line of it. That program MUST NOT require understanding:
 - memory allocation, ownership, borrowing, regions, or lifetimes;
 - threads, tasks, async, or executors;
 - traits, generics, higher-order functions, or monads;
-- the difference between `&T` and `mut T`;
+- the difference between `view T` and `mut T`;
 - capabilities, effects, profiles, or manifests.
 
 The first program is:
@@ -58,7 +58,7 @@ addition of tests.
 **Regions.** A beginner never needs a lifetime. Views are inserted, stored
 borrows are rare, and the compiler's messages avoid the word "region" until the
 learner writes one. When regions are introduced (stage 11), the learner already
-knows `&T` from experience, so the concept has a referent.
+knows `&T` from experience, so `view T` has a referent.
 
 **Concurrency.** Tasks are introduced after error handling and collections,
 because `scope`/`spawn` are only meaningful once you can read and write data
@@ -77,7 +77,7 @@ One concept, one word, everywhere: docs, errors, IDE, book, talks.
 |---|---|---|
 | non-owning reference | **view** | reference, borrow, pointer |
 | exclusive view | **write view** (`mut T`) | mutable reference, `&mut` |
-| shared view | **read view** (`&T`) | shared reference, `&` |
+| shared view | **read view** (`view T`) | shared reference, `&` |
 | region with a lifetime | **region** | lifetime, scope, arena (arena is a *kind* of region) |
 | automatically freed memory | **runtime heap** | GC heap, managed heap |
 | authority token | **capability** | permission, handle, token |
@@ -131,16 +131,15 @@ Each of these has a test asserting the rendered text, per
 
 ## 19.7 Exercises and the REPL
 
-The REPL is the zero-friction start: `morrow repl`, then
+The planned REPL is the zero-friction start: `morrow repl` (not implemented in
+the reference CLI yet), then
 
 ```text
 > 2 + 2
 4 : Int
-> let names = List.of("Ada", "Grace")
+> let names = ["Ada", "Grace"]
 > names.map(|n| n.len())
 [3, 5] : List<Int>
-> names.map(|n| n.len()).sum()
-8 : Int
 ```
 
 `:type`, `:effects` and `:docs` answer the three questions a learner has:

@@ -4,6 +4,10 @@ Status: **proposal**. Dates are estimates with stated assumptions, not promises.
 The honest framing: a general-purpose language with this scope is a decade-scale
 effort, and the plan says so.
 
+Current state: a reference interpreter in Rust implements a subset of the core
+language, and several CLI commands are stubs. The phases below describe the
+planned full compiler and runtime; they do not exist yet.
+
 ## 23.1 Assumptions
 
 - A funded core team of 8–12 engineers for the first three phases, growing to

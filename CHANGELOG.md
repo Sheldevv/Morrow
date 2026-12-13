@@ -1,5 +1,44 @@
 # Changelog
 
+## Unreleased — redesign implemented (revision 3)
+
+### Added
+
+- List, object and map literals; record conversion with exact field sets;
+  dot and fixed-key access; Map index returns `Option`.
+- First-class `Json`: `parse`, `stringify`, `encode`, `decode<T>`, `Json.Null`,
+  typed accessors, `Option<Json>` indexing, lexeme-preserving numbers.
+- `view T` read views and `T?` nullable types.
+- `0..n` and `0..=n` ranges.
+- The `|>` pipeline with bare references, calls, method references and the
+  leading-dot receiver form.
+- `catch` handles both a thrown error and an `Err` result; the binding is
+  optional.
+- New examples for objects, maps, nested data, JSON, typed decoding, nullable
+  values, generics, closures, pipelines, ranges and files. The v0.1 programs
+  are kept in `examples/v0.1/`.
+- `MIGRATION.md`.
+
+### Changed (breaking)
+
+- An object literal is always a record; `map { ... }` is the only map literal.
+- `&T` is legacy; `view T` is the documented spelling.
+- `..<` is legacy; `..` is the exclusive range.
+- Map and JSON indexing return `Option`.
+- `Option.None` record fields are omitted by the JSON encoder; see
+  `DECISIONS.md` D18.
+- `shape` is removed from v1.
+- Iteration binds immutable copies; mutation needs a place.
+
+### Fixed
+
+- Pipeline precedence: `catch` is now looser than `|>`, and `??` is
+  right-associative.
+- `?` no longer panics on a value from a `throws` call.
+- Nested generic types such as `List<List<Int>>` parse.
+- A record value keeps working after conversion to a declared type when
+  indexed with a fixed key.
+
 ## Unreleased — design proposal
 
 No compiler change. Documents only.

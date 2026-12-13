@@ -1,0 +1,24 @@
+// JSON is a first-class value. Parsing returns Result, so `?` propagates
+// failures; indexing returns Option, so a missing key is distinct from null.
+fn main() throws JsonError {
+    let text = "\{ \"name\": \"Morrow\", \"version\": 1, \"preview\": null \}"
+    let data = Json.parse(text)?
+
+    print(data.text("name") ?? "?")
+    print(data.int("version") ?? 0)
+    print(data.has("preview"))
+    print(data.has("missing"))
+
+    // A missing key is Option.None; an explicit null is Option.Some(Json.Null).
+    match data["missing"] {
+        .None => print("missing key")
+        .Some(value) => print("present {value}")
+    }
+    match data["preview"] {
+        .None => print("missing key")
+        .Some(value) => print("present {value}")
+    }
+
+    print(Json.stringify(data)?)
+    print(Json.encode(data)?)
+}

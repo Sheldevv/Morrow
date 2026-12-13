@@ -893,7 +893,7 @@ impl<'a> Parser<'a> {
     fn parse_type(&mut self) -> TypeExpr {
         self.soft();
         let start = self.span().start;
-        let kind = if self.eat_punct(Punct::Amp) {
+        let kind = if self.eat_punct(Punct::Amp) || self.eat_kw("view") {
             TypeKind::Read(Box::new(self.parse_type()))
         } else if self.eat_kw("mut") {
             TypeKind::Write(Box::new(self.parse_type()))
@@ -994,15 +994,27 @@ impl<'a> Parser<'a> {
             };
             TypeKind::Path { path, args }
         };
-        let mut span = Span::new(start, self.span().end);
+        let mut ty = TypeExpr {
+            kind,
+            span: Span::new(start, self.span().end),
+        };
         if self.at_punct(Punct::At) {
             self.bump();
             if matches!(self.kind(), TokenKind::Lifetime(_)) {
                 let token = self.bump();
-                span = span.join(token.span);
+                ty.span = ty.span.join(token.span);
             }
         }
-        TypeExpr { kind, span }
+        // `T?` is sugar for `Option<T>`.
+        if self.at_punct(Punct::Question) {
+            self.bump();
+            let span = Span::new(start, self.span().end);
+            return TypeExpr {
+                kind: TypeKind::Option(Box::new(ty)),
+                span,
+            };
+        }
+        ty
     }
 
     fn parse_type_args(&mut self) -> Vec<TypeExpr> {
@@ -1037,6 +1049,22 @@ impl<'a> Parser<'a> {
             self.skip_newlines();
         }
         self.nesting = self.nesting.saturating_sub(1);
+        // `List<List<Int>>` lexes the last two brackets as `>>`. Split it so
+        // nested generic types parse like any other type argument.
+        if self.at_punct(Punct::Shr) {
+            let span = self.span();
+            self.tokens[self.pos] = Token {
+                kind: TokenKind::Punct(Punct::Gt),
+                span,
+            };
+            self.tokens.insert(
+                self.pos + 1,
+                Token {
+                    kind: TokenKind::Punct(Punct::Gt),
+                    span,
+                },
+            );
+        }
         self.expect_punct(Punct::Gt);
         args
     }
@@ -1268,8 +1296,149 @@ impl<'a> Parser<'a> {
         self.parse_catch()
     }
 
-    fn parse_catch(&mut self) -> Expr {
+    /// `x |> f` and `x |> obj.m(a)`.
+    ///
+    /// The piped value becomes the first argument. The right side must be a
+    /// call, which keeps the grammar free of placeholders and partial
+    /// application (SYNTAX-REDESIGN.md §7.6).
+    fn parse_pipe(&mut self) -> Expr {
+        // `|>` binds tighter than `catch` and looser than `??`.
         let mut expr = self.parse_coalesce();
+        loop {
+            self.soft();
+            if !self.at_punct(Punct::PipeGt) {
+                break;
+            }
+            self.bump();
+            self.skip_newlines();
+            let target_start = self.span().start;
+            // `.m(a)` is a method on the piped value, so the value is the
+            // receiver rather than an extra argument.
+            if self.at_punct(Punct::Dot) {
+                self.bump();
+                let (name, _) = self.expect_ident();
+                let args = if self.at_punct(Punct::LParen) {
+                    self.parse_args()
+                } else {
+                    Vec::new()
+                };
+                let span = Span::new(expr.span.start, self.span().end);
+                expr = Expr::new(
+                    ExprKind::MethodCall {
+                        receiver: Box::new(expr),
+                        name,
+                        args,
+                    },
+                    span,
+                );
+                continue;
+            }
+            let TokenKind::Ident(first) = self.kind().clone() else {
+                self.error(
+                    "P0021",
+                    "the right side of `|>` must be a function or method call",
+                    self.span(),
+                );
+                break;
+            };
+            self.bump();
+            let mut path = vec![first];
+            while self.at_punct(Punct::Dot)
+                && matches!(self.peek_kind(1), TokenKind::Ident(_))
+                && !matches!(self.peek_kind(2), TokenKind::Punct(Punct::LParen))
+            {
+                self.bump();
+                let (segment, _) = self.expect_ident();
+                path.push(segment);
+            }
+            // Method reference: `obj.m` passes the value as the receiver's
+            // argument, so `x |> obj.m` is `obj.m(x)`.
+            let receiver_is_value = path
+                .first()
+                .and_then(|name| name.chars().next())
+                .map(|first| first.is_lowercase())
+                .unwrap_or(false);
+            if !self.at_punct(Punct::LParen) && path.len() >= 2 && receiver_is_value {
+                let name = path.pop().unwrap_or_default();
+                let receiver = Expr::new(
+                    ExprKind::Path(path),
+                    Span::new(target_start, self.span().end),
+                );
+                let span = Span::new(expr.span.start, self.span().end);
+                expr = Expr::new(
+                    ExprKind::MethodCall {
+                        receiver: Box::new(receiver),
+                        name,
+                        args: vec![Arg {
+                            name: None,
+                            value: expr,
+                        }],
+                    },
+                    span,
+                );
+                continue;
+            }
+            // Method form: `obj.m(a)`.
+            if self.at_punct(Punct::Dot) && matches!(self.peek_kind(1), TokenKind::Ident(_)) {
+                self.bump();
+                let (name, _) = self.expect_ident();
+                // A method reference `obj.m` takes the piped value as its
+                // only argument; `obj.m(a)` adds the written arguments.
+                let args = if self.at_punct(Punct::LParen) {
+                    self.parse_args()
+                } else {
+                    Vec::new()
+                };
+                let receiver = Expr::new(
+                    ExprKind::Path(path),
+                    Span::new(target_start, self.span().end),
+                );
+                let expr_start = expr.span.start;
+                let mut call_args = vec![Arg {
+                    name: None,
+                    value: expr,
+                }];
+                call_args.extend(args);
+                let span = Span::new(expr_start, self.span().end);
+                expr = Expr::new(
+                    ExprKind::MethodCall {
+                        receiver: Box::new(receiver),
+                        name,
+                        args: call_args,
+                    },
+                    span,
+                );
+                continue;
+            }
+            // `x |> f` and `x |> f(a)` are both calls of `f`.
+            let args = if self.at_punct(Punct::LParen) {
+                self.parse_args()
+            } else {
+                Vec::new()
+            };
+            let expr_start = expr.span.start;
+            let mut call_args = vec![Arg {
+                name: None,
+                value: expr,
+            }];
+            call_args.extend(args);
+            let span = Span::new(expr_start, self.span().end);
+            expr = Expr::new(
+                ExprKind::Call {
+                    callee: Box::new(Expr::new(
+                        ExprKind::Path(path),
+                        Span::new(target_start, self.span().end),
+                    )),
+                    args: call_args,
+                },
+                span,
+            );
+        }
+        expr
+    }
+
+    fn parse_catch(&mut self) -> Expr {
+        let mut expr = self.parse_pipe();
         loop {
             if !self.at_kw("catch") {
                 if self.next_nonspace_is_kw("catch") {
@@ -1280,12 +1449,17 @@ impl<'a> Parser<'a> {
             }
             let start = expr.span.start;
             self.bump();
-            self.expect_punct(Punct::LParen);
-            let (binding, _) = self.expect_ident();
-            if self.eat_punct(Punct::Colon) {
-                let _ = self.parse_type();
-            }
-            self.expect_punct(Punct::RParen);
+            let binding = if self.at_punct(Punct::LParen) {
+                self.bump();
+                let (binding, _) = self.expect_ident();
+                if self.eat_punct(Punct::Colon) {
+                    let _ = self.parse_type();
+                }
+                self.expect_punct(Punct::RParen);
+                binding
+            } else {
+                String::new()
+            };
             let block = self.parse_block();
             let span = Span::new(start, self.span().end);
             expr = Expr::new(
@@ -1492,10 +1666,17 @@ impl<'a> Parser<'a> {
     fn parse_range(&mut self) -> Expr {
         let expr = self.parse_additive();
         self.soft();
+        // `a..b` is exclusive, `a..=b` is inclusive. `a..<b` is kept as an
+        // accepted v0.1 spelling of the exclusive form.
         let inclusive = if self.at_punct(Punct::DotDotLess) {
             false
         } else if self.at_punct(Punct::DotDotEq) {
             true
+        } else if self.at_punct(Punct::Dot)
+            && matches!(self.peek_kind(1), TokenKind::Punct(Punct::Dot))
+        {
+            self.bump();
+            false
         } else {
             return expr;
         };
@@ -1619,7 +1800,8 @@ impl<'a> Parser<'a> {
                 );
                 continue;
             }
-            if self.at_punct(Punct::Dot)
+            if (self.at_punct(Punct::Dot)
+                && !matches!(self.peek_kind(1), TokenKind::Punct(Punct::Dot)))
                 || (matches!(self.kind(), TokenKind::Newline)
                     && self.dot_on_next_line(expr.span.start))
             {
@@ -1849,6 +2031,9 @@ impl<'a> Parser<'a> {
                 self.expect_punct(Punct::RBracket);
                 ExprKind::Array(items)
             }
+            TokenKind::Punct(Punct::LBrace) if self.looks_like_object_literal() => {
+                return self.parse_object_literal();
+            }
             TokenKind::Punct(Punct::LBrace) => {
                 let block = self.parse_block();
                 ExprKind::Block(block)
@@ -1891,6 +2076,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_ident_primary(&mut self, name: String, start: usize) -> Expr {
+        if name == "map" && matches!(self.peek_kind(1), TokenKind::Punct(Punct::LBrace)) {
+            return self.parse_map_literal(start);
+        }
         match name.as_str() {
             "true" => {
                 self.bump();
@@ -2000,7 +2188,11 @@ impl<'a> Parser<'a> {
             while self.at_punct(Punct::Dot) && matches!(self.peek_kind(1), TokenKind::Ident(_)) {
                 self.bump();
                 let (segment, _) = self.expect_ident();
+                let is_json_null = path.len() == 1 && path[0] == "Json" && segment == "Null";
                 path.push(segment);
+                if is_json_null {
+                    break;
+                }
             }
         }
         if self.at_punct(Punct::LBrace) && self.looks_like_struct_literal() {
@@ -2008,8 +2200,124 @@ impl<'a> Parser<'a> {
             let span = Span::new(start, self.span().end);
             return Expr::new(ExprKind::StructLit { path, fields }, span);
         }
+        // `Json.decode<User>(text)`: explicit type arguments are allowed only
+        // on a call whose path starts with a type name, so a comparison such as
+        // `a < b` can never be read as a type argument list.
+        if self.at_punct(Punct::Lt) && path[0].chars().next().is_some_and(char::is_uppercase) {
+            let save_pos = self.pos;
+            let save_diag = self.diagnostics.len();
+            let save_nesting = self.nesting;
+            let type_args = self.parse_type_args();
+            if self.at_punct(Punct::LParen) {
+                let args = self.parse_args();
+                let span = Span::new(start, self.span().end);
+                return Expr::new(
+                    ExprKind::GenericCall {
+                        path,
+                        type_args,
+                        args,
+                    },
+                    span,
+                );
+            }
+            self.pos = save_pos;
+            self.diagnostics.truncate(save_diag);
+            self.nesting = save_nesting;
+        }
         let span = Span::new(start, self.span().end);
         Expr::new(ExprKind::Path(path), span)
+    }
+
+    /// `{ name: "Ada", age: 36 }`, or `{}` when the context supplies a type.
+    fn looks_like_object_literal(&self) -> bool {
+        if !self.at_punct(Punct::LBrace) {
+            return false;
+        }
+        let mut lookahead = 1;
+        while matches!(self.peek_kind(lookahead), TokenKind::Newline) {
+            lookahead += 1;
+        }
+        match self.peek_kind(lookahead) {
+            TokenKind::Punct(Punct::RBrace) => true,
+            TokenKind::Ident(_) | TokenKind::Text(_) => matches!(
+                self.peek_kind(lookahead + 1),
+                TokenKind::Punct(Punct::Colon)
+            ),
+            _ => false,
+        }
+    }
+
+    fn parse_object_literal(&mut self) -> Expr {
+        let start = self.span().start;
+        self.expect_punct(Punct::LBrace);
+        self.nesting += 1;
+        let mut fields = Vec::new();
+        self.skip_newlines();
+        while !self.at_punct(Punct::RBrace) && !self.at_eof() {
+            let key = match self.kind().clone() {
+                TokenKind::Ident(name) => {
+                    self.bump();
+                    name
+                }
+                TokenKind::Text(raw) => {
+                    self.bump();
+                    raw
+                }
+                _ => {
+                    self.error(
+                        "P0022",
+                        "an object key must be a name or a string",
+                        self.span(),
+                    );
+                    self.recover_to_terminator();
+                    break;
+                }
+            };
+            self.expect_punct(Punct::Colon);
+            self.skip_newlines();
+            let value = self.parse_expr();
+            fields.push((key, value));
+            self.skip_newlines();
+            if !self.eat_punct(Punct::Comma) {
+                break;
+            }
+            self.skip_newlines();
+        }
+        self.nesting = self.nesting.saturating_sub(1);
+        self.expect_punct(Punct::RBrace);
+        Expr::new(ExprKind::Object(fields), Span::new(start, self.span().end))
+    }
+
+    /// `map { "ada": 36 }`, or `map {}` with an expected type.
+    fn parse_map_literal(&mut self, start: usize) -> Expr {
+        self.bump(); // map
+        self.expect_punct(Punct::LBrace);
+        self.nesting += 1;
+        let mut entries = Vec::new();
+        self.skip_newlines();
+        while !self.at_punct(Punct::RBrace) && !self.at_eof() {
+            self.skip_newlines();
+            let key = self.parse_primary();
+            if !matches!(key.kind, ExprKind::Text(_) | ExprKind::Int(_)) {
+                self.error(
+                    "P0023",
+                    "a map key must be a text literal or an integer literal",
+                    key.span,
+                );
+            }
+            self.expect_punct(Punct::Colon);
+            self.skip_newlines();
+            let value = self.parse_expr();
+            entries.push((key, value));
+            self.skip_newlines();
+            if !self.eat_punct(Punct::Comma) {
+                break;
+            }
+            self.skip_newlines();
+        }
+        self.nesting = self.nesting.saturating_sub(1);
+        self.expect_punct(Punct::RBrace);
+        Expr::new(ExprKind::MapLit(entries), Span::new(start, self.span().end))
     }
 
     fn looks_like_struct_literal(&self) -> bool {

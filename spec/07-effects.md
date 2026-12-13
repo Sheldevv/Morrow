@@ -3,6 +3,16 @@
 Status: **normative** for effects and capabilities; **unresolved** for full
 effect polymorphism (§7.4) and the verifier (§7.7).
 
+**Implementation status.** The reference interpreter accepts capability
+parameters on `main` and implements `Fs` (`readText`, `writeText`, `exists`),
+`Args` (`len`, `get`) and `Clock` (`nowMillis`). `Rng`, `Net`, `Process`, `Dyn`
+and `Gpu` parameters are accepted by the checker but have no operations yet.
+The effect set, profiles, policies and the verifier below are design-only. There
+is no `async` or `await` in Morrow; suspension is an effect, not syntax.
+The reference interpreter does not sandbox `Fs` paths: the root restriction in
+§7.2 is design-only. Standard output is reached through `print`, not through a
+`Stdout` parameter.
+
 ## 7.1 Two axes, not one
 
 Most "effect system" debates fail because they put two unrelated things on one
@@ -22,6 +32,13 @@ secure anything or too noisy for ordinary code. Morrow separates them.
 fn loadProfile(id: UserId, fs: Fs) -> Profile throws IOError {
     let text = fs.readText("profiles/{id}.toml")?
     return Profile.parse(text)?
+}
+
+// Capability operations return Result; there is no ambient authority.
+fn saveNote(fs: Fs, args: Args) throws IOError {
+    fs.writeText("out/note.txt", "hello")?
+    let first = args.get(0) ?? ""
+    print("wrote for {first}")
 }
 ```
 
@@ -108,7 +125,7 @@ served by parameter passing and lexical shadowing, not by thread-locals or
 dynamic scope:
 
 ```morrow
-fn handle(req: &Request, db: &Db) -> Response throws Error {
+fn handle(req: view Request, db: view Db) -> Response throws Error {
     let tx = db.begin()?
     defer tx.rollback()                    // no-op after commit
     let response = route(req, tx)?
@@ -116,7 +133,7 @@ fn handle(req: &Request, db: &Db) -> Response throws Error {
     return response
 }
 
-fn route(req: &Request, db: &Db) -> Response throws Error { ... }
+fn route(req: view Request, db: view Db) -> Response throws Error { ... }
 ```
 
 - `Db` is an interface (a trait) with a real implementation and a test one.
@@ -141,7 +158,7 @@ Five effects. Closed. No user-defined effects in v1.
 `pure` is the absence of all five and the absence of capability use:
 
 ```morrow
-fn total(prices: &List<Money>) -> Money pure {
+fn total(prices: view List<Money>) -> Money pure {
     var sum = Money.zero
     for p in prices { sum += p }
     return sum
@@ -176,8 +193,8 @@ is sound and conservative. It means a generic function that takes a callback and
 calls it is not `pure` unless the parameter is bounded `pure`:
 
 ```morrow
-fn each<T, F: Fn(&T) pure>(items: &List<T>, f: F) pure { ... }
-fn each<T, F: Fn(&T)>(items: &List<T>, f: F) { ... }   // may do anything
+fn each<T, F: Fn(view T) pure>(items: view List<T>, f: F) pure { ... }
+fn each<T, F: Fn(view T)>(items: view List<T>, f: F) { ... }   // may do anything
 ```
 
 This is the `Fn`-bound story in Morrow: **purity is the only effect that
@@ -204,7 +221,7 @@ Consequences to be honest about:
 
 - **Docs.** `morrow doc` shows the inferred effects and capability parameters of
   every public item. A signature in the docs reads:
-  `fn load(path: &Text, fs: Fs) -> Config throws IOError · alloc, block`.
+  `fn load(path: view Text, fs: Fs) -> Config throws IOError · alloc, block`.
 - **IDE.** Hover on a call shows effects and capabilities; an inlay hint marks
   the first call in a function that introduces `alloc`.
 - **Build.** A profile adds forbidden effects; a violation is a compile error
@@ -311,7 +328,7 @@ simple and locally checkable.
 ## 7.9 Summary in one example
 
 ```morrow
-fn render(frame: &Frame, out: mut Stdout) -> Unit
+fn render(frame: view Frame, out: mut Stdout) -> Unit
     requires frame.width > 0
 {
     out.write(frame.pixels)        // capability: authority to write

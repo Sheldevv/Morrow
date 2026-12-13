@@ -1,0 +1,24 @@
+// Decode JSON into a typed record. Field types drive the conversion, and a
+// missing optional field takes its declared default.
+type User = {
+    name: Text,
+    age: Int,
+    email: Text? = .None
+}
+
+fn main() throws JsonError {
+    let source = "\{ \"name\": \"Ada\", \"age\": 36, \"email\": \"ada@example.com\" \}"
+    let user = Json.decode<User>(source)?
+    let email = user.email ?? "no email"
+    print("{user.name} is {user.age}: {email}")
+
+    let partial = Json.decode<User>("\{ \"name\": \"Grace\", \"age\": 85 \}")?
+    print(Json.encode(partial)?)
+
+    // A wrong type is an error, not a silent default.
+    let broken = Json.decode<User>("\{ \"name\": 1, \"age\": 2 \}") catch (error) {
+        print("decode failed")
+        return
+    }
+    print(broken.name)
+}

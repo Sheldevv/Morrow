@@ -1,0 +1,34 @@
+// Lists, records and maps nest freely. Every level keeps its static type.
+type Person = {
+    name: Text,
+    tags: List<Text>,
+    scores: Map<Text, Int>
+}
+
+type Team = {
+    name: Text,
+    members: List<Person>
+}
+
+fn main() {
+    var scores: Map<Text, Int> = Map.new()
+    scores.insert("math", 90)
+    scores.insert("art", 84)
+
+    let people: List<Person> = [
+        { name: "Ada", tags: ["compiler", "math"], scores: scores },
+        { name: "Grace", tags: ["navy", "math"], scores: scores }
+    ]
+
+    let team: Team = { name: "Languages", members: people }
+    print(team.name)
+
+    for person in team.members {
+        let first = person.tags[0]
+        let math = person.scores["math"] ?? 0
+        print("{person.name}: {first}, math {math}")
+    }
+
+    let matrix = [[1, 2, 3], [4, 5, 6]]
+    print("rows {matrix.len()}, middle {matrix[1][1]}")
+}

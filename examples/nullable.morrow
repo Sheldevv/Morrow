@@ -1,0 +1,28 @@
+// `T?` is Option<T>: the value may be absent. `??` supplies a fallback, and
+// `match` handles both cases explicitly.
+fn find(names: view List<Text>, wanted: Text) -> Int? {
+    var index = 0
+    for name in names {
+        if name == wanted {
+            return .Some(index)
+        }
+        index += 1
+    }
+    return .None
+}
+
+fn main() {
+    let names = ["Ada", "Grace", "Linus"]
+
+    let ada = find(names, "Ada")
+    print(ada ?? -1)
+
+    match find(names, "Nobody") {
+        .Some(index) => print("found at {index}")
+        .None => print("not found")
+    }
+
+    let port: Int? = .Some(8080)
+    let chosen = port ?? 80
+    print("port {chosen}")
+}

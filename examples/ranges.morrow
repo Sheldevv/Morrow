@@ -1,0 +1,20 @@
+// `0..n` stops before n; `0..=n` includes it.
+fn main() {
+    var exclusive: List<Int> = []
+    for i in 0..4 {
+        exclusive.push(i)
+    }
+    print(exclusive)
+
+    var inclusive: List<Int> = []
+    for i in 0..=4 {
+        inclusive.push(i)
+    }
+    print(inclusive)
+
+    var countdown: List<Int> = []
+    for i in 3..0 {
+        countdown.push(i)
+    }
+    print("empty when the start is not below the end: {countdown.len()}")
+}

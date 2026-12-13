@@ -3,6 +3,13 @@
 Status: **normative**. This chapter has one central claim: a language should not
 have two error universes. Morrow has one.
 
+**Implementation status.** `enum` error types, `throws E`, `?`, `catch` (with or
+without a binding), `Result<T, E>`, `requires`/`ensures` checks, `assert` and
+`distinct` types work in the reference interpreter. Error sets, the `Error`
+trait, `context`, `From` adaptation, contracts under `morrow verify`, and the
+panic recovery model are design-only; they are marked below and in
+[IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md).
+
 ## 4.1 The three kinds of "something went wrong"
 
 | Kind | Meaning | Mechanism | Can be ignored? | Cost |
@@ -27,9 +34,9 @@ conversion, no wrapper, no `?` between universes, no boxing. The syntax differs
 because it reads better in different positions:
 
 ```morrow
-fn readConfig(path: &Text) -> Config throws IOError, ParseError { ... }
+fn readConfig(path: view Text) -> Config throws IOError, ParseError { ... }
 
-fn readConfigOr(path: &Text) -> Result<Config, IOError | ParseError> { ... }
+fn readConfigOr(path: view Text) -> Result<Config, IOError | ParseError> { ... }
 ```
 
 Both lines declare the identical type. `throws` is a postfix notation for the
@@ -38,13 +45,13 @@ the success type:
 
 ```morrow
 // The `throws` form says: this returns a Config, or fails.
-fn load(path: &Text) -> Config throws IOError
+fn load(path: view Text) -> Config throws IOError
 
 // The Result form says: the failure is the value.
-fn find(path: &Text) -> Result<Config, IOError>
+fn find(path: view Text) -> Result<Config, IOError>
 ```
 
-Guidance, enforced by the `prefer-throws` lint: use `throws` when failure is
+Guidance (the `prefer-throws` lint is design-only): use `throws` when failure is
 exceptional-for-this-function; use `Result` when the result is stored, compared,
 collected, or passed to generic code. They are the same type, so switching is a
 mechanical edit.
@@ -60,14 +67,14 @@ earns its keep: propagating heterogeneous failures without a domain-enum
 ceremony.
 
 ```morrow
-fn import(path: &Text) -> Library throws IOError, ParseError, SchemaError {
+fn import(path: view Text, fs: Fs) -> Library throws IOError, JsonError, SchemaError {
     let text = fs.readText(path)?            // IOError
-    let doc = Json.parse(text)?              // ParseError
+    let doc = Json.parse(text)?              // JsonError
     return Library.from(doc)?                // SchemaError
 }
 ```
 
-**E-3.** Error-set adaptation at `?`: if the callee's set is a subset of the
+**E-3. (Design-only.)** Error-set adaptation at `?`: if the callee's set is a subset of the
 caller's set, the error widens with no annotation and no cost beyond the tag.
 Otherwise the programmer must provide `Into` (or use `catch`). The diagnostic
 lists the two sets and the missing `Into` impl.
@@ -94,9 +101,9 @@ returning a struct.
 ## 4.3 Propagation and catching
 
 ```morrow
-fn retry<T>(net: Net, url: &Text, attempts: Int) -> Response throws HttpError {
+fn retry<T>(net: Net, url: view Text, attempts: Int) -> Response throws HttpError {
     var lastError: Option<HttpError> = .None
-    for _ in 0..<attempts {
+    for _ in 0..attempts {
         match http.get(url, net) {
             .Ok(response) => return response
             .Err(e) => lastError = .Some(e)
@@ -110,8 +117,18 @@ fn retry<T>(net: Net, url: &Text, attempts: Int) -> Response throws HttpError {
   type `T` when `expr` is `Result<T, _>`. It evaluates exactly once, evaluates
   left-to-right like any postfix operator, and is *not* a hidden branch to a
   labelled block: the MIR shows a normal early return.
-- `expr catch (e) { block }` handles. `e` has the error-set type of `expr`; a
-  single-type set binds that type directly.
+- `expr catch (e) { block }` handles a failure. `e` has the error-set type of
+  `expr`; a single-type set binds that type directly. The binding is optional:
+  `expr catch { fallback }`.
+- `catch` handles **both** a thrown error and a `Result` value. A call that
+  returns `Result` reads like a call that `throws`, because they are the same
+  type:
+
+```morrow
+let parsed = Int.parse(text) catch { 0 }
+let checked = Int.parse(text) catch (e) { 0 }
+```
+
 - `catch` binds to the nearest `catch`, not to the nearest function, so it
   composes with closures:
 
@@ -154,7 +171,7 @@ can be passed anywhere. Combinators are generic over the set:
 ```morrow
 fn retry<T, E>(attempts: Int, action: fn() -> T throws E) -> T throws E
 fn withDeadline<T, E>(limit: Duration, body: fn() -> T throws E) -> T throws E, Timeout
-fn map<T, U, E>(items: &List<T>, f: fn(&T) -> U throws E) -> List<U> throws E
+fn map<T, U, E>(items: view List<T>, f: fn(view T) -> U throws E) -> List<U> throws E
 ```
 
 This is the rule that makes the async examples type-check: `withDeadline` in
@@ -165,20 +182,23 @@ type and no erased error channel.
 ## 4.4 The `Error` trait
 
 ```morrow
+// Design-only: the reference interpreter does not provide the `Error` trait.
 pub trait Error {
     /// Human-readable, lowercase, no trailing period, no stack trace.
-    fn message(self: &Self) -> Text
+    fn message(self: view Self) -> Text
     /// A stable machine-readable identifier. Never localised.
-    fn code(self: &Self) -> ErrorCode { ErrorCode.OTHER }
+    fn code(self: view Self) -> ErrorCode { ErrorCode.OTHER }
     /// The underlying cause, if any.
-    fn source(self: &Self) -> Option<&dyn Error> { .None }
+    fn source(self: view Self) -> Option<view dyn Error> { .None }
 }
 ```
 
 Rules for library authors (checked by lints, reviewed by convention):
 
-- **E-8.** A public function MUST fail with a named type, not `Text`. `throws Text`
-  is legal but triggers `stringly-error`; the fix is a small enum.
+- **E-8.** A public function MUST fail with a named enum type, not `Text`.
+  `throws Text` is rejected, not merely discouraged: the checker requires an
+  enum error type. The fix is a small enum. Stringly errors have no representable
+  type in the reference implementation.
 - **E-9.** An error type SHOULD be an enum whose variants distinguish *recovery
   strategies*, not every possible cause. Causes belong in `source()`.
 - **E-10.** `Debug` output of an error MUST NOT contain secrets. The std
@@ -219,7 +239,7 @@ is (`message`, `code` and `source` take `&self`).
 ## 4.5 Panic: bugs, not failures
 
 ```morrow
-fn at(self: &List<T>, index: usize) -> &T {
+fn at(self: view List<T>, index: usize) -> view T {
     if index >= self.len { panic("index {index} out of bounds for length {self.len}") }
     return unsafe { Ptr.read(&self.ptr[index]) }   // SAFETY: bounds checked above
 }
@@ -318,7 +338,31 @@ types; it is specified here so that the syntax is reserved and the semantics are
 not accidentally invented by a library. See
 [22 §22.6](22-limitations.md#226-unresolved-decisions).
 
-## 4.7 Why not exceptions as they exist elsewhere?
+## 4.7 Implementation notes
+
+The reference interpreter implements this model in a deliberately smaller
+form:
+
+- **Implemented.** Error values are enum values. `throws E` requires a declared
+  enum type (or a built-in error type such as `JsonError`, `IOError` or
+  `ParseError`). A function body may `throw`, may propagate with `?`, and may
+  handle with `catch`, with or without a binding.
+- **Implemented.** `catch` handles a thrown error **and** a `Result` value, so
+  `Int.parse(text) catch { 0 }` and `Json.parse(text)?` behave as written above.
+- **Implemented.** `requires` and `ensures` are checked at run time in the
+  interpreter. `assert` panics with a message. Integer overflow and division by
+  zero panic.
+- **Partial.** Error sets (`throws A, B`) are parsed and checked as a set of
+  enum types; the runtime tag carries one error value.
+- **Design-only.** The `Error` trait, `context`, `From` adaptation, error
+  backtraces, and catching panics. The reference interpreter has no unwinder and
+  no trait objects for errors.
+- **Design-only.** `?` on `Option`. The checker rejects it today; use `??`,
+  `match`, or `if let`.
+- **Design-only.** Refinement `requires` clauses on `distinct` types, and the
+  `morrow verify` pass. A plain `distinct` type and function contracts work.
+
+## 4.8 Why not exceptions as they exist elsewhere?
 
 | Property | Unchecked exceptions (Java, C#, Python) | Checked exceptions (Java) | `Result` only (Rust) | Morrow (`throws` + `?` + `catch`) |
 |---|---|---|---|---|
@@ -336,7 +380,7 @@ the unwinding part. The syntax is exception-shaped because that is what people
 already know, and because `?` composes beautifully; the implementation is a
 return, which is what systems code needs.
 
-## 4.8 Error-message obligations
+## 4.9 Error-message obligations
 
 **E-18.** A diagnostic about an error type MUST name the missing conversion,
 show both sets, and offer the `Into` impl or the `catch`. A diagnostic about a

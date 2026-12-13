@@ -1,0 +1,28 @@
+// `|>` passes the value on the left as the first argument of the call on the
+// right, or as the receiver after a leading dot. Stages stay eager and run
+// left to right.
+fn sum(numbers: view List<Int>) -> Int {
+    var total = 0
+    for number in numbers {
+        total += number
+    }
+    return total
+}
+
+fn double(value: Int) -> Int = value * 2
+
+fn main() {
+    let numbers = [1, 2, 3, 4, 5, 6]
+
+    let evens = numbers |> .filter(|value| value % 2 == 0)
+    print(evens)
+
+    let total = numbers |> sum
+    print("total {total}")
+
+    let doubledTotal = numbers |> sum |> double
+    print("doubled total {doubledTotal}")
+
+    let scaled = numbers |> .map(|value| value * 10)
+    print(scaled)
+}

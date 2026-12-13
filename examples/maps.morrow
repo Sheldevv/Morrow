@@ -1,0 +1,20 @@
+// Maps hold arbitrary keys. A map is not a record: keys are looked up at
+// runtime, so use a map when the key is not fixed in the source.
+fn main() {
+    var scores = map { "Ada": 42, "Grace": 51 }
+    scores["Linus"] = 37
+    let ada = scores["Ada"] ?? 0
+    print("Ada has {ada}")
+    let missing = scores.get("Nobody") ?? 0
+    print("missing: {missing}")
+
+    // Iteration order is not specified; `sorted` gives a stable order by key.
+    for (name, score) in scores.sorted() {
+        print("{name} -> {score}")
+    }
+
+    var heights: Map<Int, Text> = Map.new()
+    heights.insert(1, "one")
+    heights.insert(2, "two")
+    print(heights[2] ?? "missing")
+}
