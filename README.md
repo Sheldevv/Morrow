@@ -50,13 +50,13 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) and [DECISIONS.md](DECISIONS.md).
 [SYNTAX-REDESIGN.md](SYNTAX-REDESIGN.md) is a design proposal, not a change to
 the language. It compares three complete syntax directions and recommends one
 with JSON-shaped data: `[1, 2, 3]` for lists, `{ name: "Ada", age: 36 }` for
-records, `{ "ada": 36 }` for maps, a first-class `Json` type, and `view T` in
-place of `&T`.
+records, `map { "ada": 36 }` for maps, a first-class `Json` type, and `view T`
+in place of `&T`.
 
-The proposal is not implemented. `examples/` holds the same programs rewritten
-in the recommended syntax, and `examples/v0.1/` keeps the programs the current
-toolchain runs. The specification still describes v0.1, and the compiler still
-parses only v0.1.
+The proposal is not implemented, and the compiler parses only v0.1. Programs in
+[examples/](examples) are the current, runnable examples. Programs in
+[examples/proposed/](examples/proposed) use the proposed syntax and do not run
+today. The specification still describes v0.1.
 
 ---
 

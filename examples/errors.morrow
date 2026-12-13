@@ -4,7 +4,7 @@ enum ConfigError {
     BadPort(port: Text)
 }
 
-fn parsePort(text: view Text) -> Int throws ConfigError {
+fn parsePort(text: &Text) -> Int throws ConfigError {
     let parsed = Int.parse(text) catch (e) {
         throw ConfigError.BadPort(text)
     }
@@ -14,16 +14,13 @@ fn parsePort(text: view Text) -> Int throws ConfigError {
     return parsed
 }
 
-fn loadPort(text: Text?) -> Int throws ConfigError {
+fn loadPort(text: Option<Text>) -> Int throws ConfigError {
     let raw = text ?? throw ConfigError.MissingPort
     return parsePort(raw)?
 }
 
 fn main() {
-    let good = loadPort(.Some("8080")) catch { 0 }
-    let bad = loadPort(.None) catch (e) {
-        print("using default after {e}")
-        -1
-    }
+    let good = loadPort(.Some("8080")) catch (e) { 0 }
+    let bad = loadPort(.None) catch (e) { -1 }
     print("{good} {bad}")
 }

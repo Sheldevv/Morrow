@@ -8,26 +8,26 @@ first reference toolchain, not the finished language.
 
 ## Designed, not implemented: syntax and data redesign
 
-[SYNTAX-REDESIGN.md](SYNTAX-REDESIGN.md) proposes a new surface syntax and a
-JSON-inspired data system. **None of it is in the compiler.** The current binary
-parses v0.1 only.
+[SYNTAX-REDESIGN.md](SYNTAX-REDESIGN.md), revision 2, proposes a new surface
+syntax and a JSON-inspired data system. **None of it is in the compiler.** The
+current binary parses v0.1 only.
 
 The proposal adds: list literals `[1, 2, 3]`, record literals
-`{ name: "Ada", age: 36 }` with structural types, map literals
-`{ "ada": 36 }`, a first-class `Json` type with `parse`/`stringify`/`decode`,
+`{ name: "Ada", age: 36 }` with anonymous structural types, `map { ... }` for
+maps, a first-class `Json` type with `parse`/`decode`/`encode`/`stringify`,
 `view T` in place of `&T`, `T?` for `Option<T>`, `0..n` exclusive ranges, eager
 list operations without `.collect()`, and one pipe operator `|>`.
 
-`examples/` is rewritten in that syntax as a read-through test. The toolchain
-does not accept those files, so the CLI example tests fail until the redesign is
-implemented or `examples/` is restored from `examples/v0.1/`. That failure is
-intended and visible; no compiler code was changed for this proposal.
+`examples/` holds the runnable v0.1 programs, and `cargo test` passes on them.
+`examples/proposed/` holds the same programs in the proposed syntax. They are
+read-through examples; the toolchain does not parse them. No compiler code was
+changed for this proposal.
 
 ## How to check the claims
 
 ```bash
 cargo build                 # builds the `morrow` binary
-cargo test                  # 50 tests
+cargo test                  # 58 tests
 ./target/debug/morrow run examples/hello.morrow
 ./target/debug/morrow test examples/tests.morrow
 ```

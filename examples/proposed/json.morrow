@@ -1,0 +1,24 @@
+// JSON is a first-class type: parse, read, stringify, then decode to a record.
+// Proposal only: the reference compiler does not parse this file yet.
+type User = {
+    name: Text,
+    age: Int,
+    email: Text? = .None
+}
+
+fn main() throws JsonError {
+    let text = """{ "name": "Morrow", "version": 1, "released": false }"""
+
+    let data = Json.parse(text)?
+    print(data.text("name") ?? "?")
+    print(data.has("released"))
+    print(Json.stringify(data, pretty: true)?)
+
+    // A missing key is None; a key whose value is null is Some(Json.Null).
+    print(data["author"])
+    print(data.has("author"))
+
+    let user = Json.decode<User>("""{ "name": "Ada", "age": 36 }""")?
+    print("{user.name} is {user.age}, email {user.email ?? "unknown"}")
+    print(Json.encode(user)?)
+}

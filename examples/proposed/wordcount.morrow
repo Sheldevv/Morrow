@@ -1,0 +1,35 @@
+// Read a file through the `Fs` capability and count words in a map.
+// Proposal only: the reference compiler does not parse this file yet.
+fn countWords(text: view Text) -> Map<Text, Int> {
+    var counts: Map<Text, Int> = map {}
+
+    for raw in text.splitWhitespace() {
+        let word = raw.trim().toLower()
+        if word.len() == 0 {
+            continue
+        }
+
+        // `get` returns Option, so `?? 0` gives a new word a starting count.
+        let seen = counts.get(word) ?? 0
+        counts[word] = seen + 1
+    }
+
+    return counts
+}
+
+fn main(fs: Fs) throws IOError {
+    let path = "examples/words.txt"
+    let text = fs.readText(path)?
+
+    let counts = countWords(text)
+    print("read {path}")
+    print("distinct words: {counts.len()}")
+
+    let morrow = counts.get("morrow") ?? 0
+    print("the word 'morrow' appears {morrow} times")
+
+    // Sort by key, because map iteration order is not specified.
+    for (word, count) in counts.sortedBy(|entry| entry.key) {
+        print("{word}: {count}")
+    }
+}

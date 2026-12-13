@@ -1,26 +1,20 @@
 # Morrow — syntax and data system redesign
 
-Status: **design proposal, not a specification change, not implemented.**
+Status: **design proposal, revision 2.** Not a specification change. Not
+implemented.
 
-This document does not change the language. It studies the current design,
-compares three complete syntax directions, and recommends one. Nothing here is
-in the compiler. `examples/` was rewritten in the recommended syntax as a
-read-through test; the v0.1 programs are kept in `examples/v0.1/`, and the
-reference toolchain still parses only v0.1.
+Revision 2 corrects the data model, the nominal/structural question, JSON
+missing-value semantics, JSON error propagation, `Option` serialisation, the
+grammar delta, JSON number precision, pipeline semantics and the repository
+notes. §11 lists every correction and why it was needed.
 
-How to read this document:
+What this document is not:
 
-| Part | Question it answers |
-|---|---|
-| 1 | What does the repository actually contain? |
-| 2 | What three syntax directions did I design? |
-| 3 | Which direction wins, and on what evidence? |
-| 4 | What is the recommended language, category by category? |
-| 5 | How does the JSON-inspired data system work? |
-| 6 | What do real programs look like in it? |
-| 7 | What grammar, parser and compiler changes does it need? |
-| 8 | How does a v0.1 program migrate? |
-| 9 | What did I reject, and what still needs a test? |
+- It is not the language. `spec/` still describes v0.1, and the compiler still
+  parses only v0.1.
+- It is not a claim of support. Programs in this document do not run today.
+  The runnable examples are `examples/`; the proposed ones are
+  `examples/proposed/`, and they are labelled as proposals.
 
 ---
 
@@ -30,12 +24,11 @@ How to read this document:
 
 The specification is unusually complete. The parts that matter for syntax:
 
-- One semantics, three proof levels (inferred, checked, ruled). A program at
-  level 3 is the same text as at level 1, with annotations added.
+- One semantics, three proof levels (inferred, checked, ruled).
 - `let` binds immutably, `var` binds mutably, and `mut T` is a **write view**,
   never a mutable variable. This is the best decision in the language.
-- Values have value semantics. `Text`, `List`, `Map` copy in O(1) by
-  copy-on-write; products copy when every field is copyable.
+- Value semantics. `Text`, `List`, `Map` copy in O(1) by copy-on-write;
+  products copy when every field is copyable.
 - `throws E` **is** `Result<T, E>`. One error type, not two.
 - Capabilities (`Fs`, `Net`, `Clock`, `Args`) are parameters. Authority cannot
   be forged.
@@ -45,91 +38,55 @@ The specification is unusually complete. The parts that matter for syntax:
   `extend` (methods and conformances). No implementation inheritance.
 - No `async`/`await`, no `null`, no truthiness, no implicit numeric conversion,
   no assignment as an expression, no token macros.
-- Statements end at a newline, with a closed list of continuation rules.
-  Semicolons are legal but removed by the formatter.
+- Statements end at a newline, with a closed continuation rule.
 
 ### 1.2 The design as built
 
-`IMPLEMENTATION_STATUS.md` is honest. The reference toolchain implements a real
-but small subset: functions, `let`/`var`, product types, enums, `distinct`,
-aliases, `extend`, `Option`/`Result`, `List`/`Map`, closures, patterns, ranges,
-`pure`, capabilities, contracts, `defer`, typed errors. It does not implement
-traits, user generics, modules, concurrency, regions, FFI or native code.
-
-The consequence for this proposal: **syntax that the compiler cannot run is not
-free, but it is not fake either.** A proposal that only exercises implemented
-features would not be a redesign of Morrow; it would be a redesign of the
-subset. I use the full design as the target and say which parts are far away.
+`IMPLEMENTATION_STATUS.md` is honest. The toolchain implements functions,
+`let`/`var`, product types, enums, `distinct`, aliases, `extend`,
+`Option`/`Result`, `List`/`Map`, closures, patterns, ranges, `pure`,
+capabilities, contracts, `defer` and typed errors. It does not implement traits,
+user generics, modules, concurrency, regions, FFI or native code.
 
 ### 1.3 What actually hurts a beginner today
 
-I read all nine examples and the twenty-three programs in
-`spec/17-examples.md`. Five constructs carry most of the avoidable weight.
-
 | Construct | Why it costs a beginner | Example from the repository |
 |---|---|---|
-| `&T` | One glyph, two meanings to learn (address of, and "read only"), and it appears in most signatures | `fn total(prices: &List<Money>)` |
+| `&T` | One glyph, two meanings to learn, in most signatures | `fn total(prices: &List<Money>)` |
 | `List.of(...)` / `Map.new()` | A constructor call for the most common data in programming | `let shapes: List<Shape> = List.of(...)` |
-| Type annotation to create an empty container | The annotation exists only to feed inference | `var counts: Map<Text, Int> = Map.new()` |
-| Four spellings of "make a value" | `Point { x: 1 }`, `Shape.Circle(1.0)`, `Port(3)`, `List.of(1)` | `spec/17` §17.6, §17.7, §17.10 |
-| `.collect()` after every lazy call | The beginner learns a word that means "now, really" | `people.filter(..).collect()` |
+| Annotation to create an empty container | The annotation exists only to feed inference | `var counts: Map<Text, Int> = Map.new()` |
+| Four spellings of "make a value" | `Point { x: 1 }`, `Shape.Circle(1)`, `Port(3)`, `List.of(1)` | `spec/17` |
+| `.collect()` after every lazy call | The beginner learns a word that means "now" | `people.filter(..).collect()` |
 
-The last one is not a data-model problem. It is a pipeline problem, and the
-recommended direction fixes it by making list operations eager and by adding one
-pipe operator.
+### 1.4 The opportunity and the risk
 
-### 1.4 The opportunity
+JSON-shaped data is the most widely read data notation in the world. A language
+that reads and writes it natively removes a translation step that beginners pay
+for every day.
 
-The specification says `List.of` and `Map.of` exist because there was no better
-literal. There is a better literal, and every language that adopted one — Python,
-JavaScript, Ruby, Swift, Go, Kotlin, Rust, Elixir — kept it. JSON-shaped data is
-the most widely read data notation in the world. A language that can read and
-write it natively removes a translation step that beginners pay for every day.
+The risk is that "JSON-shaped" becomes "untyped". Revision 1 of this document
+made two mistakes in that direction, and revision 2 corrects both:
 
-But JSON alone is not a data model. JSON has no types, no methods, no
-distinction between "record with known fields" and "map with unknown keys", and
-one number type. A design that stops at "JavaScript objects" would weaken
-Morrow's central promise: a signature tells the truth.
+1. Quotation marks changed the type of an object. `{ name: "Ada" }` was a
+   record; `{ "name": "Ada" }` was a map. No reader can see why.
+2. JSON object access returned `.Null` for a missing key, so `{}` and
+   `{"name": null}` became indistinguishable.
 
-So the redesign has one question to answer, and it is the question this document
-spends most of its length on:
-
-> Can one literal syntax serve a typed record, a dynamic map, and a JSON value
-> without making them the same thing?
-
-My answer is yes, with three rules:
-
-1. **Shape comes from the keys.** Unquoted identifier keys make a **record**
-   with known field types. Quoted keys make a **map** with one value type.
-2. **Access is uniform.** `x.name` and `x["name"]` both work on both, so the
-   beginner's first guess is right.
-3. **JSON is a type, not the type system.** `Json` is a normal enum with
-   constructors, methods and a decode path into static types.
+The corrected design keeps one promise: **data looks like JSON, types stay
+static, and a signature tells the truth.**
 
 ---
 
 ## 2. Three complete directions
 
-Each direction below is a coherent language, not a skin. The same feature set is
-shown in all three, so the comparison is about syntax and not about power. Every
-direction keeps: static typing, inference, capabilities, effects, typed errors,
-views, structured concurrency, comptime and FFI.
+Each direction is a coherent language, not a skin. Every direction keeps static
+typing, inference, capabilities, effects, typed errors, views, structured
+concurrency, comptime and FFI. The examples use the corrected data model, so the
+comparison is about syntax, not power.
 
 ### 2.1 Direction A — Plain
 
-Priorities: the fewest symbols on screen, indentation blocks, no braces, no
-semicolons, sentence-like declarations.
-
-Rules:
-
-- Blocks by indentation after `:`.
-- `func` for a function, `let`/`var`, `type`/`record` for data.
-- Data literals `[]` and `{}` (JSON rules from §5).
-- Views: `read T` and `write T` (no glyphs at all).
-- Option: `T?`.
-- Errors: `throws`, `?`, `catch (e) { }`.
-- Closures: `(x) => x * 2`.
-- No statement terminator of any kind.
+Indentation blocks, no braces, no semicolons, sentence-like declarations.
 
 ```morrow
 # A guest list: data, a function, an error and a loop.
@@ -164,26 +121,12 @@ func main():
 ```
 
 Reading: excellent. The eye sees words, not tokens. Writing: the `:` is a small
-tax, and every editor must be trusted to keep indentation exact. This direction
-is the easiest to read and the hardest to keep honest in diffs, generated code
-and mixed-tab teams. It also costs a second parser mode, or the deletion of the
-brace form that the current formatter and tests assume.
+tax, and every editor must be trusted to keep indentation exact. It costs a
+second parser mode, and the current formatter and tests assume braces.
 
 ### 2.2 Direction B — Expressive
 
-Priorities: density, pipelines, one-line programs, maximum composition, trailing
-closures, optional chaining.
-
-Rules:
-
-- Brace blocks, expression bodies everywhere, `=>` for short functions.
-- Data literals `[]` and `{}`.
-- Views: `&T` / `mut T` (unchanged).
-- Option: `T?`, with `?.` safe access and `a ?? b`.
-- Errors: `throws`, `?`, `catch`.
-- Pipe: `value |> f`, method shorthand `|> .len`.
-- Trailing closure: `items.filter { |x| x > 0 }`.
-- Type ascription `x as T`, destructuring in every binding.
+Density, pipelines, one-line programs, trailing closures.
 
 ```morrow
 type Guest = { name: Text, age: Int }
@@ -203,25 +146,22 @@ fn main() {
         { name: "Alice", age: 31 },
         { name: "Bob", age: 12 },
     ]
-    let admitted = guests
+    guests
         |> .filter { |g| g.age >= 18 }
         |> .map { |g| "welcome, {g.name}" }
-    admitted.each { |m| print(m) }
-    print("{admitted.len()} of {guests.len()} admitted")
+        |> .each { |m| print(m) }
+    print("{guests.len()} guests")
 }
 ```
 
 Reading: dense and fast for an expert. Writing: delightful, until you meet a
-line you cannot scan. `?.`, `?`, `=>` and `|>` are four glyph operators with
-different jobs, and two of them (`?` and `?.`) differ by one character with
-unrelated meanings. This is the direction that most improves a 300-line file and
-most hurts a 30-line one.
+line you cannot scan. `?`, `?.`, `=>` and `|>` are four glyph operators with
+different jobs, and two of them differ by one character with unrelated meanings.
 
 ### 2.3 Direction C — Balanced (recommended)
 
-Priorities: JSON-shaped ordinary data, braces and newline termination as today,
-`var`/`let`/`mut` unchanged in meaning, one new glyph (`|>`), and a view keyword
-that removes `&`.
+JSON-shaped literals, braces and newline termination as today, `var`/`let`/
+`mut` unchanged in meaning, `view T` instead of `&T`, one pipe.
 
 ```morrow
 type Guest = {
@@ -260,19 +200,17 @@ fn main() {
 }
 ```
 
-Reading: the braces give the eye a strong frame, the data is JSON with types,
-and the control flow is the same shape the specification already has. Writing:
-almost the same keystrokes as B, with none of the glyph overload. The cost is
-that it is not as terse as B and not as clean as A.
+Reading: braces give the eye a frame, the data is JSON with types, and control
+flow has the shape the specification already uses. Writing: almost the same
+keystrokes as B, with none of the glyph overload.
 
-**Recommendation: C.** §3 gives the scores and §4 the rules.
+**Recommendation: C.**
 
 ---
 
 ## 3. Evaluation
 
-Scores are 1 (poor) to 5 (excellent), judged against eleven criteria from the
-brief. "v0.1" is the current language, kept as a baseline.
+Scores 1 (poor) to 5 (excellent). "v0.1" is the current language, as a baseline.
 
 | Criterion | A Plain | B Expressive | C Balanced | v0.1 |
 |---|---|---|---|---|
@@ -289,51 +227,24 @@ brief. "v0.1" is the current language, kept as a baseline.
 | Migration cost (higher is cheaper) | 1 | 3 | 4 | 5 |
 | **Total** | **41** | **39** | **49** | **40** |
 
-Why each score:
-
-- **A loses on tooling.** Indentation needs a second token transform, a
-  formatter that cannot be wrong, and generated-code and merge handling that
-  editors get wrong. The specification already lists this as experimental for
-  exactly this reason.
-- **A loses on precision.** With `read T`/`write T` and no visible copy marker,
-  the reader cannot see when a value is copied. C keeps `mut T` and adds
-  `view T`, so the write case still looks different from the read case.
+- **A loses on tooling.** Indentation needs a token transform, a formatter that
+  cannot be wrong, and merge handling that editors get wrong.
+- **A loses on precision.** With `read T`/`write T` and no copy marker, the
+  reader cannot see when a value is copied. C keeps `mut T` and adds `view T`.
 - **B loses on learnability.** `?` means "propagate" and `?.` means "ignore
-  absence"; `!` means "assert" in other languages and must not exist here. The
-  density is real, but a beginner cannot guess it.
-- **B loses on predictability.** A pipe is only readable if every stage is a
-  function of one argument, which pushes the whole standard library toward
-  curried forms. That is a semantics change hidden in a syntax decision.
-- **C loses on conciseness** to both, because it keeps `return`, braces and
-  explicit `let`. It wins on the two criteria that decide whether a language is
-  adopted at all: a beginner can read it, and a formatter can be exact.
-- **v0.1 loses on learnability** because of `&T`, `List.of` and the annotation
-  needed before `Map.new()`.
-
-### 3.1 Where each direction is genuinely better
-
-| Task | Best | Why |
-|---|---|---|
-| First ten minutes | A | No glyphs except `{}` and `[]` |
-| A 200-line data pipeline | B | Pipes and trailing closures read top to bottom |
-| Reviewing a diff | C | Braces survive reindentation and merge tools |
-| Reading someone else's code | A, C | Keywords carry the meaning |
-| Teaching views | C | `view T` and `mut T` are two words, one contrast |
-| Teaching errors | A, C | `throws` and `catch` stay explicit |
-| Generated code | C | Braces are unambiguous without indentation |
-
-The decisive fact: A's advantage is real but it is a *formatting* advantage, and
-C can adopt it later as an optional style, exactly as the current specification
-plans (`style = "indent"`). C's advantages cannot be retrofitted onto A without
-turning A into C.
+  absence"; the density is real, but a beginner cannot guess it.
+- **B loses on predictability.** A pipe is only readable if every stage takes
+  one argument, which pushes the standard library toward curried forms. That is
+  a semantics change hidden in a syntax decision.
+- **C loses on conciseness** to both because it keeps `return` and braces. It
+  wins the two criteria that decide adoption: a beginner can read it, and a
+  formatter can be exact.
 
 ---
 
 ## 4. The recommended language
 
-This section walks every category in the brief and gives the rule for Direction
-C. Rules marked **semantic** change meaning and are called out; everything else
-is pure syntax.
+Rules marked **semantic** change meaning. Everything else is syntax.
 
 ### 4.1 Comments and source
 
@@ -346,8 +257,8 @@ Unchanged.
 /* block /* nested */ comment */
 ```
 
-Source is UTF-8, LF on disk, no byte-order mark. The formatter writes four
-spaces, no tabs, 100 columns, one statement per line.
+UTF-8, LF on disk, no byte-order mark. The formatter writes four spaces, no
+tabs, 100 columns, one statement per line.
 
 ### 4.2 Names and keywords
 
@@ -357,34 +268,29 @@ spaces, no tabs, 100 columns, one statement per line.
 `static`, `comptime`, `unsafe`, `extern`, `distinct`, `dyn`, `pure`, `where`,
 `requires`, `ensures`, `as`, `in`, `is`, `move`, `self`, `Self`, `true`, `false`.
 
-Keyword changes from v0.1: **add** `view`; **remove** none. `mut` keeps both its
-meanings (`var` for rebinding, `mut T` for a write view) and that distinction is
-kept on purpose. 48 reserved words.
+Changes: **add** `view` and `map` (as a literal prefix, not a full keyword use);
+**remove** none. `mut` keeps both meanings (`var` for rebinding, `mut T` for a
+write view). 49 reserved words.
 
 ### 4.3 Variables and constants
 
 ```morrow
-let name = "Alice"          // immutable binding
-var score = 0               // mutable binding
+let name = "Alice"
+var score = 0
 score += 10
 
-const MAX_SCORE = 100       // compile-time constant, type inferred
+const MAX_SCORE = 100
 const TIMEOUT: Duration = Duration.seconds(30)
 static VERSION: Text = "1.0"
 ```
 
-Changes: the type annotation on `const` becomes optional (inferred from the
-initialiser), because the initialiser is a literal in almost every case.
-`static` rules are unchanged: immutable or synchronised.
-
-Shadowing is allowed in an inner scope. Rebinding a `let` is an error with a
-fix-it that swaps the keyword.
-
-**Semantic note:** none.
+Change: the annotation on `const` is optional, because the initialiser is
+almost always a literal. `static` rules are unchanged: immutable or
+synchronised.
 
 ### 4.4 Primitive values and text
 
-Unchanged, except two additions.
+Unchanged.
 
 ```morrow
 42   0xff   0o755   0b1011   1_000_000   3.5   1.0e9   42u8   1.5f32
@@ -400,15 +306,12 @@ r"raw text, no escapes"
 b"bytes"   b"\x00\xff"
 ```
 
-Additions: `\{}` and `\}` escape a brace, and a format spec may use a name in
-front of the colon for readability, `{price:.2f}` staying identical.
-
-There is still no `String`/`str` split, no `null`, no truthiness, and no
-implicit numeric conversion. Those are strengths.
+There is no `String`/`str` split, no `null`, no truthiness and no implicit
+numeric conversion.
 
 ### 4.5 Operators and assignment
 
-Precedence is unchanged except for the new pipe. Tightest first:
+Tightest first:
 
 | Level | Operators |
 |---|---|
@@ -426,41 +329,26 @@ Precedence is unchanged except for the new pipe. Tightest first:
 | 12 | `&&` |
 | 13 | `\|\|` |
 | 14 | `??` |
-| 15 | `\|>` (left, lowest) |
-| 16 | `catch` (postfix) |
+| 15 | `\|>` (left) |
+| 16 | `catch` (postfix, lowest) |
 
 Changes:
 
-- **Ranges lose a glyph.** `0..<n` becomes `0..n` (exclusive); `0..=n` stays
-  (inclusive). One less punctuation mark on the most common loop in the
-  language, and it matches Python slicing and Rust's start-exclusive `Range`.
-- **One pipe.** `x |> f` is `f(x)`. It exists because method chains cover "call
-  on this value" but not "send this value into the next step", and because the
-  alternative (`?.`, `!`, `.collect()`) is worse. The pipe takes exactly one
-  call on its right, and the call must have one argument hole. Detail in §7.4.
-- **`is` becomes the type test**, unchanged in meaning.
-- Assignment stays a statement. `=` and its compounds are unchanged.
-
-`&`, `^`, `|` stay unambiguous because unary `&` does not exist.
+- **Ranges lose a glyph.** `0..<n` becomes `0..n` (exclusive); `0..=n` stays.
+- **One pipe.** `x |> f` is `f(x)`. Its rules are in §9.3.
+- `is` stays the type test. Assignment stays a statement.
 
 ### 4.6 Blocks, statements and termination
 
 Unchanged: newline-terminated statements, `;` accepted and removed, a closed
-continuation list. Braces are the normative form. The indentation style stays an
-optional project setting, and the redesign makes the transform easier because
-`:` is no longer used for type ascription in expression position.
+continuation list, braces normative, indentation style an optional project
+setting. Trailing commas are allowed everywhere and inserted by the formatter in
+multi-line lists.
 
-Two additions:
-
-- A **trailing comma** is allowed in every list: parameters, arguments, fields,
-  array items, match arms. The formatter inserts it in multi-line lists.
-- A block whose last expression has a non-`Unit` type used as a statement gets
-  `unused-value` unless written `_ = expr`. Unchanged from v0.1.
-
-### 4.7 Types
+### 4.7 Declarations and types
 
 ```morrow
-// A named record. Fields can have defaults; `pub` controls visibility.
+// A nominal record: a new type with a name, fields and methods.
 pub type User = {
     name: Text,
     age: Int,
@@ -474,44 +362,27 @@ type Metres = distinct Float
 // An alias: no new type.
 type Handler = fn(Request) -> Response
 
-// A structural type used inline. No declaration needed.
-fn distance(a: { x: Float, y: Float }, b: { x: Float, y: Float }) -> Float =
-    ((a.x - b.x) ** 2.0 + (a.y - b.y) ** 2.0).sqrt()
+// A structural shape: a name for a field set, not a new type. Optional.
+shape Size = { width: Int, height: Int }
 ```
 
 Rules:
 
-- A record type is written `{ field: Type, ... }` and is **structural**. Two
-  record types with the same fields are the same type. `type User = { ... }`
-  gives that shape a name and a place to hang methods, but does not make it
-  nominal.
-- **Nominal identity comes from `distinct`.** That is the tool for "a `UserId`
-  is not an `Int`" and "this `Port` is validated". The current design already
-  has this tool; the redesign stops using nominal records for the beginner path
-  and reserves nominality for the case where it protects an invariant.
-- **Width subtyping, one way.** `{ name, age, admin }` is assignable to
-  `{ name, age }` when the target is a read parameter or a `let`. This is what
-  makes "pass a bigger object to a function that needs less" work, and it is
-  what every dynamically typed language gives for free. It is restricted to
-  positions where no write can occur, so a function cannot add a field the
-  caller does not have.
-- Records are `Copy` when every field is `Copy`, and copy-on-write otherwise.
-  Order of fields is irrelevant for typing and fixed for layout.
-- `Int`, `Float`, `Bool`, `Char`, `Text`, `Unit`, `Never`, tuples, fixed arrays
-  `[T; N]`, slices behind a view, function types, `dyn Trait`, `Any` are
-  unchanged.
-- `Option<T>` gains the postfix sugar `T?`: `Text?` is `Option<Text>`. The sugar
-  is a second spelling of the same type, printed as `Text?` by the formatter
-  when it is short. There is still no `null` and no `?.` operator.
-- Unions in a `throws` clause stay a comma list. `throws A, B` reads as a set,
-  which is what it is.
-
-**Semantic change:** records become structural. This is the one change in the
-proposal that alters type identity, and §8 treats it as the migration risk it is.
+- **`type X = { ... }` is nominal.** `User` and `Admin` with identical fields
+  are different types. This is the existing rule and revision 2 keeps it (§5.2).
+- **An object literal has a structural type.** It is not a `User` until it is
+  used where a `User` is expected; see the conversion rule in §5.2.
+- **`distinct T`** gives nominal identity to a scalar. Unchanged.
+- **`type X = Y`** aliases. Unchanged.
+- **`shape X = { ... }`** names a structural field set so a signature can be
+  short. `shape` types have no methods and cannot implement traits; this is the
+  price of being open. Marked **unresolved** in §10.4.
+- `Option<T>` gains the postfix sugar `T?`.
+- `throws` stays a comma list, because it is a set.
 
 ### 4.8 Enums
 
-Unchanged in shape.
+Unchanged.
 
 ```morrow
 pub enum Shape {
@@ -521,12 +392,8 @@ pub enum Shape {
 }
 ```
 
-- Variants are namespaced: `Shape.Circle(1.0)` in value position, `.Circle(r)`
-  when the expected type is known.
-- Payloads are positional with names for documentation, or named fields.
-- One change: a variant with one unnamed payload may also be constructed with
-  the record form when the payload is a record, `Shape.Rect { width: 2.0,
-  height: 3.0 }`, which is already the case in v0.1. No change.
+Variants are namespaced (`Shape.Circle(1.0)`) or leading-dot when the expected
+type is known (`.Circle(r)`).
 
 ### 4.9 Functions
 
@@ -546,55 +413,31 @@ fn sum(numbers: ...Int) -> Int {
     for n in numbers { total += n }
     return total
 }
-
-// Named arguments, once the first one appears, all the rest are named.
-let page = http.get(url, net, timeout: Duration.seconds(2))
 ```
 
-Changes:
+Change: **`view T` replaces `&T`.** A read view is the most common parameter
+type, and it should not be a glyph the reader has to decode. It pairs with
+`mut`: `view Text`, `mut Text`. Receivers follow: `self: view Point`,
+`self: mut Point`, `self: Point`.
 
-- **`view T` replaces `&T`.** A read view is the most common parameter type in
-  a systems language, and it should not be a punctuation mark the reader has to
-  decode. `view` is short, it is a word, and it pairs with `mut`:
-  `view Text`, `mut Text`. The receiver rules follow: `self: view Point`,
-  `self: mut Point`, `self: Point` (consuming).
-- Parameters stay typed. Return types stay optional with a lint on public
-  functions.
-- `= expr` is still sugar for `{ return expr }`.
-- Defaults, variadics and named arguments are unchanged.
+Parameters stay typed; return types stay optional with a lint on public
+functions; `= expr` is still sugar for `{ return expr }`. Defaults, variadics
+and named arguments are unchanged.
 
-**Semantic note:** none; `view` is a rename of `&`.
-
-### 4.10 Closures and pipelines
+### 4.10 Closures and collection operations
 
 ```morrow
 let double = |x| x * 2
 let add = |a: Int, b: Int| -> Int { a + b }
-let counter = || {
-    var n = 0
-    move || { n += 1, n }
-}
 
 let adults = people.filter(|p| p.age >= 18)
 let names = people.map(|p| p.name)
 let total = prices |> sum
 ```
 
-Changes:
-
-- **List operations are eager and return lists.** `.filter`, `.map`,
-  `.sortedBy` return `List<T>`. There is no `.collect()` and no iterator type in
-  the beginner path; the lazy iterator protocol still exists for `for` and for
-  advanced code, but it is not required to read a pipeline. The compiler fuses
-  a chain internally (a loop, one allocation), so the visible form is also the
-  fast form.
-- **The pipe `|>` sends a value into a one-argument call.** `x |> f` is `f(x)`,
-  and `xs |> List.sum` is `List.sum(xs)`. It exists so that a name in the
-  standard library can be a step without making every function a method.
-- Capture rules, `move`, coercion to `fn`, and `dyn Fn` are unchanged.
-
-**Semantic note:** eagerness is a performance and semantics change, recorded in
-§8.
+Change: **`.filter`, `.map`, `.sortedBy` return `List<T>`.** There is no
+`.collect()` in the beginner path. The order is defined in §9.4, and the
+compiler may fuse the chain because the order is defined.
 
 ### 4.11 Objects, methods, traits
 
@@ -602,9 +445,7 @@ Changes:
 type Counter = { count: Int, step: Int = 1 }
 
 extend Counter {
-    fn increment(self: mut Counter) {
-        self.count += self.step
-    }
+    fn increment(self: mut Counter) { self.count += self.step }
     fn value(self: view Counter) -> Int = self.count
 }
 
@@ -619,23 +460,19 @@ extend Circle : Shape {
 ```
 
 Unchanged: no implementation inheritance, no properties (`.field` never runs
-code), `extend` for both inherent methods and conformances, orphan rule,
-`dyn Trait` explicit.
-
-One addition: a record may satisfy a trait structurally only through an
-explicit `extend`, as today. Structural typing applies to data, not behaviour,
-so the reader never has to ask "where is this method defined?".
+code), `extend` for inherent methods and conformances, orphan rule, explicit
+`dyn Trait`. Only nominal types can be extended; an anonymous shape cannot, and
+the error says to declare a `type`.
 
 ### 4.12 Memory and views
 
 ```morrow
-fn total(prices: view List<Money>) -> Money { ... }      // read view
-fn push(item: Item, queue: mut List<Item>) { ... }       // write view
-fn consume(self: Buffer) -> Bytes { ... }                 // ownership transfer
+fn total(prices: view List<Money>) -> Money { ... }
+fn push(item: Item, queue: mut List<Item>) { ... }
+fn consume(self: Buffer) -> Bytes { ... }
 
 region scratch {
-    var table: Map<Text, Int> = Map.new()
-    // one bulk free at the closing brace
+    var table: Map<Text, Int> = map {}
 }
 
 unsafe {
@@ -644,31 +481,19 @@ unsafe {
 }
 ```
 
-Changes:
-
-- `&T` becomes `view T`, as in §4.9.
-- A **view is written where it is created** as well as in signatures, so a
-  beginner can see the difference between a copy and a look: `let n =
-  numbers.len()` (the receiver is borrowed for the call) versus
-  `let first = numbers[0]` (a copy). The language service shows the inserted
-  view as an inlay hint, as today.
-- `region r { }`, arenas, unsafe blocks and the `SAFETY` comment rule are
-  unchanged.
-
-**Semantic note:** none. This is the current model with a readable spelling.
+`&T` becomes `view T`. `region`, arenas, unsafe blocks and the `SAFETY` comment
+rule are unchanged.
 
 ### 4.13 Errors
 
 ```morrow
-type Port = distinct Int requires 1..=65535
-
-fn parsePort(text: view Text) -> Port throws ParseError {
+fn parsePort(text: view Text) -> Int throws ParseError {
     let n = Int.parse(text)?
     if n < 1 || n > 65535 { throw ParseError("port out of range") }
-    return Port(n)
+    return n
 }
 
-fn main(fs: Fs) throws IOError {
+fn main(fs: Fs) throws IOError, ParseError {
     let text = fs.readText("config.txt")?
     let port = parsePort(text.trim()) catch (e) {
         print("bad port: {e}")
@@ -679,10 +504,8 @@ fn main(fs: Fs) throws IOError {
 ```
 
 Unchanged: `throws`, `?`, `throw`, `catch (e) { }`, `Option`, `Result`,
-exhaustive `match`, panic for bugs only.
-
-One addition: `catch` may omit the binding, `expr catch { fallback }`, when the
-error is not needed. One word saved on the most common recovery path.
+exhaustive `match`, panic for bugs. Addition: `catch` may omit the binding when
+the error is not needed: `expr catch { fallback }`.
 
 ### 4.14 Control flow
 
@@ -704,11 +527,6 @@ while let .Some(item) = queue.pop() {
     consume(item)
 }
 
-loop {
-    let packet = socket.receive()?
-    if packet.isFinal { break packet }
-}
-
 'outer: for row in grid {
     for cell in row {
         if cell.isBlocked { continue 'outer }
@@ -716,9 +534,7 @@ loop {
 }
 ```
 
-Changes: `0..n` is exclusive (one glyph fewer). Everything else is unchanged:
-`if` must be `Bool`, `match` must be exhaustive, `if let` and `while let` only,
-labels with `'name`, `loop` may break with a value.
+Change: `0..n` is exclusive. Everything else is unchanged.
 
 ### 4.15 Pattern matching
 
@@ -730,328 +546,346 @@ let description = match event {
     .MouseMove { .. } => "elsewhere"
     .Quit => "bye"
 }
-
-// Structural record pattern: no type name needed.
-match user {
-    { name, age: 0..18 } => "{name} is a minor"
-    { name, age } => "{name} is {age}"
-}
 ```
 
-Changes: a record pattern without a type name is allowed because records are
-structural. `..` ignores the remaining fields. Enum patterns are unchanged. A
-match on `Json` uses its variants `.Null`, `.Bool`, `.Number`, `.Text`,
-`.Array`, `.Object`. A nameless `{ .. }` arm is the exhaustive default only for
-records, and it is a lint in a `Json` match because it hides a shape.
+Unchanged, plus one addition: a record pattern without a type name is allowed
+for anonymous shapes, `{ width, height } => ...`.
 
-### 4.16 Modules and imports
-
-Unchanged.
-
-```morrow
-use std.io
-use std.fs.{Dir, File}
-use std.http.Client as HttpClient
-use crate.db.pool
-pub use crate.db.pool.Pool
-```
-
-The file system is the module system, `use` imports names, `pub` exports them.
-No `mod`, no `namespace`, no wildcard import in the beginner path.
-
-### 4.17 Concurrency
-
-Unchanged syntax, one readability addition.
-
-```morrow
-fn fetchAll(net: Net, urls: List<Text>) -> List<Page> throws HttpError {
-    scope {
-        let tasks = urls.map(|url| spawn { fetchOne(net, url) })
-        var pages: List<Page> = []
-        for task in tasks {
-            pages.push(task.value()?)
-        }
-        pages
-    }
-}
-```
-
-`scope`, `spawn`, `par.map`, channels, `select` and cancellation keep their
-current spelling. There is still no `async` and no `await`; suspension is an
-inferred effect.
-
-### 4.18 Compile-time programming
+### 4.16 Modules, concurrency and compile time
 
 Unchanged in shape.
 
 ```morrow
-comptime fn tabulate(n: Int) -> List<Int> = (0..n).map(|i| i * i)
+use std.fs.{Dir, File}
+use std.http.Client as HttpClient
+
+fn fetchAll(net: Net, urls: List<Text>) -> List<Page> throws HttpError {
+    return scope {
+        let tasks = urls.map(|url| spawn { fetchOne(net, url) })
+        var pages: List<Page> = []
+        for task in tasks { pages.push(task.value()?) }
+        pages
+    }
+}
+
+comptime fn squares(n: Int) -> List<Int> = (0..n).map(|i| i * i)
 
 @derive(Eq, Hash, Json, Debug)
 type User = { id: UserId, name: Text }
-
-@test
-fn addWorks() {
-    assert(add(2, 3) == 5, "2 + 3 must be 5")
-}
 ```
 
-Change: `@derive(Json)` is the same mechanism that `Json.decode<T>` uses, so a
-type is serialisable by annotation or by the structural default. A record with
-only JSON-representable fields needs no annotation at all.
-
-### 4.19 What the syntax still refuses
-
-| Refused | Because |
-|---|---|
-| `null`, `undefined` | `Option<T>` and `T?` already say it |
-| `?.` and `!` | They hide control flow; `??`, `if let` and `match` are explicit |
-| Truthiness | A condition is `Bool` |
-| Implicit numeric conversion | The conversion is the bug |
-| Assignment as an expression | One statement, one effect |
-| Properties that run code on `.` | Field access stays free |
-| Token macros | Tooling and errors degrade; typed derives cover the real uses |
-| `static mut` | Data races by construction |
-| Implicit conversion to `Json` from a variable | Only literals convert, and only when the expected type is `Json` |
+There is still no `async` and no `await`; suspension is an inferred effect.
 
 ---
 
-## 5. The JSON-inspired data system
+## 5. The data model
 
-This is the heart of the proposal. The goal: ordinary data looks like JSON,
-stays statically typed, and does not collapse into one untyped blob.
+This section replaces §5 of revision 1 in full. It is the corrected model.
 
-### 5.1 The four data concepts and how they differ
+### 5.1 One object literal, one kind
 
-| Concept | Literal | Type | Keys | Field types | Grows | Typical use |
-|---|---|---|---|---|---|---|
-| **Array** | `[1, 2, 3]` | `List<Int>` | integer index | one type | yes | sequences |
-| **Record** | `{ name: "Ada", age: 36 }` | `{ name: Text, age: Int }` | identifiers, fixed | per field | no | typed data, config, state |
-| **Map** | `{ "ada": 36, "grace": 45 }` | `Map<Text, Int>` | any `Text` or `Int` | one type | yes | lookup tables |
-| **JSON** | `Json.parse(text)` | `Json` | any string | dynamic | yes | external data, boundaries |
-
-They are related in exactly three ways, and each relation is one rule:
-
-1. **Shape comes from the keys.** Identifier keys make a record. Quoted keys
-   make a map. A literal with mixed keys is an error with two fix-its (quote all
-   keys, or name the record type).
-2. **Access is uniform.** `x.name` is a field read on a record, and sugar for
-   `x["name"]` on a map and on a JSON object. `x["name"]` is a field read on a
-   record when the key is a literal and a map lookup otherwise. Both are total:
-   a record field always exists at compile time, a map lookup panics only when
-   the key is missing (and `.get` returns `Option`), a JSON lookup returns
-   `.Null` for a missing key.
-3. **Conversion is explicit, one way.** `Json.from(value)` converts any
-   JSON-representable value. `Json.decode<T>(text)` converts text to a static
-   type with a checked error. Nothing converts `Json` back to `T` implicitly.
-
-The important consequence: **a record is not a map.** `{ name: "Ada" }` has type
-`{ name: Text }`, `{ "name": "Ada" }` has type `Map<Text, Text>`. They print the
-same and index the same, so a beginner's mental model is one idea ("an object"),
-while the type checker keeps two facts ("known fields" and "unknown keys"). That
-is the whole trick, and it is why the design does not need `Dynamic` in ordinary
-code.
-
-### 5.2 Arrays
+An object literal always creates a **record**. Quotation marks are a spelling,
+not a type:
 
 ```morrow
-let numbers = [1, 2, 3, 4]        // List<Int>
-var scores = [10, 20, 30]         // List<Int>
-scores.push(40)
-print(numbers[0])                  // 1
-print(numbers.len())               // 4
-print(numbers[0..2])               // [1, 2]  (a copy)
-print(numbers.view(0..2))          // a read view, no copy
+let a = { name: "Ada", age: 36 }
+let b = { "name": "Ada", "age": 36 }
+
+// a and b have the same type: { name: Text, age: 36 style Int }
+print(a.name)
+print(b["name"])
 ```
 
 Rules:
 
-- The literal is `List<T>`. `List.of(...)` stays available for the rare case
-  where a call reads better, and `List.new()` is still how you ask for an empty
-  list **with an annotation**: `var xs: List<Int> = []` is now the idiom, and
-  `var xs = []` is the error `cannot infer element type` with the fix-it that
-  writes the annotation.
-- Element types must unify. `[1, "a"]` is an error with three fix-its:
-  `List<Json>` (with literal conversion), a record type, or an enum.
-- Fixed arrays keep their type `[T; N]` and their repeat literal `[0u8; 1024]`.
-  The literal `[1, 2, 3]` takes the expected type: `[Int; 3]` where a fixed
-  array is expected, `List<Int>` otherwise. This is context-directed, not
-  coercing; the rule is "the literal has the type the context asks for, or
-  `List` if it asks for nothing".
-- Nested arrays are ordinary: `[[1, 2], [3, 4]]` is `List<List<Int>>`.
-  Multidimensional indexing is `grid[1][0]`, left to right. A single
-  `grid[1, 0]` is not syntax; one index, one element.
-- Indexing checks bounds and panics with the index and the length in the
-  message. `get(i)` returns `Option<T>`.
-- Slicing `xs[a..b]` copies; `xs.view(a..b)` borrows. The two spellings make the
-  cost visible, which is the point of the design.
-- Iteration borrows. `for x in xs` does not copy the list, and `x` is a read
-  view of each element in v0.2 (`Item` under `par`).
-- Resizing: `push`, `pop`, `insert`, `remove`, `resize`, `clear`, `truncate`.
-  All are amortised O(1) except `insert`/`remove` at the front, which are O(n)
-  and documented as such.
-- Representation: a `List<T>` is a header `(ptr, len, cap)` plus a heap buffer,
-  copy-on-write. Passing it costs a header copy; the first write after a shared
-  copy costs one O(n) reallocation. `--explain=cost` names that write.
-
-`add` is **not** an alias for `push`. One verb per idea is the rule that keeps
-the standard library learnable, and two names for one operation is the first
-step toward a library where nothing can be found. A project that prefers `add`
-writes three lines:
-
-```morrow
-extend List<T> {
-    fn add(self: mut List<T>, item: T) { self.push(item) }
-}
-```
-
-That is the right amount of friction: the alias is possible, local, and visible.
-
-### 5.3 Records
+- A key is an identifier or a string literal that spells a valid identifier.
+  Bare and quoted forms are the same field, in the same position, with the same
+  type.
+- A string key that is not a valid identifier (`"first name"`, `"x-y"`) is an
+  error in an object literal, with the fix-it to use a map: `map { "first name": ... }`.
+- A quoted key that is a keyword (`"type": "admin"`) is allowed; the field is
+  reachable only as `obj["type"]`.
+- Mixing the two spellings in one literal is allowed and means nothing special.
+- The literal is a **record with independent field types**, so it can hold a
+  `Text`, an `Int` and a `Bool` at once. Heterogeneity is the normal case:
 
 ```morrow
 let user = {
-    name: "Sheldi",
-    age: 13,
-    active: true
+    "name": "Sheldi",
+    "age": 13,
+    "active": true
 }
 
-print(user.name)        // Sheldi
-print(user["name"])     // Sheldi
-print(user.age + 1)     // 14
+print(user.name)       // Sheldi
+print(user["age"])     // 13
+print(user.active)     // true
 ```
 
-Type: `{ name: Text, age: Int, active: Bool }`.
+This is the example revision 1 could not express, and it is the reason for the
+change.
 
-Rules:
+### 5.2 Records: anonymous shape, declared type
 
-- Fields are identifiers, separated by commas or newlines. A trailing comma is
-  allowed. Field order is kept for layout, printing and JSON output; it is not
-  part of the type.
-- The type is inferred exactly: every field gets the type of its initialiser, and
-  nothing is widened. `age: 13` is `Int`, not `Float` and not `Json`.
-- A value can be given a type: `let user: User = { name: "Bob", age: 25 }`.
-  Fields not listed take their declared default, or the literal is an error
-  naming the missing field. A default makes the field optional in the literal,
-  which is the readable way to express "optional property" without `null`.
-- Mutation is field assignment on a `var`: `user.age += 1`. On a `let`, the
-  assignment is an error with the fix-it that changes `let` to `var`.
-- A nested object is a record inside a record:
-  `{ name: "x", settings: { fullscreen: true, volume: 0.8 } }`.
-- Copy: records copy by value when every field copies; otherwise they copy the
-  copyable fields and share the copy-on-write ones. `let b = a` never aliases
-  mutable data.
-- A record with an unknown field at a typed position is an error listing the
-  fields the type declares. That is the difference from JSON, and it is the
-  reason a typed record is worth declaring.
-- Access on an `Option<T>` is not sugar: `user.email.len()` is an error;
-  `user.email?.len()` is not syntax. Write `match` or `if let` or `??`. This is
-  deliberate and unchanged from v0.1.
+| Value | Type | Identity |
+|---|---|---|
+| `{ name: "Ada", age: 36 }` | `{ name: Text, age: Int }` | structural |
+| `let u: User = { name: "Ada", age: 36 }` | `User` | nominal |
+| `User { name: "Ada", age: 36 }` | `User` | nominal |
+| `{ name: "Ada", age: 36, role: "admin" }` | a wider anonymous shape | structural |
 
-**Semantic note:** a record type is structural, so a record value can be passed
-where a shape is expected. Two consequences to state honestly: error messages
-print the whole shape, which can be long, and adding a field to a public record
-is a compatible change rather than a breaking one. Both are acceptable, and §9
-records the mitigation (a `type` name is printed instead of the shape when the
-value came from a declared type).
+The conversion rule, in one paragraph:
 
-### 5.4 Maps and sets
+> An anonymous shape converts to a declared record type when the field sets
+> **match exactly** (same names, same types) and the target type is known from
+> context — a typed binding, an argument, a return, or a field initialiser.
+> The conversion constructs the declared type. It never happens between two
+> declared types, and it never happens from a value that was stored in a
+> variable and then widened.
 
 ```morrow
-var ages = { "ada": 36, "grace": 45 }     // Map<Text, Int>
+type User = { name: Text, age: Int }
+type Admin = { name: Text, age: Int }
+
+let anon = { name: "Ada", age: 36 }
+let u: User = anon        // allowed: exact shape, typed boundary
+let a: Admin = u          // error: User is not Admin
+let b: Admin = anon       // allowed: exact shape, typed boundary
+```
+
+Why this rule:
+
+- `User` and `Admin` stay distinct, so a domain model cannot be mixed by
+  accident, and `extend User` stays unambiguous.
+- `let user: User = { ... }` and `f({ ... })` stay short, which is the whole
+  point of the literal.
+- The conversion is visible in the type annotation or the call, and costs one
+  field-wise construction with the same layout. There is no hidden allocation
+  for copyable fields.
+
+Consequences to state honestly:
+
+- Adding a field to `User` breaks every stored anonymous value that is later
+  converted. That is a compile error at the boundary, which is the warning you
+  want, but it is a breaking change for libraries.
+- A shape with an extra field does **not** convert to a narrower declared type.
+  Write `User { name: x, age: y }` instead. Width subtyping is not applied to
+  conversion, because it would let a typo disappear.
+- Structural values are compared and printed by field name, so an error message
+  shows `{ name: Text, age: Int }` when no declared type is in context. That is
+  long. The checker prints a declared type name when the value came from one.
+
+Declared types accept a literal directly (`User { ... }`), and also accept an
+anonymous literal at a typed boundary, as above.
+
+### 5.3 Access, and what a missing key means
+
+Access is one syntax with three meanings, decided by the receiver's type. This
+table is normative for the proposal:
+
+| Receiver | `x.name` | `x["name"]` (literal key) | `x[key]` (runtime key) | Missing key |
+|---|---|---|---|---|
+| record | field, type is the field type | same field | **compile error** | cannot happen |
+| `Map<Text, V>` | sugar for `x["name"]` | `V` | `V` | `x[key]` **panics**; `x.get(key)` gives `Option<V>` |
+| `Json` | sugar for `x["name"]` | `Json?` | `Json?` | `None` |
+
+The reasons:
+
+- A record has a fixed field set, so a key that is not a literal cannot be
+  checked. The error names the fields and suggests a map or `Json`.
+- A map lookup with a runtime key is a real operation that can miss. The
+  language already panics on an out-of-bounds list index; `m[k]` follows that
+  rule, and `m.get(k)` is the checked form.
+- A JSON lookup is a boundary operation. Missing is expected, not exceptional,
+  so it returns `Option` and never panics.
+
+### 5.4 Maps
+
+A map is an explicit collection with one value type and arbitrary keys. It has
+its own literal prefix, so nobody has to guess what a brace means:
+
+```morrow
+var ages = map { "ada": 36, "grace": 45 }       // Map<Text, Int>
 ages["linus"] = 17
 ages.insert("barbara", 47)
-print(ages["ada"])                         // 36
-print(ages.get("nobody") ?? 0)             // 0
-print(ages.len())                          // 4
 
-for (name, age) in ages {
-    print("{name} is {age}")
-}
+print(ages["ada"])            // 36, panics if absent
+print(ages.get("nobody"))     // .None
+print(ages.get("ada") ?? 0)   // 36
+print(ages.len())             // 4
 
-var ids: Map<Int, Text> = {}               // empty map, annotation required
-var seen: Set<Text> = {}
+var byId = map { 1: "one", 2: "two" }           // Map<Int, Text>
+var empty: Map<Text, Int> = map {}
 ```
 
 Rules:
 
-- Quoted keys make a map. Keys are `Text` or any integer type. Values unify.
-- An empty `{}` is ambiguous, so an annotation or `Map.new()` is required; the
-  error text says which.
-- `m[k]` reads and panics on a missing key; `m.get(k)` returns `Option<V>`;
-  `m.getOr(k, default)` returns `V`; `m[k] = v` inserts or replaces.
-- Iteration yields `(key, value)` pairs in unspecified order. `m.sorted()` makes
-  it deterministic, and the `--deterministic` profile makes the order
-  insertion-based.
-- `Map` is copy-on-write with value semantics, like `List`.
-- A `Set<T>` uses the same literal `{}`? **No.** An empty `{}` cannot tell a map
-  from a set, and guessing is exactly the class of rule this design avoids.
-  `Set` is built with `Set.of(...)` or `Set.new()`, printed as `{...}` only in
-  debug output. This is one place where the literal stops, and saying so is
-  better than a special case.
+- Keys are string literals or integer literals. The key type is `Text` or an
+  integer type, inferred from the first key. The grammar permits exactly those
+  two forms (§7.2); revision 1 allowed more than the prose described.
+- Values unify to one type. A map with mixed value types is an error whose
+  fix-it offers `Map<Text, Json>`.
+- `map {}` is the empty map and needs an expected type.
+- `m[k]` reads and panics when missing, with the key in the message.
+  `m.get(k)` returns `Option<V>`. `m[k] = v` inserts or replaces.
+  `m.insert(k, v)` returns `Option<V>` of the previous value.
+- Iteration yields `(key, value)` in unspecified order; `m.sorted()` makes it
+  deterministic; `--deterministic` makes insertion order the rule.
+- `Map` has value semantics with copy-on-write, like `List`.
+- `Set` has no literal, because `{}` cannot say "set". Use `Set.of(...)` or
+  `Set.new()`.
 
-### 5.5 JSON as a first-class type
+### 5.5 Empty object literals
+
+`{}` is the only genuinely ambiguous literal, and the design resolves it without
+a guess:
+
+| Where | `{}` means | If the context does not say |
+|---|---|---|
+| value position, expected type is a record | an object with no fields, legal only when the record declares no field without a default | — |
+| value position, expected type is `Json` | `Json.Object(map {})` | — |
+| value position, no expected type | **error** `cannot infer type of {}` | fix-it offers `map {}`, a typed binding, or `Json` |
+| statement position | an empty block | — |
+
+`map {}` is the empty map and needs a type. `Json` has its own constructor,
+`Json.object(fields)`, so no literal is needed.
+
+```morrow
+let nobody: { } = {}                 // the empty record, rarely useful
+var counts: Map<Text, Int> = map {}  // the empty map
+let config: Json = {}                // the empty JSON object
+```
+
+### 5.6 Nested data
+
+```morrow
+let game = {
+    title: "Morrow Quest",
+    players: [
+        { name: "Alice", score: 100 },
+        { name: "Bob", score: 85 }
+    ],
+    settings: {
+        fullscreen: true,
+        volume: 0.8
+    }
+}
+
+print(game.title)
+print(game["settings"]["volume"])        // 0.8, two literal keys
+print(game.players[0].name)              // Alice
+print(game["players"][1]["score"])       // 85
+```
+
+Nested literals are records all the way down, so every field is statically
+typed. `game.settings` has type `{ fullscreen: Bool, volume: Float }`, and
+`game.players` has type `List<{ name: Text, score: Int }>`.
+
+### 5.7 `Json` as a first-class type
 
 ```morrow
 enum Json {
     Null
     Bool(value: Bool)
-    Number(value: Float)
+    Number(literal: Text)        // the exact lexeme, see §5.9
     Text(value: Text)
     Array(items: List<Json>)
     Object(fields: Map<Text, Json>)
 }
 ```
 
-`Json` is a normal enum with a normal API:
+`Json` is an enum with a normal API. Throwing calls are marked **throws**:
 
-| Call | Result | Notes |
+| Call | Result | Throws? |
 |---|---|---|
-| `Json.parse(text)` | `Json throws JsonError` | one pass, no allocation per scalar |
-| `Json.stringify(value, pretty: false)` | `Text` | compact by default |
-| `json["name"]` | `Json` | `.Null` when missing; JSON semantics |
-| `json.name` | `Json` | same, key sugar |
-| `json.asText()` | `Text?` | checked conversion |
-| `json.asInt()` | `Int?` | exact only when integral |
-| `json.asFloat()` | `Float?` | |
-| `json.asBool()` | `Bool?` | |
-| `json.asList()` | `List<Json>?` | |
-| `json.asMap()` | `Map<Text, Json>?` | |
-| `json.has("name")` | `Bool` | presence, not truthiness |
-| `json.require("name")` | `Json throws JsonError` | strict form |
-| `Json.decode<User>(text)` | `User throws JsonError` | checked mapping to a static type |
-| `Json.encode(user)` | `Text throws JsonError` | any `@derive(Json)` record |
+| `Json.parse(text)` | `Json` | yes, `JsonError` |
+| `Json.decode<T>(text)` | `T` | yes, `JsonError` |
+| `Json.encode(value)` | `Text` | yes, `JsonError` |
+| `Json.stringify(json, pretty: false)` | `Text` | yes, `JsonError` |
+| `json.require("path")` | `Json` | yes, `JsonError` |
+| `json["name"]`, `json.name` | `Json?` | no |
+| `json[0]` on an array | `Json?` | no |
+| `json.has("name")` | `Bool` | no |
+| `json.at("/a/b/0")` | `Json?` | no |
+| `json.asText()`, `json.asInt()`, `json.asFloat()`, `json.asBool()`, `json.asList()`, `json.asObject()` | `T?` | no |
+| `json.text("name")`, `json.int("name")`, `json.bool("name")`, `json.float("name")`, `json.array("name")`, `json.object("name")` | `T?` | no |
 
-Design decisions:
+Two families, one rule each: `asX()` converts **a value**, `xX(key)` looks up
+**a key and converts**. Both return `Option`, so nothing panics on data.
 
-- **`json["name"]` on a missing key returns `.Null`.** That is the JSON
-  behaviour, it keeps the beginner example working, and it is honest: a missing
-  key and a null value are the same thing in JSON. Code that cares calls
-  `.has` or decodes into a type, and the decoder reports the missing path.
-- **`Json.decode<T>` reports a path.** `JsonError.MissingField(path: "user.email")`
-  is the difference between a usable error and "invalid JSON". The decoder
-  checks every field, reports the first failure with its path, and offers the
-  fix-it that adds `= .None` or `= default`.
-- **Numbers.** `Json` holds a `Float`, because that is what JSON specifies. A
-  `Json` number that is integral decodes to `Int` exactly. Encoding an `Int`
-  outside ±2^53 is `JsonError.NumberOutOfRange` unless the call asks for exact
-  text (`Json.stringify(value, exactNumbers: true)`), which writes the integer
-  digits. Silent precision loss is not allowed.
-- **Unknown fields.** Decoding into a record is strict by default; unknown
-  fields are an error listing them. `@json(ignoreUnknown)` opts out per type,
-  `@json(name: "x")` renames a field, `@json(default)` uses the field default.
-- **Serialisation of native records** needs no annotation when every field is
-  JSON-representable: `Bool`, integers, `Float`, `Text`, `Option`, `List`,
-  `Map<Text, _>`, records of those, and `Json` itself. A type with a capability,
-  a view, or a function field is not serialisable, and the error names the
-  field.
-- **Performance.** Parsing allocates one buffer for the text and one node per
-  composite value; strings are slices of the input when the input is a `view
-  Text`, otherwise owned. Encoding writes into a reused buffer. `Json` is not a
-  universal runtime value: it costs an enum tag and one allocation per
-  composite, and `--explain=cost` reports it.
+### 5.8 Missing is not null
 
-### 5.6 Decoding into typed records
+This is the correction to revision 1.
+
+```morrow
+let empty = Json.parse("{}")?
+let explicit = Json.parse("""{ "name": null }""")?
+
+print(empty["name"])           // .None
+print(explicit["name"])        // .Some(Json.Null)
+print(empty.has("name"))       // false
+print(explicit.has("name"))    // true
+
+print(empty["name"] ?? Json.Null)      // Json.Null
+print(explicit["name"] ?? Json.Null)   // Json.Null
+```
+
+- **Missing property** → `None`. The key is not in the object.
+- **Explicit null** → `Some(Json.Null)`. The key is there and its value is null.
+- **Present value** → `Some(value)`.
+- **Wrong value type** → `json.int("name")` on a text is `None`.
+- **Invalid array index** (`json[99]` on a two-element array, or a negative
+  index) → `None`. A JSON array index is always an integer literal or an `Int`.
+- **Nested access** uses `at` with an RFC 6901 pointer:
+  `json.at("/user/name")` returns `Json?`, and `json.at("/items/0")` is the
+  first item. A malformed pointer is a compile error when it is a literal, and
+  a panic when it is built at run time — it is a programming error, not data.
+- **Existence** is `has`, which is true for a key whose value is `Json.Null`.
+  This is the only way to tell `{"name": null}` from `{}` without matching.
+
+Beginner path stays short:
+
+```morrow
+let data = Json.parse(text)?
+let name = data.text("name") ?? "unknown"
+let port = data.int("port") ?? 8080
+```
+
+Strict path:
+
+```morrow
+let name = data.require("/name")?.asText() ?? throw JsonError.MissingField("/name")
+```
+
+The typed path is `Json.decode<User>`, which reports the path (§5.10).
+
+### 5.9 Numbers
+
+Revision 1 stored JSON numbers as `Float`, which silently loses large integers
+and exact decimals. The corrected model stores the **lexeme**:
+
+- `Json.Number(literal: Text)` holds the exact characters from the input,
+  validated against the JSON number grammar.
+- `asInt()` parses exactly and returns `None` if the lexeme is not an integer or
+  does not fit `Int`.
+- `asFloat()` parses to IEEE-754 binary64 and returns `None` for a non-finite
+  result. The rounding is documented, not hidden.
+- `asDecimal()` returns the exact decimal type from `std.decimal` when that
+  module is present.
+- `Json.parse` never rounds, never truncates and never rejects a valid JSON
+  number.
+- `Json.stringify` writes the stored lexeme unchanged, so a round trip is
+  byte-identical for numbers.
+- Encoding an `Int` writes its digits. Encoding a `Float` writes the shortest
+  text that round-trips, and rejects `NaN` and infinity with
+  `JsonError.NotFiniteNumber`. A float that is integral writes `1.0`, not `1`.
+- Equality of `Json.Number` is numeric, not textual: `1.0` equals `1.00`.
+  `toText()` returns the stored spelling.
+
+**Semantic cost:** JSON arithmetic is not available on `Json`. Read the value
+into `Int`, `Float` or `Decimal` first. That is the honest trade: exactness at
+the boundary, ordinary types inside.
+
+### 5.10 Decoding into typed records
 
 ```morrow
 type User = {
@@ -1061,34 +895,73 @@ type User = {
 }
 
 fn loadUser(text: view Text) -> User throws JsonError {
-    return Json.decode<User>(text)
+    return Json.decode<User>(text)?
 }
 
 fn main() throws JsonError {
     let user = loadUser("""{ "name": "Ada", "age": 36 }""")
     print("{user.name} is {user.age}")
-    let again = Json.encode(user)
-    print(again)
+    print(Json.encode(user)?)
 }
 ```
 
-What happens inside `decode<User>`:
+Note the `?` after `decode` and after `encode`. Both can fail, and a throwing
+call produces a `Result` value that must be propagated or caught. Revision 1
+wrote `return Json.decode<User>(text)` without it, which would return a
+`Result` where `User` was promised.
 
-1. The decoder reads the record's fields in declaration order.
-2. For each field, it looks up the JSON key (or the `@json` name), checks the
-   variant, converts, and recurses for nested records.
-3. A missing field with a default uses the default. A missing field without one
-   is `JsonError.MissingField(path)`.
-4. A wrong variant is `JsonError.WrongType(path, expected, found)`.
-5. Extra keys are `JsonError.UnknownField(path)` unless the type opts out.
+Sequence inside `decode<User>`:
 
-`decode` is generated at compile time from the type (a typed derive), so there
-is no reflection and no runtime schema.
+1. Read the record's fields in declaration order.
+2. Look up the JSON key, or the `@json(name:)` name.
+3. Check the variant, convert, recurse for nested records.
+4. A missing field uses its default. A missing `Option` field is `.None`.
+5. A missing field with no default is `JsonError.MissingField(path)`.
+6. A wrong variant is `JsonError.WrongType(path, expected, found)`.
+7. An extra key is `JsonError.UnknownField(path)` unless the type opts out.
+8. `null` decodes to `.None` for `Option<T>` and to `Json.Null` for `Json`.
+   `null` for any other type is `WrongType`.
 
-### 5.7 The literal conversion to `Json`
+`decode` is generated from the type, so there is no reflection at run time.
 
-This is the one place where the design accepts a conversion, and the rule is
-narrow on purpose.
+### 5.11 `Option` and JSON, one rule
+
+Revision 1 said both "omitted or null" and "null". The rule is now one sentence:
+
+> **`None` encodes as `null` by default. Omission is opt-in per field.**
+
+| Source | Encoded | Decoded back |
+|---|---|---|
+| `Some(1)` on `Int?` | `1` | `Some(1)` |
+| `None` on `Int?` | `null` | `None` |
+| field missing from input | — | default, or `.None` if the field is `Option` and has no other default |
+| `Json.Null` in a `Json` field | `null` | `Json.Null` |
+| `Option<Json>` | see below | |
+| `T` (not optional) | the value | `WrongType` if null |
+
+Attributes:
+
+- `@json(omitIfNone)` on a field writes nothing when the value is `None`.
+  Reading it back gives `.None`, so encode/decode stay compatible.
+- `@json(name: "display_name")` renames.
+- `@json(ignoreUnknown)` on a type accepts extra keys.
+- `@json(default)` on a field uses the field default for a missing key. It is
+  the default behaviour already, so the attribute is only needed to be
+  explicit.
+
+Nested optionals: `Option<Option<T>>` is **not representable** in JSON, because
+`Some(None)` and `None` both encode as `null`. The encoder rejects it with
+`JsonError.NotSerializable("nested Option")`. Use an enum or `Json` if the three
+cases must be distinguished. This is stated in the type system, not discovered
+in production.
+
+`Json.Null` is not an absent field. A record field of type `Json` that is
+`.Null` encodes as `null` and decodes as `.Null`. A record field of type
+`Option<T>` that is `.None` encodes as `null` and decodes as `.None`.
+
+### 5.12 The literal conversion to `Json`
+
+One narrow exception to "no implicit conversion":
 
 ```morrow
 let config: Json = {
@@ -1101,39 +974,33 @@ let config: Json = {
 let mixed: List<Json> = [1, "two", true, { ok: false }]
 ```
 
-Rule: **a literal** may have type `Json` (or `List<Json>` / `Map<Text, Json>`)
-when the expected type asks for it. Each part is converted with `Json.from`.
-No variable converts implicitly, so `let n = 1; let j: Json = n` is an error
-with the fix-it `Json.from(n)`. The reason for the exception: without it, writing
-a JSON document in Morrow needs a constructor on every node, and the most common
-JSON-shaped program becomes unreadable. The reason for the restriction: a
-literal has no identity or behaviour to lose, so the conversion cannot hide a
-bug.
+Rule: **a literal** may have type `Json`, `List<Json>` or `Map<Text, Json>`
+when the expected type asks for it. Each part converts with `Json.from`. A
+variable never converts: `let n = 1; let j: Json = n` is an error with the
+fix-it `Json.from(n)`. A literal has no identity to lose, so the conversion
+cannot hide a bug.
 
-The alternative — `Dynamic`, `Any`, or untyped map literals — is rejected in §9.
-
-### 5.8 When to use which
+### 5.13 When to use which
 
 | The data is... | Use | Why |
 |---|---|---|
 | A sequence of one type | `List<T>` | Index, iterate, grow |
-| A fixed set of named fields you control | record | Typed fields, defaults, methods |
-| Keys chosen at run time | `Map<Text, V>` | Arbitrary keys, one value type |
+| Named fields you control | `type` + record | Nominal, methods, defaults |
+| The same field set in several places | `shape` (optional) | Short signatures, structural |
+| Keys chosen at run time, one value type | `map { }` / `Map<K, V>` | Arbitrary keys |
 | An invariant on a scalar | `distinct` | No accidental mixing |
-| A case with different payloads | `enum` | Exhaustive match |
+| Cases with different payloads | `enum` | Exhaustive match |
 | Data from outside the program | `Json` | Validate at the boundary |
-| Configuration or an API response | `Json.decode<T>` at the edge, records inside | One checked step |
+| Configuration or an API response | `Json.decode<T>` at the edge | One checked step |
 
-The rule of thumb to teach: **parse at the edge, then use types.** `Json` lives
-in the function that reads the file or the socket. The rest of the program uses
-records and lists, where the compiler can help.
+The rule to teach: **parse at the edge, then use types.**
 
 ---
 
 ## 6. Real programs
 
-All programs below are written in Direction C. They replace the programs in
-`spec/17-examples.md` one for one. Files in `examples/` match the first ten.
+Every program below is Direction C with the corrected model. They do not run
+today; they are the read-through target. `examples/proposed/` holds the files.
 
 ### 6.1 Hello, world
 
@@ -1202,7 +1069,7 @@ fn main() {
     var scores = [10, 20, 30]
     scores.push(40)
 
-    print(numbers[0])                 // 1
+    print(numbers[0])
     print("first two: {numbers[0..2]}")
     print("total: {numbers.sum()}")
 
@@ -1212,7 +1079,7 @@ fn main() {
 
     var grid = [[1, 2], [3, 4]]
     grid[1][0] = 9
-    print(grid[1][0])                 // 9
+    print(grid[1][0])
 
     var empty: List<Int> = []
     empty.push(1)
@@ -1224,12 +1091,13 @@ fn main() {
 ```morrow
 fn main() {
     let user = {
-        name: "Alice",
-        age: 20,
-        active: true
+        "name": "Sheldi",
+        "age": 13,
+        "active": true
     }
     print("Hello, {user.name}!")
     print(user["name"])
+    print("age {user.age}, active {user.active}")
 
     let game = {
         title: "Morrow Quest",
@@ -1247,11 +1115,12 @@ fn main() {
     for player in game.players {
         print("{player.name}: {player.score}")
     }
-    if game.settings.fullscreen {
-        print("fullscreen at volume {game.settings.volume}")
-    }
+    print("volume {game.settings.volume}")
 }
 ```
+
+Both spellings above are records, so the object holds `Text`, `Int` and `Bool`
+without an annotation.
 
 ### 6.6 JSON parsing and serialisation
 
@@ -1262,9 +1131,10 @@ fn main() throws JsonError {
           "tags": ["language", "systems"] }
     """
 
-    let data = Json.parse(text)?
-    print(data["name"].asText() ?? "?")
-    print(data["tags"].asList()?.len() ?? 0)
+    let data = Json.parse(text)
+    print(data.text("name") ?? "?")
+    print(data.has("released"))
+    print(data.array("tags")?.len() ?? 0)
 
     let output = Json.stringify(data, pretty: true)
     print(output)
@@ -1273,6 +1143,11 @@ fn main() throws JsonError {
     print(Json.encode(config))
 }
 ```
+
+`parse` throws, so the call is inside a function that declares
+`throws JsonError`, and a failure propagates from `main`. `stringify` and
+`encode` throw too; the calls above are in the same function, so the error
+travels out. A call that must not fail uses `catch`.
 
 ### 6.7 Typed records
 
@@ -1283,21 +1158,18 @@ type User = {
     email: Text? = .None
 }
 
-fn describe(user: User) -> Text = "{user.name} ({user.age})"
+fn describe(user: view User) -> Text = "{user.name} ({user.age})"
 
 fn main() {
     let person: User = { name: "Bob", age: 25 }
     let inferred = { name: "Ada", age: 36 }
 
     print(describe(person))
-    print(describe(inferred))       // the shape matches, so this is allowed
+    print(describe(inferred))       // exact shape, typed boundary
 
     var edited = person
     edited.age += 1
     print("{describe(edited)}, email {edited.email ?? "unknown"}")
-
-    let admin = { name: "Grace", age: 45, role: "admin" }
-    print(describe(admin))          // extra fields are allowed at a read position
 }
 ```
 
@@ -1452,7 +1324,7 @@ fn loadPort(text: Text?) -> Int throws ConfigError {
 fn main() {
     let good = loadPort(.Some("8080")) catch { 0 }
     let bad = loadPort(.None) catch (e) {
-        print("using default: {e}")
+        print("using default after {e}")
         -1
     }
     print("{good} {bad}")
@@ -1463,22 +1335,29 @@ fn main() {
 
 ```morrow
 fn countWords(text: view Text) -> Map<Text, Int> {
-    var counts: Map<Text, Int> = {}
-    for word in text.splitWhitespace() {
-        let clean = word.trim().toLower()
-        if clean.len() == 0 { continue }
-        counts[clean] = (counts.get(clean) ?? 0) + 1
+    var counts: Map<Text, Int> = map {}
+
+    for raw in text.splitWhitespace() {
+        let word = raw.trim().toLower()
+        if word.len() == 0 { continue }
+        counts[word] = (counts.get(word) ?? 0) + 1
     }
+
     return counts
 }
 
 fn main(fs: Fs) throws IOError {
-    let text = fs.readText("examples/words.txt")?
-    let counts = countWords(text)
-    print("distinct words: {counts.len()}")
-    print("morrow appears {counts.get(\"morrow\") ?? 0} times")
+    let path = "examples/words.txt"
+    let text = fs.readText(path)?
 
-    for (word, count) in counts.sortedBy(|entry| entry.value).take(3) {
+    let counts = countWords(text)
+    print("read {path}")
+    print("distinct words: {counts.len()}")
+
+    let morrow = counts.get("morrow") ?? 0
+    print("the word 'morrow' appears {morrow} times")
+
+    for (word, count) in counts.sortedBy(|entry| entry.key) {
         print("{word}: {count}")
     }
 }
@@ -1549,10 +1428,10 @@ fn main(net: Net) throws HttpError, Timeout {
 
 ### 6.16 GUI
 
-`morrow-gui` is a design sketch; the API is shown in shape only.
+`morrow-gui` is a design sketch.
 
 ```morrow
-use gui.{App, Button, Column, Element, Label, TextField}
+use gui.{Column, Element, Label, TextField}
 use gui.run
 
 type Counter = { count: Int, name: Text }
@@ -1585,7 +1464,7 @@ fn main() {
 
 ### 6.17 Game
 
-`morrow-gfx` is a design sketch; the API is shown in shape only.
+`morrow-gfx` is a design sketch.
 
 ```morrow
 use gfx.{Renderer, Vec2}
@@ -1651,7 +1530,7 @@ extern c "raylib.h" as rl {
 
 fn main() {
     unsafe {
-        // SAFETY: raylib owns the window; `InitWindow` is called once before any draw.
+        // SAFETY: raylib owns the window; InitWindow is called once before any draw.
         rl.InitWindow(800, 600, "Morrow")
         while !rl.WindowShouldClose() {
             rl.BeginDrawing()
@@ -1708,22 +1587,15 @@ comptime fn squares(n: Int) -> List<Int> {
 const TABLE: [Int; 8] = squares(8)
 
 @derive(Eq, Hash, Json, Debug)
-type User = {
-    id: Int,
-    name: Text
-}
+type User = { id: Int, name: Text }
 
-fn main() {
+fn main() throws JsonError {
     print("{TABLE[7]}")          // 49
-    print(Json.encode(User { id: 1, name: "Ada" }))
+    print(Json.encode(User { id: 1, name: "Ada" })?)
 }
 ```
 
 ### 6.21 A realistic application
-
-A reading-list CLI. It uses records, arrays, a map, JSON persistence, typed
-errors, a capability, a match and tests. It is the program the curriculum in
-`spec/19-learning.md` ends with, in the new syntax.
 
 ```morrow
 use std.fs.Fs
@@ -1763,11 +1635,11 @@ fn add(library: mut Library, book: Book) {
     library.books.push(book)
 }
 
-fn finish(library: mut Library, title: view Text) -> Int throws LibraryError {
+fn finish(library: mut Library, title: view Text) -> Unit throws LibraryError {
     for book in library.books {
         if book.title == title {
             book.finished = true
-            return 0
+            return
         }
     }
     throw LibraryError.NoSuchBook(title)
@@ -1805,15 +1677,7 @@ fn addingABookIncreasesTheCount() {
 }
 ```
 
-Written in v0.1, the same program needs: a nominal `Book` type, a nominal
-`Library` type, `List.of`, a typed empty list, `.collect()` on the filtered
-iteration, and `Json.encode` with a derive that must be declared on both types.
-The new version has 36 fewer lines and no annotation that exists only for
-inference.
-
 ### 6.22 The same program in Directions A and B
-
-For a fair comparison, here is `main` from §6.21 in the other two directions.
 
 Direction A:
 
@@ -1836,35 +1700,51 @@ Direction B:
 ```morrow
 fn main(fs: Fs) throws LibraryError {
     var library = load(fs, "library.json")?
-    library
-        |> .books
-        |> .push({ title: "The Pragmatic Programmer", author: "Hunt", pages: 352 })
+    library.books.push({ title: "The Pragmatic Programmer", author: "Hunt", pages: 352 })
 
-    finish(library, "The Pragmatic Programmer") catch { |e| print("could not finish: {e}") }
+    finish(library, "The Pragmatic Programmer") catch { |e| print("cannot finish: {e}") }
 
     let summary = stats(library)
-    echo "{summary.finished}/{summary.total} books, {summary.pages} pages"
+    print("{summary.finished}/{summary.total} books, {summary.pages} pages")
     save(fs, "library.json", library)?
 }
 ```
 
-The A version is the clearest. The B version compresses two lines into four and
-introduces a method-reference form (`|> .books`) that needs its own explanation.
-The C version is the middle, and it is the only one that is one edit away from
-v0.1.
+The A version reads best. The B version compresses and adds a trailing-closure
+form that needs its own rule. C stays one edit away from v0.1.
 
 ---
 
-## 7. Grammar and implementation
+## 7. Grammar
 
-### 7.1 Updated EBNF (changed rules)
+### 7.1 Scope of this delta
 
-This is the delta against `spec/grammar.ebnf`. Unlisted rules are unchanged.
+This is a delta against `spec/grammar.ebnf`. Every production below is either
+new, changed, or listed as inherited. Nothing refers to an undefined name.
+Inherited unchanged: `program`, `item`, `visibility`, `attribute`, `use_decl`,
+`const_decl`, `enum_decl`, `variant`, `trait_decl`, `extend_decl`, `block`,
+`block_body`, `if_expr` (written inline in `primary`), `closure`,
+`closure_param`, `literal`, `ident`, `INT`, `FLOAT`, `STRING`.
+
+### 7.2 The delta
 
 ```ebnf
+(* ---------- declarations ---------- *)
+
+type_decl      = "type" ident [ "<" generic_params ">" ] "=" type_body ;
+type_body      = record_type                          (* nominal product *)
+               | "distinct" type
+               | type ;
+
+shape_decl     = "shape" ident [ "<" generic_params ">" ] "=" record_type ;
+
+record_type    = "{" [ field { "," field } [ "," ] ] "}" ;
+field          = { attribute } visibility? ident ":" type [ "=" expr ] ;
+
 (* ---------- types ---------- *)
 
-type           = type_atom [ "?" ] ;                  (* T? = Option<T> *)
+type           = type_atom [ "?" ] ;                  (* T? is Option<T> *)
+
 type_atom      = "view" type
                | "mut" type
                | "dyn" bounds
@@ -1873,47 +1753,56 @@ type_atom      = "view" type
                | "(" [ type { "," type } ] ")"
                | "[" type ";" expr "]"
                | "[" type "]"                          (* slice, behind a view *)
-               | "{" [ record_field { "," record_field } ] "}"   (* structural record *)
+               | record_type                           (* anonymous shape *)
                | path [ "<" type_args ">" ] ;
-record_field   = { attribute } visibility? ident ":" type [ "=" expr ] ;
 
-(* ---------- functions ---------- *)
+(* ---------- parameters ---------- *)
 
 param          = [ "move" ] ident ":" param_type
                | "..." ident ":" type
                | "..." type ;
-param_type     = type | "mut" type ;                   (* "view T" is a type_atom *)
-
-(* ---------- statements ---------- *)
-
-let_stmt       = "let" pattern [ ":" type ] "=" expr ;
+param_type     = type | "mut" type ;                  (* "view T" is a type_atom *)
 
 (* ---------- expressions ---------- *)
 
-expr           = pipe_expr ;
-pipe_expr      = catch_expr { "|>" call_expr } ;
-catch_expr     = coalesce_expr { "catch" [ "(" ident [ ":" type ] ")" ] block } ;
-coalesce_expr  = or_expr { "??" or_expr } ;
-(* ... and_expr, cmp_expr, bitor_expr, bitxor_expr, bitand_expr, shift_expr
-   unchanged ... *)
-range_expr     = additive [ ( ".." | "..=" ) additive ] ;
-(* ... multiplicative, cast_expr, unary unchanged ... *)
+expr           = catch_expr ;
 
+catch_expr     = pipe_expr { "catch" [ "(" ident [ ":" type ] ")" ] block } ;
+
+pipe_expr      = coalesce_expr { "|>" pipe_target } ;   (* left-associative *)
+
+pipe_target    = path [ "<" type_args ">" ] "(" [ args ] ")"   (* f, f(a), Foo.f(a) *)
+               | "." ident [ "(" [ args ] ")" ]                (* obj.m, obj.m(a) *) ;
+
+coalesce_expr  = or_expr { "??" or_expr } ;            (* right-associative *)
+or_expr        = and_expr { "||" and_expr } ;
+and_expr       = cmp_expr { "&&" cmp_expr } ;
+cmp_expr       = bitor_expr [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" | "is" ) bitor_expr ] ;
+bitor_expr     = bitxor_expr { "|" bitxor_expr } ;
+bitxor_expr    = bitand_expr { "^" bitand_expr } ;
+bitand_expr    = shift_expr { "&" shift_expr } ;
+shift_expr     = range_expr { ( "<<" | ">>" ) range_expr } ;
+range_expr     = additive [ ( ".." | "..=" ) additive ] ;
+additive       = multiplicative { ( "+" | "-" ) multiplicative } ;
+multiplicative = cast_expr { ( "*" | "/" | "%" ) cast_expr } ;
+cast_expr      = unary { "as" type } ;
+unary          = ( "-" | "!" | "~" | "*" ) unary | postfix ;
 postfix        = primary { call_suffix | index_suffix | field_suffix | "?" } ;
+
 call_suffix    = "(" [ args ] ")" ;
-index_suffix   = "[" expr "]" ;                        (* ranges allowed inside *)
+index_suffix   = "[" expr "]" ;
 field_suffix   = "." ident [ "(" [ args ] ")" ] ;
 args           = arg { "," arg } [ "," ] ;
 arg            = [ ident ":" ] expr ;
 
 primary        = literal
                | "(" [ expr { "," expr } ] ")"
-               | "[" [ expr { "," expr } [ "," ] ] "]"          (* list literal *)
-               | "[" expr ";" expr "]"                          (* repeat literal *)
-               | "{" [ field_init { "," field_init } [ "," ] ] "}"   (* record *)
-               | "{" [ map_init { "," map_init } [ "," ] ] "}"      (* map *)
-               | path [ "{" [ field_init { "," field_init } ] "}" ]
-               | path [ "<" type_args ">" ] "(" [ args ] ")"    (* explicit type args *)
+               | list_literal
+               | repeat_literal
+               | object_literal
+               | map_literal
+               | path [ "<" type_args ">" ] "(" [ args ] ")"
+               | path object_literal
                | "." ident [ "(" [ args ] ")" ]
                | closure
                | "if" [ "let" pattern "=" ] expr block [ "else" ( block | if_expr ) ]
@@ -1931,8 +1820,18 @@ primary        = literal
                | "continue" [ "'" ident ]
                | block ;
 
-field_init     = ident [ ":" expr ] ;                  (* shorthand: { name } *)
-map_init       = ( string | expr ) ":" expr ;
+list_literal   = "[" [ expr { "," expr } [ "," ] ] "]" ;
+repeat_literal = "[" expr ";" expr "]" ;
+
+object_literal = "{" [ field_init { "," field_init } [ "," ] ] "}" ;
+field_init     = object_key ":" expr ;
+object_key     = ident | STRING ;
+
+map_literal    = "map" "{" [ map_entry { "," map_entry } [ "," ] ] "}" ;
+map_entry      = map_key ":" expr ;
+map_key        = STRING | INT ;
+
+index_suffix   = "[" expr "]" ;                        (* expr may be a range *)
 
 match_arm      = pattern [ "if" expr ] "=>" ( expr | block ) [ "," ] ;
 
@@ -1950,336 +1849,320 @@ field_pattern  = ident [ ":" pattern ] ;
 range_pattern  = literal ( ".." | "..=" ) literal ;
 ```
 
-### 7.2 Tokenization
+Item kinds gain `shape_decl`. `type_decl` keeps the nominal meaning.
 
-| New token | Notes |
-|---|---|
-| `\|>` | two characters, one token; `\|` followed by `>` |
-| `view` | keyword (48 reserved words) |
-| nothing else | `[]`, `{}`, `T?`, `..` already exist or are punctuation |
+### 7.3 Object literal versus block
 
-Removals: `..<` is no longer produced. The lexer maps it to `..` with a
-deprecation diagnostic in edition 2027 and an error in edition 2030.
+The two uses of `{` are decided by position and two tokens of lookahead:
 
-`T?` needs no lexer work: `?` is already a token, and type position decides
-meaning.
-
-### 7.3 Parsing and ambiguity
-
-The design adds five ambiguities. Each has a deterministic rule, and each rule
-is one function in the parser.
-
-| Ambiguity | Rule | Lookahead | Failure mode |
-|---|---|---|---|
-| `{` record vs block | In a value position, `{` starts a record when the next two tokens are `ident :` or the next token is `}`; otherwise it starts a block | 2 | none; both forms are legal and distinguishable |
-| `{}` empty record vs empty map vs empty block | In a value position, `{}` needs an expected type; the checker reports `cannot infer` with a fix-it | 0 | clear error, no silent choice |
-| `{ "k": v }` map vs block | Same rule as records: a value position plus `string :` starts a map | 2 | none |
-| `<` type arguments vs comparison | Type arguments are allowed only on a call path whose first segment is `UpperCamel` (a type or module name). `a < b` stays a comparison | 2 | `Foo<Bar>(x)` parses as a call; `a < b > (c)` stays a comparison |
-| `..` range vs pattern rest | Context: pattern position binds a rest, expression position is a range | 0 | none |
-| `.field` on a map | Not an ambiguity; the checker resolves by receiver type. A receiver whose type is `Any` or a type variable without a bound is an error naming both options | 0 | clear error |
-
-The type-argument rule deserves the detail because v0.1 forbids explicit type
-arguments at call sites. The redesign allows them **only** in the
-`Type.function<T>(...)` shape, because that is where they carry information the
-caller cannot otherwise supply (`Json.decode<User>`). Everywhere else the rule
-stays: annotate the binding. The uppercase head makes the decision before the
-parser sees the `<`, so no backtracking is needed.
-
-Statement termination: unchanged. Record and map literals are bracketed, so a
-newline inside them is already ignored by the existing depth rule. This is one
-of the reasons to keep braces in the recommended direction: indentation plus
-multi-line literals would need a second rule.
-
-### 7.4 Operator precedence and the pipe
-
-The pipe is the lowest-precedence binary operator, above only postfix `catch`.
-It is left-associative and takes exactly one call on its right:
-
-- `x |> f` is `f(x)`.
-- `x |> f(a)` is `f(x, a)`: the value is the **first** argument.
-- `x |> obj.m` is `obj.m(x)`.
-- `xs |> .map(|x| x + 1)` is **not** syntax in the recommended direction.
-  Method-reference shorthands need a placeholder rule, and placeholder rules
-  are where pipelines become unreadable. Write `xs |> List.map(|x| x + 1)` or
-  `xs.map(|x| x + 1)`.
-- `a |> f |> g` is `g(f(a))`.
-- `x |> f ?? d` parses as `(x |> f) ?? d`; `??` binds tighter than the pipe.
-
-### 7.5 Formatting
-
-- Four spaces, no tabs, 100 columns, LF.
-- A list, record or map literal stays on one line when it fits in 100 columns and
-  has at most five items; otherwise one item per line with a trailing comma.
-- A record literal with more than three fields is always vertical. This is a
-  formatter rule, not a language rule, and it makes diffs readable.
-- `fn` bodies with one expression and no statement may use `=`, and the
-  formatter converts `{ return x }` to `= x` when the body is one expression.
-- Binary operators break **before** the operator; chains break before `.`.
-- `|>` chains break before `|>` and align at the first pipe.
-- The formatter never changes meaning and never changes a type annotation. It is
-  the same tree in both the brace and indent styles.
-
-### 7.6 Type inference
-
-| Construct | Rule |
-|---|---|
-| `let x = [1, 2]` | `List<Int>` |
-| `let x: List<u8> = [1, 2]` | elements check against `u8` |
-| `let x = []` | error `cannot infer element type`, fix-it writes the annotation |
-| `let x = { name: "a" }` | `{ name: Text }` |
-| `let x: User = { name: "a", age: 1 }` | fields checked, defaults filled, missing field is an error |
-| `let x = {}` | error `cannot infer`, fix-it offers `Map<Text, T>` with a hole |
-| `let x = { "a": 1 }` | `Map<Text, Int>` |
-| `[1, "a"]` | error; fix-its: `List<Json>`, record, enum |
-| `f({ ... })` where `f` takes `User` | literal is checked against `User` (bidirectional) |
-| `Json` expected | literal is converted node by node, §5.7 |
-| `T?` sugar | printed as `Option<T>` in errors, accepted in source |
-
-The algorithm is unchanged: bidirectional checking with local unification
-variables, deferred defaults per statement, expected-type propagation. Two
-additions: record-literal elaboration (infer field types, then unify with the
-expected row) and literal-to-`Json` conversion, which is a typing rule, not a
-coercion at run time.
-
-### 7.7 Representation
-
-| Value | Layout | Copy | Cost of first mutation after a copy |
-|---|---|---|---|
-| `List<T>` | `(ptr, len, cap)`, element stride | header copy, COW buffer | one O(n) reallocation |
-| record | fields in declaration order, no tag | field-wise, COW for heap fields | one O(n) copy per shared heap field |
-| `Map<K, V>` | open addressing, power-of-two capacity, 0.75 load | header copy, COW table | one O(n) rehash |
-| `Json` | tag + 8-byte payload union; `Text` and collections are pointers | pointer copy, COW | one copy of the touched composite |
-| `Set<T>` | map with unit values | same as map | same |
-| `distinct T` | the representation of `T` | as `T` | as `T` |
-
-Nothing here needs a garbage collector, and nothing here is hidden: the header
-size is three words, and `--explain=cost` prints the COW check at the mutation
-site. A native backend can keep this layout without a change to the language.
-
-### 7.8 JSON interoperability semantics
-
-| Direction | Rule | Error |
+| Position | Next tokens after `{` | Parse as |
 |---|---|---|
-| Text to `Json` | `Json.parse` accepts strict RFC 8259; rejects trailing commas, comments, and `NaN` | `JsonError.InvalidSyntax(at, message)` |
-| `Json` to text | `stringify` emits compact unless `pretty`; escapes control characters and quotes; keeps key order | `JsonError.NumberOutOfRange` for a non-exact integer |
-| `Json` to record | `Json.decode<T>` checks every field, fills defaults, reports a path | `MissingField`, `WrongType`, `UnknownField` |
-| Record to `Json` | `Json.encode` is generated from the type; `@json(name)` renames; `Option` maps to null or omission | `JsonError.NotSerializable(field)` |
-| Number | stored as `Float`; integral values decode to `Int` exactly | out-of-range is an error, never a truncation |
-| Null | `Json.Null`; `Option<T>` maps `None` to null on encode and null to `None` on decode | — |
-| Duplicate keys | last one wins, and `--strict-json` makes it an error | `JsonError.DuplicateKey` |
+| value position | `}` | empty object literal |
+| value position | `ident` `:` or `STRING` `:` | object literal |
+| value position | anything else | block expression |
+| statement position | any | block |
 
-### 7.9 What changes in the compiler
+"Value position" means after `=`, `(`, `,`, `return`, `=>`, `:` in a field, an
+array element, an argument, and similar. A leading `{` at the start of a
+statement is always a block. This removes the ambiguity completely, and it is
+why the proposal gives up the `{ name }` shorthand: it would need a third rule.
+Write `{ name: name }`.
 
-The estimates are relative sizing (S under a day, M a few days, L a week or
-more), based on the current file sizes: parser 2.9k lines, checker 3.3k,
-interpreter 2.6k.
+`path object_literal` (`Point { x: 1 }`) is the declared-type construction, and
+it is distinguished by the path before the brace, as in v0.1.
+
+### 7.4 Map literal versus object literal
+
+A `map` prefix is required, so there is no ambiguity at all. `map` is not an
+identifier in expression position after this change; a user function named
+`map` must be called as `map(...)`, which stays legal because the literal form
+requires `map` followed by `{`. The parser decides on two tokens.
+
+### 7.5 Empty literals
+
+`{}` is an object literal with no fields. `map {}` is a map literal with no
+entries. `[]` is a list literal with no elements. All three need an expected
+type; the checker reports `cannot infer type` with a fix-it when there is none.
+No literal silently becomes another kind.
+
+### 7.6 Pipe precedence, associativity and order
+
+- `|>` binds tighter than `catch` and looser than `??`.
+- It is left-associative: `a |> f |> g` is `g(f(a))`.
+- The right side must be a call target from `pipe_target`. `x |> a + b` is a
+  parse error, not a guess.
+- The piped value is inserted as the **first** argument:
+  `x |> f(a)` is `f(x, a)`, and `x |> obj.m(a)` is `obj.m(x, a)`.
+- Evaluation order is left to right: the left operand, then the right target's
+  receiver, then its other arguments, then the call. A pipeline's steps are
+  evaluated in written order, one at a time.
+- A step that throws returns a `Result` value; the pipe does not propagate it.
+  Write `x |> parse catch (e) { ... }`, or `(x |> parse)?`.
+
+### 7.7 Operator table
+
+Unchanged from §4.5. `..` replaces `..<`.
+
+### 7.8 What the grammar deliberately cannot express
+
+| Not syntax | Because |
+|---|---|
+| `x |> .map(...)` | A placeholder rule would be needed; method chains already cover it |
+| `map { 1.5: "a" }` | Map keys are `Text` or integer; document the limit |
+| `{ name }` shorthand | It would make `{` ambiguous with a block |
+| `[1, "a"]` without a type | The element type must unify; use `Json` or an enum |
+| `obj[runtimeKey]` on a record | A record has no runtime field set |
+
+---
+
+## 8. Implementation impact
+
+Sizing is relative (S under a day, M a few days, L a week or more), based on
+the current file sizes: parser 2.9k lines, checker 3.3k, interpreter 2.6k.
 
 | Layer | Change | Size |
 |---|---|---|
-| Lexer | add `view` keyword and `\|>`; map `..<` to `..` with a diagnostic | S |
-| AST | record literal, map literal, structural record type, `view` type, `T?`, first-class pipe, optional `catch` binding | M |
-| Parser | the six rules in §7.3; explicit type arguments on a path call; ranges | M |
-| Formatter | literal layout, pipe alignment, `= expr` normalisation | M |
-| Checker | structural rows with width subtyping; record-literal elaboration; map/record access resolution; `Json` built-ins; literal-to-`Json`; views renamed | L |
-| Interpreter | record values as ordered fields; map literals; `Json` value with codec; `view` as the parameter mode | M |
-| Runtime | COW buffers for `List`/`Map`/`Text` (already planned); JSON codec without reflection | L |
-| Cranelift backend | layout of records and `Json`; no new language feature, but every new type needs a lowering | M |
-| Diagnostics | new codes for the inference cases in §7.6; messages that print a record name instead of its shape | M |
+| Lexer | `view` keyword, `map` prefix, `\|>`; map `..<` to `..` with a diagnostic | S |
+| AST | object literal, map literal, anonymous record type, `shape`, `view` type, `T?`, pipe, optional `catch` binding | M |
+| Parser | the rules in §7.3–§7.6; explicit type arguments on a path call | M |
+| Checker | structural shapes, exact-shape conversion, nominal declared types, map/record access resolution, `Json` built-ins, literal-to-`Json`, views renamed | L |
+| Interpreter | record values as ordered fields, map literals, `Json` value and codec, `view` as the parameter mode | M |
+| Runtime | COW buffers, JSON codec with lexeme numbers | L |
+| Cranelift backend | layout for records and `Json` | M |
+| Diagnostics | `cannot infer`, conversion mismatch, record index with a runtime key | M |
 | Docs and spec | chapters 01, 02, 05, 14, 17, 18, 19 and the grammar | M |
 
-The single largest risk is not parsing. It is the checker: structural rows touch
-unification, error rendering, coherence and separate compilation. That is why
-§8 offers a nominal escape hatch and §9 lists the experiment that decides it.
+The largest risk is the checker, not the parser: exact-shape conversion touches
+unification, error rendering and separate compilation. §10 keeps the decisions
+that must be tested before any code is written.
 
 ---
 
-## 8. Compatibility and migration
+## 9. Pipelines and collections
 
-### 8.1 What stays exactly the same
+### 9.1 What the proposal asks of a pipeline
 
-`let`/`var`/`mut T`, `fn` and `= expr` bodies, `->`, type declarations with
-`type X = { ... }`, `enum` and variants, `match` and patterns, `if`/`for`/
-`while`/`loop`, `throw`/`throws`/`?`/`catch`, `Option`/`Result`, `region`,
-`scope`/`spawn`, `pure`, capabilities, `defer`, contracts, attributes, strings,
-interpolation, numbers, operators (except the pipe and `..`), comments,
-newlines, modules, and every refusal in §4.19.
+`values |> sum` is attractive because it reads as a sentence. It is dangerous
+because every language that added a pipe also added a placeholder, a partial
+application or a curried standard library, and those are three new concepts.
 
-About 80% of a v0.1 program's lines are unchanged. The other 20% are mechanical.
+The proposal keeps the pipe and refuses all three: the right side is a call,
+the value is its first argument, and nothing is curried.
 
-### 8.2 What changes
+### 9.2 Pipe versus a call
 
-| v0.1 | v0.2 | Kind | Automatic? |
+| Form | Reads as | Use when |
+|---|---|---|
+| `f(x)` | a call | the function is the subject |
+| `x.f()` | a method on the subject | the subject is the subject |
+| `x |> f` | step after step | a chain of free functions |
+
+A chain that mixes all three is legal but a lint (`mixed-pipeline`) suggests one
+style per chain. This is a style rule, not a semantic one.
+
+### 9.3 Evaluation and errors
+
+- Steps run left to right, one at a time.
+- A throwing step yields a `Result`; the pipe does not unwrap it. `x |> parse`
+  has type `Result<T, E>`, and `?` or `catch` is written where it belongs.
+- A panic inside a step ends the pipeline, like any other call.
+- No step runs after a step that panicked, and no step runs twice.
+
+### 9.4 Eager collection operations and fusion
+
+`.map`, `.filter` and `.sortedBy` on a `List` return a new `List`. Order:
+
+> Each element passes through the whole chain before the next element starts.
+
+So `xs.filter(p).map(f)` runs `p(x0)`, `f(x0)`, `p(x1)`, `f(x1)`, and so on.
+This is a semantic rule, not an optimisation detail, and it is what makes
+fusion legal: a fused loop and an unfused two-list version must produce the
+same observable order of user code (prints, counters, panics). The only
+difference is one intermediate allocation, which is not observable.
+
+Why eager by default:
+
+- The beginner never meets an iterator type or `.collect()`.
+- A list is what the next `for` loop expects.
+- The cost is one allocation per unfused step, and the compiler reports it
+  under `--explain=cost`.
+
+Why lazy still exists: `Iterator` remains for infinite or streaming sources,
+and `for` uses it internally. It is an advanced tool, not the default surface.
+
+---
+
+## 10. Alternatives, unresolved decisions, and risks
+
+### 10.1 Quoting changes the kind — rejected
+
+Revision 1 made `{ "a": 1 }` a map. Rejected because no reader can see why a
+quote changes the type, and because a heterogeneous object was impossible. The
+corrected model: object literals are always records; maps have `map { }`.
+
+### 10.2 Fully structural records — rejected
+
+Alternatives compared:
+
+| Model | `User` vs `Admin` | Beginner cost | API safety |
 |---|---|---|---|
-| `&T` | `view T` | syntax | yes |
-| `0..<n` | `0..n` | syntax | yes |
-| `List.of(a, b)` | `[a, b]` | syntax | yes, when arguments are simple |
-| `Map.of("a": 1)` | `{ "a": 1 }` | syntax | yes |
-| `var m: Map<Text, Int> = Map.new()` | `var m: Map<Text, Int> = {}` | syntax | optional; `Map.new()` still works |
-| `.collect()` after `filter`/`map` | removed | semantics | no; the call is deleted, and the type is already `List` |
-| `Point { x: 1 }` on a record type | `{ x: 1 }` or `Point { x: 1 }` | both allowed | no change needed |
-| record type identity is nominal | structural | semantics | no; a project may keep nominality with `distinct` |
-| `&[T]` | `view List<T>` | syntax | yes |
-| `fn f(self: &T)` | `fn f(self: view T)` | syntax | yes |
-| `throws A, B` | unchanged | — | — |
+| Fully nominal (v0.1) | distinct | must write `User { .. }` always | strong |
+| Fully structural | interchangeable | lowest | weak: a typo-like match compiles |
+| **Hybrid (chosen)** | distinct; anonymous converts to either on exact shape | literal is short, annotation optional | strong; conversion is at a named boundary |
 
-### 8.3 What becomes unnecessary
+Fully structural is rejected because a function that takes `User` would accept
+an `Admin`, and any object with the same fields. That is exactly the class of
+bug a static type system exists to catch, and it makes `extend User` ambiguous
+with `extend Admin`. Fully nominal is rejected because it forces
+`User { ... }` everywhere, which revision 1's brief called out as the cost to
+remove.
 
-`&` as a type constructor, `..<`, `List.of` for the common case, the typed empty
-list annotation for `List` and `Map`, `.collect()` on eager operations, and
-`@derive(Json)` on a record whose fields are all JSON-representable.
+The hybrid keeps both: the literal is short, and the declared name means
+something.
 
-### 8.4 What needs new semantics
+### 10.3 Anonymous shape in a signature — accepted, with a limit
 
-Four things, and they are the real work:
+A parameter can be written `{ width: Int, height: Int }`. It accepts any value
+with exactly those fields. It cannot be extended, cannot satisfy a trait bound
+and has no methods. That is the honest meaning of "structural".
 
-1. **Structural record types.** Unification, width subtyping, printing, and
-   coherence need a row-based representation.
-2. **Eager list operations.** `filter` and `map` return `List`, which changes
-   inference for every chain. Lazy iteration stays available for `for` and
-   `Iterator`, but the default changes.
-3. **`Json` as a built-in type** with a codec generated from a type, including
-   the number and null rules in §7.8.
-4. **Literal-to-`Json` conversion.** One narrow coercion, deliberately limited
-   to literals.
+### 10.4 `shape` — unresolved
 
-### 8.5 Migration strategy
+A named structural shape (`shape Size = { width: Int, height: Int }`) is useful
+for signatures and for JSON-ish data, but it adds a declaration kind and a rule
+about where it may be used. Options: adopt `shape`; use a `type` plus a
+`@structural` attribute; or write the fields inline every time. **Needs a
+decision.** The proposal shows the inline form as the default and keeps `shape`
+optional.
 
-- The change ships as **edition 2027**, opt-in per package in `morrow.toml`.
-  Edition 2024 (the current one) keeps parsing v0.1 and gets the new syntax
-  available for new files.
-- `morrow fix --edition 2027` performs the mechanical rewrites in §8.2, marks
-  each changed line in the diff, and refuses the two that need a decision
-  (`.collect()` removal when the receiver is not a list, and structural widening
-  in a public API).
-- A `--compat=syntax` lint warns on v0.1 syntax in edition 2027, and
-  `--compat=none` stops parsing v0.1 syntax entirely. The compiler supports the
-  previous edition, as chapter 20 requires.
-- Libraries that expose records in public APIs keep their field names; only the
-  type identity changes, and the migration lint lists the call sites where a
-  shape now matches a different type.
+### 10.5 Map key types — accepted, with a limit
 
-### 8.6 What remains for advanced users
+Keys are `Text` or an integer type. Other hashable types are a future item; the
+grammar and the prose now agree on the limit.
 
-Everything the beginner does not touch: `dyn Trait`, regions and arenas,
-`Fn` types, variadics, `@layout(c)`, `unsafe`, `extern`, `distinct` with
-`requires`, comptime, manual `Ptr`, and explicit `Map.new()`/`Set.of()`.
+### 10.6 JSON missing versus null — accepted
 
----
+`Option<Json>` on index is the only model that keeps `{}` and `{"name": null}`
+distinct. It costs one `??` or `match` at the use site. The typed accessors
+(`text(key)`, `int(key)`) keep the beginner path short.
 
-## 9. Trade-offs, rejected ideas, and what needs a test
+### 10.7 JSON numbers as lexemes — accepted
 
-### 9.1 The unavoidable trade-offs
+Exactness beats convenience: no silent rounding, byte-identical round trips, and
+explicit conversion. The cost is no arithmetic on `Json`.
 
-1. **Structural records make error messages long.** Mitigation: print the
-   declared type name when the value has one, and print at most three fields
-   plus "and N more". Rust spent years on this problem; the proposal must be
-   tested against the error corpus in `spec/15-tooling.md`.
-2. **Structural records make API evolution quiet.** Adding a field to a record
-   is compatible, so a consumer cannot rely on "no extra fields". Mitigation:
-   `@closed` on a type that forbids extra fields at a typed position, and the
-   JSON decoder stays strict by default.
-3. **Two literals that look alike.** `{ name: "a" }` and `{ "name": "a" }` print
-   the same but have different types. Mitigation: the incompatibility error
-   shows both types side by side, and the formatter keeps the quotes, so the
-   difference stays visible in source. This is the design's main readability
-   risk and §9.4 is how to test it.
-4. **Eager list operations allocate at each step.** Mitigation: the compiler
-   fuses adjacent `map`/`filter` into one loop; the tooling reports the fused
-   cost. If fusion fails, the program is correct but slower, never wrong.
-5. **`view` is a breaking rename of `&`.** Mitigation: it is mechanical, it is
-   an edition, and it removes the most-complained-about glyph.
-6. **One narrow implicit conversion exists (`Json` literals).** Mitigation: it
-   is literal-only, and the error for a variable is explicit.
+### 10.8 Option as null by default — accepted
 
-### 9.2 Rejected: one untyped `Map<Text, Any>` object model
+One default, one attribute to omit. Nested `Option<Option<T>>` is rejected with
+an error instead of silently collapsing.
 
-Why it is tempting: one object type, everything works, no annotations. Why it is
-wrong for Morrow: a signature that says `{ ... }` would tell the reader nothing,
-every field access would be a runtime check, `Json` and records would collapse,
-and the language's central promise ("a signature tells the truth") would be
-false. The four-concept model costs one paragraph to learn and keeps static
-typing.
+### 10.9 Pipe — accepted, with a restriction
 
-### 9.3 Rejected: `add` as an alias for `push`
+No placeholders, no partial application, right side must be a call. If field
+trials show that the restriction is too narrow, the fallback is to delete the
+pipe and keep method chains; the language loses nothing semantic.
 
-Two names for one operation violates the one-idea-one-word rule, and the alias
-would spread to every collection. `extend` gives the same convenience locally,
-visibly and without a standard-library decision.
-
-### 9.4 Rejected: `?.`, `!` and implicit null
-
-They hide control flow, they make the `?` error operator ambiguous to a
-beginner, and `Option` plus `match`/`if let`/`??` already covers every use. The
-`T?` type sugar is kept because it is a type, not an operator, and it removes
-`Option<Option<T>>` noise from signatures.
-
-### 9.5 Rejected: making `Json` the universal value type
-
-A language whose `Any` is JSON cannot represent functions, capabilities, views,
-regions or resources, and every call would become dynamic. `Json` stays at the
-boundary; records and enums do the work inside.
-
-### 9.6 Rejected: indentation as the only style
-
-It is the best-reading option (Direction A) and the worst to tool (mixed
-indentation, generated code, merge conflicts). The current spec already makes it
-an optional project setting, and this proposal keeps that. If the formatter
-proves lossless over two years, the default can flip; the language does not
-change.
-
-### 9.7 Rejected: keeping `.collect()`
-
-A word that means "now" is a word the beginner must learn before their first
-pipeline works. Eager operations remove it. The cost is one allocation per step
-in unfused code, which is measurable and fixable, unlike a concept the beginner
-cannot unlearn.
-
-### 9.8 What still needs experimentation
+### 10.10 What still needs a measurement
 
 | Question | Experiment | Decision it unblocks |
 |---|---|---|
-| Do structural records produce acceptable errors? | Port 5,000 lines of examples, count errors over 20 lines | Structural vs nominal records |
-| Does the record/map distinction confuse beginners? | 20 learners, read 20 snippets, ask "what is the type?" | Whether quoted keys should be required at all |
-| Is eager `map`/`filter` fast enough? | Benchmark 50 fused and unfused pipelines against a loop | Whether a `.collect()`-free API is viable |
-| Is `view T` better than `&T` in practice? | A/B a 500-line program with 10 readers | Keep or revert the rename |
-| Is `json["missing"]` returning `.Null` safe? | Count the bugs in a 2,000-line JSON app with and without `.has` | `.Null` vs `Option` on JSON index |
-| Does the pipe earn its glyph? | Count pipes in 10,000 lines of rewritten code; remove and remeasure | Keep or drop `\|>` |
-
-These are the falsifiable risks. The proposal should not ship to a compiler
-before the first four have answers.
+| Do structural shapes produce acceptable errors? | Port 5,000 lines, count errors over 20 lines | Inline shapes vs `shape` |
+| Does exact-shape conversion confuse beginners? | 20 learners, 20 snippets, "what is the type?" | Hybrid vs nominal |
+| Is eager `map`/`filter` fast enough? | 50 pipelines against a hand-written loop | Eager default |
+| Is `view T` better than `&T`? | A/B a 500-line program with 10 readers | Keep or revert the rename |
+| Does `json[key]` returning `Option` annoy beginners? | A 2,000-line JSON app with and without typed accessors | Index vs accessor as the taught form |
+| Does the pipe earn its glyph? | Count pipes in 10,000 rewritten lines | Keep or drop `\|>` |
 
 ---
 
-## 10. Recommendation
+## 11. Changelog and review report
 
-**Adopt Direction C.**
+### 11.1 What revision 2 corrected
 
-1. **It is the strongest overall.** It scores highest on the eleven criteria
-   because it never trades readability for density. Its closest rival, A, wins
-   readability by a small margin and loses tooling and precision by a large one.
-2. **It is easier for beginners** because the three things they meet first —
-   arrays, objects, and JSON — are spelled the way every other source they have
-   read spells them, and because `&T`, `List.of` and "annotate to infer" are
-   gone.
-3. **It is effective for experienced developers** because nothing was removed:
-   views, regions, capabilities, typed errors, `dyn`, comptime, FFI and profiles
-   all remain, with `view T` and `|>` as the only new reading habits.
-4. **The data system fits because it separates four ideas without making them
-   four languages.** A literal is a list, a record, a map or JSON. Access is one
-   syntax. Conversion is explicit, with one narrow exception for literals. Static
-   types survive, so a signature still tells the truth.
-5. **Constructs that should change:** `&T` to `view T`, `..<` to `..`,
-   `List.of`/`Map.of` to literals, ranges, `.collect()`, the typed empty
-   container annotation, and record type identity (nominal to structural).
-6. **Constructs that should remain:** `let`/`var`/`mut`, `throws`/`?`/`catch`,
-   `match`, `extend`, `region`, `scope`/`spawn`, `pure`, capabilities, `unsafe`,
-   attributes, newline termination, and every refusal in §4.19.
-7. **The unavoidable trade-offs** are long error types for structural records,
-   quieter API evolution, two similar object literals, one allocation per
-   unfused pipeline step, and one edition of migration pain.
-8. **What needs experimentation** is listed in §9.8. The first four determine
-   whether the design is viable at all.
+| # | Issue | Correction |
+|---|---|---|
+| 1 | Quotation marks changed the object's kind | Object literals are always records; `map { }` is the explicit map literal; heterogeneous fields are the normal case |
+| 2 | A heterogeneous object could not be written | Fixed by 1; the example from the brief is now §5.1 and §6.5 |
+| 3 | Structural records replaced nominal types | Hybrid: `type` stays nominal, anonymous shapes are structural, exact-shape conversion at a typed boundary; alternatives scored in §10.2 |
+| 4 | Map grammar allowed more keys than the prose | Grammar and prose now both allow `Text` and integer keys, and nothing else |
+| 5 | Missing JSON property equalled null | Index returns `Json?`; `has` distinguishes; typed accessors added |
+| 6 | `Json.decode` was not propagated in examples | Contracts table added; every call now uses `?`, `catch` or a `throws` signature |
+| 7 | `Option` serialisation said two things | One default (`None` encodes as null), one opt-in attribute (`@json(omitIfNone)`), nested optionals rejected |
+| 8 | `call_expr` was undefined in the grammar | Full delta with `pipe_target`, `object_literal`, `map_literal` and every production defined |
+| 9 | JSON numbers lost precision | Numbers store the lexeme; conversion is explicit and checked |
+| 10 | Pipe and eager-collection semantics were unstated | Precedence, associativity, insertion rule, evaluation order, error behaviour and the fusion rule are now specified |
+| 11 | Docs mixed proposed and runnable examples | `examples/` is v0.1 and runs; `examples/proposed/` is labelled and does not; commands in §11.3 were run |
+| 12 | Test count disagreed between two places | One number, taken from an actual run (§11.3) |
+| 13 | Unknown consequences were stated as settled | §10 lists six decisions that still need a decision or a measurement |
 
-The shortest statement of the redesign:
+### 11.2 Decisions recommended for adoption
+
+1. Object literals are records; quoting is a spelling.
+2. `map { ... }` for maps; one value type; keys are `Text` or integer.
+3. Hybrid typing: `type` nominal, anonymous structural, exact-shape conversion.
+4. `Json` index returns `Json?`; `has` and typed accessors; `require` for strict.
+5. JSON numbers store the lexeme; conversion is explicit.
+6. `None` encodes as null; omission is opt-in.
+7. `view T` for read views, `mut T` for write views.
+8. Ranges: `..` exclusive, `..=` inclusive.
+9. Eager list operations with a defined per-element order.
+10. One pipe, call-only, first argument, no placeholders.
+
+### 11.3 Repository state and commands
+
+This revision changes documents only. No compiler code was touched.
+
+What runs today (v0.1 syntax):
+
+```bash
+cargo build
+./target/debug/morrow run examples/hello.morrow
+./target/debug/morrow run examples/wordcount.morrow
+./target/debug/morrow test examples/tests.morrow
+```
+
+What does not run: every file in `examples/proposed/`. They are proposals and
+are labelled as such.
+
+### 11.4 Unresolved decisions
+
+| # | Question | Options | Current lean |
+|---|---|---|---|
+| U1 | Named structural shapes (`shape`) | adopt / attribute / inline only | inline only for v1 |
+| U2 | Map key types beyond `Text` and integers | add / keep the limit | keep the limit |
+| U3 | `T?` sugar for `Option<T>` | keep / one spelling only | keep, formatter prints `T?` |
+| U4 | Pipe | keep / drop | keep with the call-only rule |
+| U5 | Exact-shape conversion | keep / require `User { .. }` | keep, measure in week one |
+| U6 | JSON index as the taught form | `json[key]` vs `json.text(key)` | teach `text`/`int`, allow index |
+| U7 | `Json.Decimal` | ship `std.decimal` now / later | later, `asDecimal` returns `Option` |
+| U8 | Trailing closure for `spawn` | `spawn { }` vs `spawn \|-> \|` | keep `spawn { }` |
+
+### 11.5 Review report
+
+**What I changed.** The object model (records only, `map { }` for maps), the
+typing model (nominal `type`, structural anonymous shapes, exact-shape
+conversion), JSON access (`Json?`, `has`, typed accessors, `require`), JSON error
+propagation (contracts plus `?` in every example), `Option` serialisation (null
+by default, omission opt-in), the grammar (complete delta, no undefined
+production), JSON numbers (lexemes, explicit conversion), pipeline semantics
+(precedence, insertion, order, errors, fusion), and the repository notes
+(`examples/` back to v0.1, `examples/proposed/` labelled, test count checked).
+
+**Why.** Revision 1 let a quotation mark change a type, made a heterogeneous
+object impossible, replaced nominal types without weighing it, mixed up missing
+and null, under-specified the grammar, and lost numeric precision. Each of
+those breaks the principle that intuitive code must stay precise.
+
+**Recommend adopting** the ten items in §11.2.
+
+**Still needs discussion** the eight items in §11.4, especially U1 (`shape`) and
+U5 (exact-shape conversion).
+
+**Not resolved confidently.** Whether structural shapes produce readable error
+messages at scale; whether beginners find the record/map split natural; whether
+`json[key]` returning `Option` is teachable at stage 4 of the curriculum. These
+are measurable and must be measured before implementation.
+
+### 11.6 The shortest statement of the redesign
 
 > **Data looks like JSON. Types stay static. A signature still tells the truth.**
