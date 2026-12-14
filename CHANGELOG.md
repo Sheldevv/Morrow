@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Concise array and map type syntax. `T[]` means `List<T>`, `T[N]` means the
+  fixed array `[T; N]`, and suffixes chain so `Int[]?` and `Int?[]` stay
+  distinct. `{K: V}` means `Map<K, V>`, including in aliases such as
+  `type Index = {Text: Int[]}`. Generic spellings and one-field lowerCamel
+  record declarations keep their existing meaning.
+- `examples/types.morrow` and its expected output.
+
 ## 0.2.0 — 13 December 2026
 
 Consistency, correctness and implementation pass. The language behaviour, the

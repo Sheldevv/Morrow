@@ -2039,7 +2039,7 @@ cargo test
 python3 tools/check_spec.py
 ```
 
-`examples/` has 26 current v0.2 programs and runs; their exact output is checked
+`examples/` has 27 current v0.2 programs and runs; their exact output is checked
 by `python3 tools/check_examples.py --historical`. `examples/v0.1/` keeps the 10
 old programs as history. There is no proposal directory: supported sketches were
 promoted, and the rest are design text in this document. The exact support

@@ -44,7 +44,11 @@ let point: Point = raw            // exact match: converts at the typed boundary
   runtime key is an error on a record; use `Map` for that.
 - A record type is written only as the body of `type Name = { ... }`. An inline
   structural type in a signature (`fn f() -> { x: Int }`) is **not** v0.2
-  syntax; give the type a name.
+  syntax; give the type a name. Braces in a type position start a map type:
+  `{Text: Int}` means `Map<Text, Int>`. A one-field record keeps its product
+  meaning when its field name is lowerCamel, as in `type Counter = { value: Int }`.
+- `type Index = {Text: Int[]}` aliases `Map<Text, List<Int>>`. Use a record when
+  the field names are fixed in the source, and a map when keys are values.
 - An `extend` method applies to a structural value when the receiver's field set
   matches the method's receiver type exactly. The method does not make the value
   nominal.

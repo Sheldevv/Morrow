@@ -723,6 +723,10 @@ impl<'a> Checker<'a> {
                 Ty::Array(Box::new(self.resolve_type(inner)), *length)
             }
             TypeKind::Slice(inner) => Ty::Slice(Box::new(self.resolve_type(inner))),
+            TypeKind::Map(key, value) => Ty::Map(
+                Box::new(self.resolve_type(key)),
+                Box::new(self.resolve_type(value)),
+            ),
             TypeKind::Function {
                 params,
                 ret,
@@ -2248,9 +2252,9 @@ impl<'a> Checker<'a> {
                 let mut param_types = Vec::new();
                 self.push_scope();
                 for (index, param) in params.iter().enumerate() {
-                    let annotated = matches!(
+                    let annotated = !matches!(
                         &param.ty.kind,
-                        TypeKind::Path { path, .. } if path.first().map(String::as_str) != Some("<infer>")
+                        TypeKind::Path { path, .. } if path.first().map(String::as_str) == Some("<infer>")
                     );
                     let ty = if annotated {
                         self.resolve_type(&param.ty)
@@ -4356,5 +4360,40 @@ fn main() {
             "fn main() {\n    var items = [1]\n    for mut item in items { items.push(item) }\n}\n";
         let result = check_source(source);
         assert!(has_error(&result, "M030"), "{:?}", result.diagnostics);
+    }
+
+    #[test]
+    fn concise_array_and_map_types_resolve_to_existing_types() {
+        let source = r#"
+type Index = {Text: Int[]}
+type Counter = { value: Int }
+fn mapSize(index: Map<Text, List<Int>>) -> Int = index.len()
+
+fn main() {
+    let dynamic: Int[] = [1, 2]
+    let generic: List<Int> = dynamic
+    let fixed: Int[2] = [3, 4]
+    let nested: Int[][2] = [[1], [2, 3]]
+    let mixed: Int[2][] = [[1, 2], [3, 4]]
+    let maybeArray: Int[]? = .Some([5])
+    let maybeCells: Int?[] = [.Some(6), .None]
+    var index: Index = Map.new()
+    index.insert("a", [1, 2])
+    let concise: {Text: Int[]} = index
+    let counter: Counter = { value: 7 }
+    print(dynamic.len() + generic.len() + fixed.len() + nested.len() + mixed.len())
+    print(maybeArray.unwrapOr([0]).len() + maybeCells.len())
+    print(mapSize(concise) + counter.value)
+}
+"#;
+        let result = check_source(source);
+        assert!(
+            !result.diagnostics.iter().any(|d| d.is_error()),
+            "{:?}",
+            result.diagnostics
+        );
+
+        let wrong = check_source("fn main() {\n    let row: Int[2] = [1, 2, 3]\n}\n");
+        assert!(has_error(&wrong, "T030"), "{:?}", wrong.diagnostics);
     }
 }

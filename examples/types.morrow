@@ -1,0 +1,51 @@
+// Concise type syntax: T[] is List<T>, T[N] is a fixed array, and
+// {K: V} is Map<K, V>. Suffixes bind left to right.
+type Index = {Text: Int[]}
+type Grid = Int[3][4]
+type Report = {
+    title: Text
+    index: {Text: Int[]}
+}
+
+fn total(values: {Text: Int[]}) -> Int {
+    var count = 0
+    for (_, items) in values {
+        count += items.len()
+    }
+    return count
+}
+
+fn main() {
+    let row: Int[3] = [1, 2, 3]
+    print("row sum {row[0] + row[1] + row[2]}")
+
+    // Int[3][4] is four rows of three Int values.
+    let grid: Grid = [[1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12]]
+    print("grid {grid[3][2]}")
+
+    let nested: Int[][3] = [[1], [2, 3], [4, 5, 6]]
+    print("nested {nested.len()} {nested[2].len()}")
+
+    let fixedRows: Int[2][] = [[1, 2], [3, 4]]
+    print("fixed rows {fixedRows.len()} {fixedRows[1][0]}")
+
+    // Optional array, then array of optional values.
+    let optionalArray: Int[]? = .Some([7, 8])
+    print("optional array {optionalArray.unwrapOr([0]).len()}")
+
+    let optionalCells: Int?[] = [.Some(9), .None]
+    print("optional cells {optionalCells[0] ?? -1} {optionalCells[1] ?? -1}")
+
+    var index: Index = Map.new()
+    index.insert("evens", [2, 4, 6])
+    index.insert("odds", [1, 3, 5])
+    let tags: {Text: Int[]} = index
+    let report: Report = { title: "counts", index: tags }
+    print("report {report.title} {total(report.index)}")
+
+    // The generic spelling and the concise spelling are the same type.
+    var legacy: Map<Text, Int> = Map.new()
+    legacy.insert("Ada", 42)
+    let scores: {Text: Int} = legacy
+    print("Ada score {scores[\"Ada\"] ?? 0}")
+}

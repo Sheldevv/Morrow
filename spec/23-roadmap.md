@@ -6,7 +6,7 @@ effort, and the plan says so.
 
 Current state (v0.2.0): a reference interpreter in Rust implements the redesigned
 syntax and data system: lexer, parser, checker, value-semantics interpreter and
-CLI; 26 current examples and 10 historical v0.1 examples run or type-check. It
+CLI; 27 current examples and 10 historical v0.1 examples run or type-check. It
 does not implement a native backend, copy-on-write, traits, monomorphised
 generics, modules, concurrency, FFI, regions or a full borrow checker. Several
 CLI commands are stubs. The phases below describe the planned full compiler and

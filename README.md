@@ -53,6 +53,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) and [DECISIONS.md](DECISIONS.md).
 syntax is implemented: `[1, 2, 3]` for lists, `{ name: "Ada", age: 36 }` for
 records, `map { "ada": 36 }` for maps, a first-class `Json` type, `view T` for
 read views, `T?` for `Option<T>`, `0..n`/`0..=n` ranges and the `|>` pipeline.
+Type syntax also accepts `T[]` for `List<T>`, `T[N]` for a fixed array and
+`{K: V}` for `Map<K, V>`.
 
 [examples/](examples) uses the redesigned syntax and runs; its
 exact output is checked through [examples/manifest.tsv](examples/manifest.tsv).

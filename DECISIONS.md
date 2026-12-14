@@ -208,3 +208,20 @@ and return types are invariant in v0.2. Calling through a function value checks
 its error set exactly like a direct call. There is no `Into`/`From` automatic
 conversion in v0.2: a caller that declares the callee's errors in its own
 `throws` list widens the set explicitly.
+
+## D26 — Concise array and map type spellings
+
+`T[]` is sugar for `List<T>`; it names the growable array, which the runtime
+already implements. `T[N]` is sugar for the existing fixed array `[T; N]`.
+Suffixes bind left to right, so `Int[]?` is `Option<List<Int>>` and `Int?[]` is
+`List<Option<Int>>`. `T` can be any type. `{K: V}` in type position is sugar for
+`Map<K, V>`; it is not a record.
+
+A braced body after `type Name =` is normally the existing nominal product
+declaration. To keep every one-field record valid, the product form wins when
+the first field name starts with a lower-case letter (the lowerCamel field
+convention). A type-looking first entry selects a map alias, so
+`type Index = {Text: Int[]}` means `Map<Text, List<Int>>`. In all non-declaration
+type positions, braces always start a map type. A fixed-array length is a
+non-negative integer literal in v0.2; named constant lengths are rejected with
+`P0007`.

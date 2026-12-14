@@ -24,5 +24,6 @@ ranges	run	-	examples/expected/ranges.out
 structs	run	-	examples/expected/structs.out
 temperature	run	-	examples/expected/temperature.out
 tests	test	-	examples/expected/tests.out
+types	run	-	examples/expected/types.out
 variables	run	-	examples/expected/variables.out
 wordcount	run	-	examples/expected/wordcount.out

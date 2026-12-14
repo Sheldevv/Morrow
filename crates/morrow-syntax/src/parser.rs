@@ -569,6 +569,16 @@ impl<'a> Parser<'a> {
                 fields: Vec::new(),
             });
         }
+        if self.at_punct(Punct::LBrace) && self.braced_body_is_map_type() {
+            let ty = self.parse_type();
+            return Some(StructDecl {
+                name,
+                name_span,
+                generics,
+                kind: StructKind::Alias(ty),
+                fields: Vec::new(),
+            });
+        }
         if self.at_punct(Punct::LBrace) {
             let fields = self.parse_fields();
             return Some(StructDecl {
@@ -587,6 +597,34 @@ impl<'a> Parser<'a> {
             kind: StructKind::Alias(ty),
             fields: Vec::new(),
         })
+    }
+
+    /// A braced body after `type Name =` keeps its old product meaning when the
+    /// first entry is a lower-case field name. A type-looking first entry means
+    /// the body is the concise map type `{K: V}`. This keeps every existing
+    /// one-field record declaration valid while allowing `{Text: Int[]}`.
+    fn braced_body_is_map_type(&self) -> bool {
+        if !self.at_punct(Punct::LBrace) {
+            return false;
+        }
+        let mut offset = 1;
+        while matches!(self.peek_kind(offset), TokenKind::Newline) {
+            offset += 1;
+        }
+        match self.peek_kind(offset) {
+            TokenKind::Punct(Punct::LBracket)
+            | TokenKind::Punct(Punct::LParen)
+            | TokenKind::Punct(Punct::Amp)
+            | TokenKind::Punct(Punct::LBrace) => true,
+            TokenKind::Ident(name) => {
+                matches!(name.as_str(), "view" | "mut" | "fn" | "dyn")
+                    || name
+                        .chars()
+                        .next()
+                        .is_some_and(|first| first.is_uppercase())
+            }
+            _ => false,
+        }
     }
 
     fn parse_fields(&mut self) -> Vec<Field> {
@@ -961,6 +999,18 @@ impl<'a> Parser<'a> {
                 self.expect_punct(Punct::RBracket);
                 TypeKind::Slice(Box::new(inner))
             }
+        } else if self.eat_punct(Punct::LBrace) {
+            self.nesting += 1;
+            self.skip_newlines();
+            let key = self.parse_type();
+            self.skip_newlines();
+            self.expect_punct(Punct::Colon);
+            self.skip_newlines();
+            let value = self.parse_type();
+            self.skip_newlines();
+            self.nesting = self.nesting.saturating_sub(1);
+            self.expect_punct(Punct::RBrace);
+            TypeKind::Map(Box::new(key), Box::new(value))
         } else {
             let path = self.parse_path();
             let args = if self.at_punct(Punct::Lt) {
@@ -981,14 +1031,54 @@ impl<'a> Parser<'a> {
                 ty.span = ty.span.join(token.span);
             }
         }
-        // `T?` is sugar for `Option<T>`.
-        if self.at_punct(Punct::Question) {
-            self.bump();
-            let span = Span::new(start, self.span().end);
-            return TypeExpr {
-                kind: TypeKind::Option(Box::new(ty)),
-                span,
-            };
+        // Suffixes bind from left to right. `Int[]?` is an optional list;
+        // `Int?[]` is a list whose elements are optional.
+        loop {
+            if self.at_punct(Punct::Question) {
+                self.bump();
+                let span = Span::new(start, self.span().end);
+                ty = TypeExpr {
+                    kind: TypeKind::Option(Box::new(ty)),
+                    span,
+                };
+            } else if self.at_punct(Punct::LBracket) {
+                self.bump();
+                self.nesting += 1;
+                self.skip_newlines();
+                let length = if self.at_punct(Punct::RBracket) {
+                    None
+                } else {
+                    let length_expr = self.parse_expr();
+                    let length = match length_expr.kind {
+                        ExprKind::Int(value) if value >= 0 => value as usize,
+                        _ => {
+                            self.error(
+                                "P0007",
+                                "array length must be an integer literal",
+                                length_expr.span,
+                            );
+                            0
+                        }
+                    };
+                    Some(length)
+                };
+                self.skip_newlines();
+                self.nesting = self.nesting.saturating_sub(1);
+                self.expect_punct(Punct::RBracket);
+                let kind = match length {
+                    Some(length) => TypeKind::Array(Box::new(ty), length),
+                    None => TypeKind::Path {
+                        path: vec!["List".into()],
+                        args: vec![ty],
+                    },
+                };
+                ty = TypeExpr {
+                    kind,
+                    span: Span::new(start, self.span().end),
+                };
+            } else {
+                break;
+            }
         }
         ty
     }
@@ -3209,6 +3299,48 @@ fn area(shape: &Shape) -> Float {
             panic!("expected interpolated text");
         };
         assert!(parts.iter().any(|p| matches!(p, TextPart::Expr { .. })));
+    }
+
+    #[test]
+    fn parses_concise_array_and_map_types() {
+        let source = r#"
+type Index = {Text: Int[]}
+type Fixed = Int[3]
+type Counter = { value: Int }
+fn types(a: Int[], b: Int[3], c: Int[][4], d: Int?[], e: Int[]?, f: {Text: Int[]}) {}
+"#;
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+
+        let ItemKind::Struct(index) = &result.program.items[0].kind else {
+            panic!("expected Index");
+        };
+        let StructKind::Alias(index_ty) = &index.kind else {
+            panic!("Index must be a map alias");
+        };
+        let TypeKind::Map(key, value) = &index_ty.kind else {
+            panic!("Index must use the map type");
+        };
+        assert!(matches!(&key.kind, TypeKind::Path { path, .. } if path == &["Text"]));
+        assert!(matches!(
+            &value.kind,
+            TypeKind::Path { path, args }
+                if path == &["List"]
+                    && matches!(&args[0].kind, TypeKind::Path { path, .. } if path == &["Int"])
+        ));
+
+        let ItemKind::Struct(fixed) = &result.program.items[1].kind else {
+            panic!("expected Fixed");
+        };
+        assert!(matches!(
+            &fixed.kind,
+            StructKind::Alias(ty) if matches!(ty.kind, TypeKind::Array(_, 3))
+        ));
+
+        let ItemKind::Struct(counter) = &result.program.items[2].kind else {
+            panic!("expected Counter");
+        };
+        assert!(matches!(counter.kind, StructKind::Product));
     }
 
     #[test]

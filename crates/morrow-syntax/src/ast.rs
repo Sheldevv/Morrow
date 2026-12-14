@@ -230,6 +230,8 @@ pub enum TypeKind {
     Tuple(Vec<TypeExpr>),
     Array(Box<TypeExpr>, usize),
     Slice(Box<TypeExpr>),
+    /// `{K: V}`: concise spelling of `Map<K, V>`.
+    Map(Box<TypeExpr>, Box<TypeExpr>),
     Dyn(Vec<String>),
     /// `Text?`: sugar for `Option<Text>`.
     Option(Box<TypeExpr>),

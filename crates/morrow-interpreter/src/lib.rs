@@ -2784,6 +2784,7 @@ fn default_value(ty: Option<&TypeExpr>) -> Value {
             }
         }
         TypeKind::Array(inner, length) => Value::Array(vec![default_value(Some(inner)); *length]),
+        TypeKind::Map(_, _) => Value::Map(Vec::new()),
         TypeKind::Tuple(items) => {
             Value::Tuple(items.iter().map(|ty| default_value(Some(ty))).collect())
         }
@@ -3195,6 +3196,10 @@ fn type_expr_to_ty(ty: &TypeExpr) -> Option<Ty> {
     match &ty.kind {
         TypeKind::Option(inner) => Some(Ty::option(type_expr_to_ty(inner)?)),
         TypeKind::Read(inner) | TypeKind::Write(inner) => type_expr_to_ty(inner),
+        TypeKind::Map(key, value) => Some(Ty::Map(
+            Box::new(type_expr_to_ty(key)?),
+            Box::new(type_expr_to_ty(value)?),
+        )),
         TypeKind::Tuple(items) if items.is_empty() => Some(Ty::Unit),
         TypeKind::Path { path, args } => {
             let name = path.last()?.as_str();

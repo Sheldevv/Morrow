@@ -56,6 +56,12 @@ type_body      = record_type                          (* nominal product type *)
                | "distinct" type                       (* newtype           *)
                | type                                  (* alias             *) ;
 
+(* After `type Name =`, a braced body whose first entry is a lower-case field
+ * name keeps the product meaning. A type-looking first entry selects the
+ * concise map type; `type Index = {Text: Int[]}` is an alias. In every other
+ * type position, braces always start a map type. *)
+
+
 record_type    = "{" [ field { ","? field } [ ","? ] ] "}" ;
 field          = { attribute } visibility? ident ":" type [ "=" expr ] ;
 
@@ -117,7 +123,9 @@ region_decl    = "region" ident "{" block_body "}" ;
 
 (* ---------- types ---------- *)
 
-type           = type_atom [ "?" ] ;                  (* T? is Option<T> *)
+type           = type_atom { type_suffix } ;
+type_suffix    = "?"                                  (* T? is Option<T> *)
+               | "[" [ INT ] "]" ;                    (* T[] is List<T>; T[N] is fixed *)
 
 type_atom      = "view" type                          (* read-only borrow *)
                | "&" type                             (* legacy spelling of view *)
@@ -128,7 +136,12 @@ type_atom      = "view" type                          (* read-only borrow *)
                | "(" [ type { "," type } ] ")"        (* tuple / unit *)
                | "[" type ";" INT "]"                 (* fixed array *)
                | "[" type "]"                         (* slice, behind a view *)
+               | "{" type ":" type "}"                (* map type: Map<K, V> *)
                | path [ "<" type_args ">" ] ;
+
+(* Suffixes bind left to right, so `Int[]?` is Option<List<Int>> and `Int?[]`
+ * is List<Option<Int>>. `T[N]` has the same fixed-array type as `[T; N]`. *)
+
 
 type_args      = type_arg { "," type_arg } ;
 type_arg       = type | "'" ident | INT ;   (* const args: integers only *)

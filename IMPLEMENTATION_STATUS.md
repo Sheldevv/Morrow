@@ -20,6 +20,7 @@ Implemented and tested:
 | Area | What works | Test or example |
 |---|---|---|
 | List literals | `[1, 2, 3]`, nesting, indexing, `len`, `push`, `get`, `map`, `filter`, `sort`, `sortBy`; `map`/`filter` are eager | `eager_collection_calls_do_not_see_later_changes`, `arrays` |
+| Concise type syntax | `T[]` is `List<T>`; `T[N]` is a fixed array; suffixes chain, so `Int[]?` and `Int?[]` differ; `{K: V}` is `Map<K, V>` and `type Index = {Text: Int[]}` is a map alias; lowerCamel one-field records keep their product meaning | `concise_array_and_map_types_resolve_to_existing_types`, `types` |
 | Object literals | `{ name: "Ada", age: 36 }`, quoted or bare keys, field shorthand `{ name, age }`, mixed field types, dot and fixed-key access, nesting, mutation through a place | `object_literals_support_quoted_keys_and_field_shorthand`, `data` |
 | Records | exact-field conversion to a declared `type` at a typed boundary, structural method resolution, no implicit nominal identity | `a_record_converts_to_a_named_type_only_with_exact_fields`, `a_record_with_the_wrong_fields_does_not_convert` |
 | Maps | `map { "a": 1 }`, Text and integer keys, index returns `Option`, `insert`, `get`, `keys`, `entries`, `sorted` | `map_missing_keys_are_none_and_accessors_agree`, `maps` |
@@ -88,7 +89,7 @@ current example, compares exact stdout with `examples/expected/*.out`, and with
 - `crates/morrow-diagnostics` — codes, spans, rendering.
 - `crates/morrow-cli` — `morrow` command.
 
-`examples/` has 26 current v0.2 programs, listed in `examples/manifest.tsv`.
+`examples/` has 27 current v0.2 programs, listed in `examples/manifest.tsv`.
 `examples/v0.1/` keeps the 10 previous programs as history; it is not part of
 the current example set. There is no `examples/proposed/` directory: the
 supported sketches were promoted, and the rest are design text in

@@ -245,15 +245,25 @@ type Predicate<T> = fn(view T) -> Bool
 
 - `{ }` after `=` declares a **nominal** product type. Fields are separated by
   newlines or commas. `pub` marks a field visible outside the module; default is
-  private.
+  private. A braced body whose first entry is a type name is a map alias, not a
+  record: `type Index = {Text: Int[]}` means `Map<Text, List<Int>>`. Record
+  fields use lowerCamel, so the existing `type Counter = { value: Int }` keeps
+  its product meaning.
+- `T[]` is the concise spelling of `List<T>`. `T[N]` is the concise spelling of
+  `[T; N]`; in v0.2, `N` is a non-negative integer literal. Suffixes bind left
+  to right: `Int?[]` is `List<Option<Int>>`, and `Int[]?` is
+  `Option<List<Int>>`. `T` can be any type.
+- `{K: V}` in type position is the concise spelling of `Map<K, V>`. It is a map
+  type, not a record type: keys are values and lookup happens at run time.
 - A record literal with no declared type, such as `{ x: 1, y: 2 }`, has an
   **anonymous structural record type**. It converts to a declared product type
   only at a typed boundary and only when the field sets and field types match
   exactly. The conversion creates the nominal value; it is not a cast, and the
   anonymous value never gains nominal identity on its own.
-- A record type cannot be written inline in a signature. `fn f() -> { x: Int }`
-  is not v0.2 syntax; declare `type Point = { x: Int }` and write `-> Point`.
-  Inline anonymous record types are design-only and are not in the grammar.
+- A record type cannot be written inline in a signature. Braces in a type
+  position name a map type, so `fn f() -> { x: Int }` is not a record; declare
+  `type Point = { x: Int }` and write `-> Point`. Inline anonymous record types
+  are design-only and are not in the grammar.
 - `T?` is the readable spelling of `Option<T>`: `let port: Int? = .None`.
   `Option<Option<T>>` is rejected instead of collapsing two absences into one.
 - `distinct T` declares a newtype with the same representation as `T` and no

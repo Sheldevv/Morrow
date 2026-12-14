@@ -39,8 +39,10 @@ sets a hard budget for each:
 ```text
 Type ::= Int | UInt | i8..i128 | u8..u128 | isize | usize
               | Float | f32 | f64 | Bool | Char | Text | Unit | Json | Never
-       | [T; N]                      fixed array
+       | [T; N] | T[N]               fixed array
+       | T[]                         dynamic array, same as List<T>
        | List<T> | Map<K, V>         generic collections
+       | {K: V}                     map type, same as Map<K, V>
        | { f: T, g: U }              anonymous structural record
        | (T, U, ...)                 tuple
        | view T | mut T              views
@@ -97,14 +99,22 @@ Float, y: Float }` and `type Vec2 = { x: Float, y: Float }` are different types
 even though both accept the same literal.
 
 A record type is only written as the body of `type Name = { ... }`. Inline
-record types in signatures (`fn f() -> { x: Int }`) are not v0.2 syntax.
+record types in signatures (`fn f() -> { x: Int }`) are not v0.2 syntax. Braces
+in type position are a map type, not a record type.
 
 ### Arrays, slices, tuples
 
-- `[T; N]` is inline storage, fixed length, `N` a const expression. Arrays are
-  `Copy` when `T` is.
-- `List<T>` is the growable collection. Views of collections are written
-  `view List<T>`; slices and range views are design-only.
+- `[T; N]` is inline storage, fixed length, `N` a const expression. `T[N]` is
+  the same type with a suffix. Arrays are `Copy` when `T` is. The reference
+  parser accepts a non-negative integer literal for `N`.
+- `T[]` is the concise spelling of `List<T>`, the growable array. `List<T>`
+  remains valid. Suffixes bind left to right: `Int?[]` is
+  `List<Option<Int>>`, and `Int[]?` is `Option<List<Int>>`.
+- `{K: V}` in type position is the concise spelling of `Map<K, V>`. The key and
+  value can be any type. This is a map type: it has no fields, and a lookup
+  returns `Option<V>`. It is not an anonymous record.
+- Views of collections are written `view List<T>`; slices and range views are
+  design-only.
 - Tuples are structural, up to 12 elements, and are for local plumbing only. A
   tuple in a public API is a lint (`public-tuple`): name the fields instead.
 

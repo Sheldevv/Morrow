@@ -9,7 +9,7 @@ FFI or the package APIs below.
 **Classification.** A block marked **Current v0.2** is valid for the reference
 toolchain in this repository. A block without that mark is an **illustrative
 design sketch** or an **API sketch**, not an executable example, even when parts
-of it are valid today. The 26 current executable programs are listed in
+of it are valid today. The 27 current executable programs are listed in
 [`examples/manifest.tsv`](../examples/manifest.tsv) and run by
 `python3 tools/check_examples.py`; this chapter does not claim that all of its
 blocks run.
