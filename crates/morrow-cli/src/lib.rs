@@ -216,16 +216,106 @@ pub fn has_fused_footer(path: &Path) -> bool {
     footer[24..40] == FUSED_MAGIC
 }
 
+/// Marker held in the host executable's read-only data. A fused build rewrites
+/// it in the copy it ships, so a program whose payload was removed (by `strip`,
+/// `upx`, or any tool that rewrites the file from its sections) can report the
+/// loss instead of starting the compiler CLI.
+const FUSED_HOST_IDLE: [u8; 16] = *b"MORROW-FUSE-IDLE";
+const FUSED_HOST_MARK: [u8; 16] = *b"MORROW-FUSE-HOST";
+
+// `mut` and a volatile read keep the marker a real load: the shipped copy holds
+// bytes that differ from this initial value.
+static mut FUSED_HOST_BINDING: [u8; 16] = FUSED_HOST_IDLE;
+
+/// Whether this executable was prepared as a fused host.
+pub fn fused_host_marked() -> bool {
+    let pointer = std::ptr::addr_of!(FUSED_HOST_BINDING) as *const [u8; 16];
+    let marker = unsafe { std::ptr::read_volatile(pointer) };
+    marker == FUSED_HOST_MARK
+}
+
 /// Build a fused image from the running executable. The copied executable is
 /// already the VM host; the payload carries the checked program and assets.
 pub fn fuse_current_executable(payload: &[u8]) -> Result<Vec<u8>, String> {
     let path = std::env::current_exe().map_err(|error| error.to_string())?;
-    let image = std::fs::read(&path)
-        .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
+    fuse_executable(&path, payload)
+}
+
+/// Copy `host`, drop its debug information, mark it and append the payload.
+///
+/// The strip happens *before* the payload is appended. `strip` and `upx`
+/// rewrite an executable from its sections and discard trailing data, so
+/// stripping a finished fused program silently deletes the program. Stripping
+/// the host first gives the size of a stripped build (a debug `morrow` is about
+/// 50 MiB; its stripped copy is about 7 MiB) with the payload kept.
+pub fn fuse_executable(host: &Path, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let image = std::fs::read(host)
+        .map_err(|error| format!("cannot read `{}`: {error}", host.display()))?;
     if embedded_payload(&image).is_some() {
-        return Err("the running executable already contains a Morrow payload".into());
+        return Err(format!(
+            "`{}` already contains a Morrow payload; build the fused program from the compiler, not from a program",
+            host.display()
+        ));
     }
+    let mut image = strip_debug_info(&image).unwrap_or(image);
+    mark_fused_host(&mut image);
     Ok(morrow_bytecode::fuse(&image, payload))
+}
+
+/// Remove debug information and symbols with the platform's `strip`. Best
+/// effort: when the tool is missing or declines, the host is used unchanged.
+fn strip_debug_info(image: &[u8]) -> Option<Vec<u8>> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    let directory =
+        std::env::temp_dir().join(format!("morrow-fuse-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&directory).ok()?;
+    let staging = directory.join("host");
+    let result = strip_in_place(image, &staging);
+    let _ = std::fs::remove_dir_all(&directory);
+    result
+}
+
+fn strip_in_place(image: &[u8], staging: &Path) -> Option<Vec<u8>> {
+    std::fs::write(staging, image).ok()?;
+    let status = std::process::Command::new("strip")
+        .arg(staging)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok()?;
+    if !status.success() {
+        return None;
+    }
+    let stripped = std::fs::read(staging).ok()?;
+    // An unchanged or larger file means there was nothing to remove.
+    if stripped.len() >= image.len() {
+        return None;
+    }
+    Some(stripped)
+}
+
+/// Replace every idle marker in the copy, including any copy left in debug
+/// information when the host could not be stripped.
+fn mark_fused_host(image: &mut [u8]) {
+    let mut index = 0;
+    while let Some(found) = find_bytes(&image[index..], &FUSED_HOST_IDLE) {
+        let start = index + found;
+        image[start..start + FUSED_HOST_IDLE.len()].copy_from_slice(&FUSED_HOST_MARK);
+        index = start + FUSED_HOST_IDLE.len();
+    }
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 /// Collect assets from explicit files and directories. Directory names stay

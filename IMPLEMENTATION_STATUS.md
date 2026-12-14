@@ -99,11 +99,18 @@ FILE` and `--assets DIR` embed resources, exposed only through the read-only
 `Assets` capability. The VM, format and semantics are the same as the standalone
 model.
 
-Known limits: the output includes the whole CLI binary (a release build), so it
-is measured in megabytes, not kilobytes; macOS code signing must happen after
-the payload is appended; appended data is ignored by ELF, PE and Mach-O loaders
-but is not a hardened anti-tamper format. Integrity is a checksum, not a
-signature.
+The host is stripped of debug information before the payload is appended, so a
+program built by a debug `morrow` is about 7 MiB rather than the 50 MiB of the
+compiler, and about 3.3 MiB from a release compiler. The build message reports
+both sizes. `strip` and `upx` rewrite a
+file from its sections and delete the payload; the shipped host carries a marker
+for this, so such a program reports the missing payload and exits 1 instead of
+printing the CLI help (`fused_executable_drops_debug_symbols_and_reports_a_lost_payload`).
+
+Known limits: the output includes the whole CLI binary, so it is measured in
+megabytes, not kilobytes; macOS code signing must happen after the payload is
+appended; appended data is ignored by ELF, PE and Mach-O loaders but is not a
+hardened anti-tamper format. Integrity is a checksum, not a signature.
 
 ## Language features
 
@@ -185,7 +192,7 @@ New code should use the new spellings.
   (`fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`).
 - The type table's start-offset collision is regression-tested implicitly by
   interpolation; the parser now shifts inline expression spans.
-- The workspace runs 154 tests: unit tests for each crate, package/plugin tests,
+- The workspace runs 156 tests: unit tests for each crate, package/plugin tests,
   and end-to-end CLI tests that build and execute real artifacts.
 
 ## How to check the claims

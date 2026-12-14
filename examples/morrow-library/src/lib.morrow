@@ -1,0 +1,74 @@
+// A Morrow library has no `main`. Every public declaration is checked, and
+// `morrow package .` turns this file into a `.mpk` with a generated header.
+// Build it with:
+//   cd examples/morrow-library && morrow package .
+
+/**
+ * A rectangle with integer sides.
+ *
+ * @since 1.0.0
+ */
+pub type Rect = { width: Int, height: Int }
+
+/**
+ * Geometry helpers for `Rect`.
+ *
+ * @since 1.0.0
+ */
+pub extend Rect {
+    /**
+     * Returns the area of the rectangle.
+     * @returns {Int} `width * height`.
+     */
+    fn area(self: view Rect) -> Int = self.width * self.height
+
+    /**
+     * Returns a copy with both sides multiplied by `factor`.
+     * @param {Int} factor - Multiplier for both sides.
+     * @returns {Rect} The scaled rectangle.
+     */
+    fn scaled(self: view Rect, factor: Int) -> Rect = {
+        width: self.width * factor,
+        height: self.height * factor,
+    }
+
+    /**
+     * Returns true when both sides are positive.
+     * @returns {Bool} Whether the rectangle has an area.
+     */
+    fn isValid(self: view Rect) -> Bool = self.width > 0 && self.height > 0
+}
+
+/**
+ * Returns the wider of two rectangles.
+ *
+ * When the widths are equal the first argument wins.
+ *
+ * @param {Rect} a - First candidate.
+ * @param {Rect} b - Second candidate.
+ * @returns {Rect} The rectangle with the greater width.
+ * @since 1.0.0
+ */
+pub fn wider(a: Rect, b: Rect) -> Rect {
+    if a.width >= b.width {
+        return a
+    }
+    return b
+}
+
+/**
+ * Counts rectangles that have a positive area.
+ *
+ * @param {List<Rect>} shapes - Rectangles to inspect.
+ * @returns {Int} How many shapes are valid.
+ * @since 1.0.0
+ */
+pub fn countValid(shapes: Rect[]) -> Int {
+    var count = 0
+    for shape in shapes {
+        if shape.isValid() {
+            count += 1
+        }
+    }
+    return count
+}

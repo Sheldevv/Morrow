@@ -12,8 +12,8 @@ use std::process::ExitCode;
 
 use morrow_cli::{
     analyze, bytecode_image, collect_assets, current_executable_has_fused_footer,
-    current_fused_payload, execute, execute_tests, fuse_current_executable, human_size,
-    project_template_for, read_source, resolve_main_path, write_executable, Analysis,
+    current_fused_payload, execute, execute_tests, fuse_current_executable, fused_host_marked,
+    human_size, project_template_for, read_source, resolve_main_path, write_executable, Analysis,
     HELLO_TEMPLATE, LIBRARY_TEMPLATE,
 };
 mod ecosystem;
@@ -48,6 +48,15 @@ fn main() -> ExitCode {
     if current_executable_has_fused_footer() {
         eprintln!(
             "morrow: this fused executable is corrupt: its payload does not match the footer"
+        );
+        return ExitCode::from(1);
+    }
+    // A prepared host with no payload lost it: `strip` and `upx` rewrite the
+    // file from its sections and discard trailing data. Say so, instead of
+    // pretending to be the compiler.
+    if fused_host_marked() {
+        eprintln!(
+            "morrow: this executable has no Morrow payload. `strip`, `upx` or a copy that keeps only ELF sections removed it. Rebuild with `morrow build --fused`."
         );
         return ExitCode::from(1);
     }
@@ -610,20 +619,22 @@ fn command_build(arguments: &[String]) -> ExitCode {
         eprintln!("morrow build: cannot write `{}`: {error}", output.display());
         return ExitCode::from(1);
     }
-    println!(
-        "built {description} `{}` ({} payload{})",
-        output.display(),
-        human_size(payload.len()),
-        if mode == BuildMode::Bytecode {
-            format!(
-                ", format {}.{}",
-                morrow_bytecode::FORMAT_MAJOR,
-                morrow_bytecode::FORMAT_MINOR
-            )
-        } else {
-            String::new()
-        }
-    );
+    if mode == BuildMode::Fused {
+        println!(
+            "built fused executable `{}` ({} with symbols removed, {} payload)",
+            output.display(),
+            human_size(bytes.len()),
+            human_size(payload.len())
+        );
+    } else {
+        println!(
+            "built {description} `{}` ({} payload, format {}.{})",
+            output.display(),
+            human_size(payload.len()),
+            morrow_bytecode::FORMAT_MAJOR,
+            morrow_bytecode::FORMAT_MINOR
+        );
+    }
     ExitCode::SUCCESS
 }
 

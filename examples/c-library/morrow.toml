@@ -1,0 +1,8 @@
+[package]
+name = "morrowmath"
+version = "1.0.0"
+kind = "native-library"
+description = "A small C library distributed as a Morrow native library."
+license = "MIT"
+
+[dependencies]

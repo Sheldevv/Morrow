@@ -197,7 +197,9 @@ u64 base offset of the payload
 
 **X-11.** On startup, the host MUST check the footer magic and checksum. If both
 match, it MUST execute the payload and MUST pass its own command-line arguments
-to the program. If not, it MUST behave as the normal compiler CLI.
+to the program. If the executable carries the fused-host marker but no valid
+footer, it MUST report that the payload is missing and exit 1. In every other
+case it MUST behave as the normal compiler CLI.
 
 **X-12.** The fused payload MUST be the same image and the same VM as model 3.
 A fused program and `morrow vm image.mbc` MUST produce identical output.
@@ -209,8 +211,11 @@ normalised with `/`, and rejected if they escape their root. `Assets` has no
 filesystem access.
 
 **X-14.** The output is a normal executable: trailing data is ignored by ELF, PE
-and Mach-O loaders. The format is not a signature and does not resist tampering.
-macOS code signing must be applied after the payload is appended.
+and Mach-O loaders. A build MUST remove the host's debug information before it
+appends the payload; stripping a finished program removes the payload, and the
+program then reports the loss (X-11). The format is not a signature and does not
+resist tampering. macOS code signing must be applied after the payload is
+appended.
 
 Startup cost is the host's process start plus one footer check; the entire
 executable is not read unless a payload is present.

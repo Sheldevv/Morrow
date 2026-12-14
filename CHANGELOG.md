@@ -36,9 +36,22 @@ management, generated API headers and a bounded plugin mechanism.
 - New tests: package round-trip/corruption/lazy/dedup/nested-extracted, header
   generation and doc validation, plugin API/permissions/install safety, and CLI
   package, dependency, lockfile, registry and plugin flows.
+- **Example projects and guides**: `examples/morrow-library` is a documented
+  Morrow library that packages with a header and rendered docs;
+  `examples/c-library` is a C library with a real C test and a build script that
+  packages as a `native-library`. `examples/README.md` indexes every example,
+  and `docs/` holds getting-started, CLI, library and troubleshooting guides.
+  `tools/check_spec.py` now also checks links in `docs/` and the example
+  READMEs.
 
 ### Changed
 
+- Fused builds strip the host's debug information before appending the payload,
+  so a program built by a debug `morrow` is about 7 MiB instead of 50 MiB (about
+  3 MiB from a release compiler), and the build message reports the total size.
+  A stripped or packed fused program
+  now reports that its payload is missing and exits 1; it no longer prints the
+  compiler help. The fused-host marker is documented in `spec/25` X-11 and X-14.
 - Workspace version is 0.4.0. New projects declare `kind = "application"`.
 - `morrow doc` now renders Markdown with documentation, or a JSON header with
   `--json`/`--from-header`; it no longer only lists names.

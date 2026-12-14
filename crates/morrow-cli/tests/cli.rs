@@ -703,6 +703,59 @@ fn mixed_numeric_literals_are_rejected_everywhere() {
 }
 
 #[test]
+fn fused_executable_drops_debug_symbols_and_reports_a_lost_payload() {
+    let directory = temp_project();
+    let source = repo_root().join("examples/hello.morrow");
+    let fused = directory.join("hello-fused");
+    let built = build(
+        &directory,
+        &[
+            "build",
+            "--fused",
+            source.to_str().unwrap(),
+            "-o",
+            fused.to_str().unwrap(),
+        ],
+    );
+    assert!(built.status.success(), "{}", stderr(&built));
+    let run = program(&fused, &[]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "Hello from Morrow!\n");
+
+    // The host is stripped before the payload goes in, so the program is
+    // smaller than the compiler it was built from.
+    let compiler = std::fs::metadata(env!("CARGO_BIN_EXE_morrow"))
+        .unwrap()
+        .len();
+    let program_size = std::fs::metadata(&fused).unwrap().len();
+    assert!(
+        program_size < compiler,
+        "fused program {program_size} bytes, compiler {compiler} bytes"
+    );
+
+    // `strip` and `upx` rewrite a file from its sections and drop trailing
+    // data. The result must say the payload is gone, not start the compiler.
+    let mut bytes = std::fs::read(&fused).unwrap();
+    let footer = bytes.len() - morrow_cli::FUSED_FOOTER_LEN;
+    let base = u64::from_le_bytes(bytes[footer + 16..footer + 24].try_into().unwrap()) as usize;
+    bytes.truncate(base);
+    std::fs::write(&fused, bytes).unwrap();
+    let stripped = program(&fused, &[]);
+    assert_eq!(stripped.status.code(), Some(1));
+    assert!(
+        stderr(&stripped).contains("no Morrow payload"),
+        "{}",
+        stderr(&stripped)
+    );
+    assert!(
+        stdout(&stripped).is_empty(),
+        "the CLI must not print help: {}",
+        stdout(&stripped)
+    );
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
 fn corrupt_fused_executable_reports_an_error() {
     let directory = temp_project();
     let source = repo_root().join("examples/hello.morrow");
@@ -1154,5 +1207,49 @@ fn update_refreshes_a_registry_dependency_and_the_lockfile() {
     assert!(manifest.contains("^0.2.0"), "{manifest}");
     let lock = std::fs::read_to_string(app.join("morrow.lock")).unwrap();
     assert!(lock.contains("version = \"0.2.0\""), "{lock}");
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn shipped_example_projects_package_and_document() {
+    let repository = repo_root();
+    let directory = temp_project();
+
+    let library = repository.join("examples/morrow-library");
+    let archive = directory.join("geometry.mpk");
+    let packaged = run_in(
+        &library,
+        &["package", ".", "--out", archive.to_str().unwrap()],
+    );
+    assert!(packaged.status.success(), "{}", stderr(&packaged));
+    let inspected = run(&["inspect", archive.to_str().unwrap(), "--list", "--verify"]);
+    assert!(inspected.status.success(), "{}", stderr(&inspected));
+    let entries = stdout(&inspected);
+    assert!(entries.contains("kind: library"), "{entries}");
+    assert!(entries.contains("bytecode/lib.mbc"), "{entries}");
+    assert!(entries.contains("headers/geometry.mh"), "{entries}");
+    assert!(entries.contains("docs/geometry.md"), "{entries}");
+    let documented = run(&["doc", library.join("src/lib.morrow").to_str().unwrap()]);
+    assert!(documented.status.success(), "{}", stderr(&documented));
+    assert!(
+        stdout(&documented).contains("fn Rect.area"),
+        "{}",
+        stdout(&documented)
+    );
+
+    // The C example packages its header without running build.sh. A built
+    // archive appears under native/ only after the C compiler has run.
+    let c_library = repository.join("examples/c-library");
+    let archive = directory.join("morrowmath.mpk");
+    let packaged = run_in(
+        &c_library,
+        &["package", ".", "--out", archive.to_str().unwrap()],
+    );
+    assert!(packaged.status.success(), "{}", stderr(&packaged));
+    let inspected = run(&["inspect", archive.to_str().unwrap(), "--list", "--verify"]);
+    assert!(inspected.status.success(), "{}", stderr(&inspected));
+    let entries = stdout(&inspected);
+    assert!(entries.contains("kind: native-library"), "{entries}");
+    assert!(entries.contains("headers/morrowmath.h"), "{entries}");
     let _ = std::fs::remove_dir_all(directory);
 }

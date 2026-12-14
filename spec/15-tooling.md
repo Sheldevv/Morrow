@@ -383,5 +383,9 @@ morrow wasm build                      # plugin command after permission grant
 `morrow build` exits 1 on a compile error or a native refusal (`N001`), 2 on a
 usage error, and 0 on success. A refused native build writes no output. A fused
 build embeds assets behind the same image format used by `--bytecode`; the
-`Assets` capability is read-only and cannot see the filesystem. See
+`Assets` capability is read-only and cannot see the filesystem. A fused build
+reports the total size and the payload size, and removes the host's debug
+information before it appends the payload. Do not run `strip` or `upx` on a
+finished program: those tools rewrite the file from its sections and delete the
+payload, and the program then reports the missing payload and exits 1. See
 [25](25-execution-models.md) for the formats and limits.

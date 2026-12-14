@@ -251,9 +251,16 @@ bytecode image, then a 40-byte footer with the payload length, checksum, base
 offset and `MORROW-FUSED-1` magic. On startup the host checks the footer and
 checksum and, if valid, runs the payload with its own arguments. ELF, PE and
 Mach-O loaders ignore trailing bytes. The format gives one-file distribution
-without a third execution engine, at the cost of the host's size. It is not a
-signature; macOS signing must happen after the payload is appended. See
-`spec/25` X-11 to X-14.
+without a third execution engine, at the cost of the host's size. The copied
+host is stripped of debug information *before* the payload is appended: a debug
+`morrow` is about 50 MiB, its stripped copy about 7 MiB (3 MiB for a release
+build), and a finished program stays at that size. Stripping afterwards deletes
+the program, because `strip`
+and `upx` rewrite a file from its sections and drop trailing data. For the same
+reason the shipped host carries a `MORROW-FUSE-HOST` marker in its read-only
+data: a program that lost its payload reports the loss and exits 1 instead of
+starting the compiler CLI. It is not a signature; macOS signing must happen
+after the payload is appended. See `spec/25` X-11 to X-14.
 
 ## D29 — Embedded resources are a read-only capability
 

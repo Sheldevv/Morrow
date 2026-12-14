@@ -121,9 +121,15 @@ all command-line arguments go to the Morrow program. This is the LÖVE-style
 model: one file that runs without Morrow installed.
 
 The fused image is the same VM and the same `.mbc` payload as the standalone
-model, so there is no third execution engine. Trailing data is ignored by ELF,
-PE and Mach-O loaders; code signing on macOS would need the payload appended
-before signing, which this build does not do.
+model, so there is no third execution engine. The copy is stripped of debug
+information before the payload goes in; a debug `morrow` is about 50 MiB and its
+stripped copy about 7 MiB (3 MiB for a release build). The copy also has its
+`MORROW-FUSE-HOST` marker
+rewritten in read-only data, so a program whose payload was removed by `strip`,
+`upx` or a section-only copy reports that and exits 1 instead of starting the
+compiler. Trailing data is ignored by ELF, PE and Mach-O loaders; code signing
+on macOS would need the payload appended before signing, which this build does
+not do.
 
 ## Shared contracts
 

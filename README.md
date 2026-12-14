@@ -15,6 +15,12 @@ model. It is not the finished language;
 and what does not. Every claim about performance in the specification is a
 *design argument*, not a measurement, and is labelled as such.
 
+## Guides
+
+Task guides are in [docs/](docs/README.md): getting started, the command
+reference, libraries and packages, and troubleshooting. Every example is
+indexed in [examples/README.md](examples/README.md).
+
 ## Run it now
 
 ```bash
@@ -91,7 +97,12 @@ the fused tier runs the whole language.
 
 The bytecode container is versioned (`MBC1`), checksummed and validated before
 execution. A fused executable is the VM host plus that same image and its
-assets, detected through a footer. See
+assets, detected through a footer. The build removes the host's debug
+information before it appends the payload, so a program built by a debug
+`morrow` is about 7 MiB, not 50 MiB, and about 3 MiB from a release compiler.
+Do not run `strip` or `upx` on the result:
+they rewrite the file from its sections, delete the payload, and the program
+then reports the missing payload and exits 1. See
 [spec/25-execution-models.md](spec/25-execution-models.md) for the format,
 compatibility rules, target table and limits.
 

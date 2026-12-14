@@ -1,0 +1,8 @@
+[package]
+name = "geometry"
+version = "1.0.0"
+kind = "library"
+description = "Rectangles, areas and scaling, written as a Morrow library."
+license = "MIT"
+
+[dependencies]

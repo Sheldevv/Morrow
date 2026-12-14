@@ -21,7 +21,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MD_FILES = [
-    p for p in sorted(ROOT.glob("*.md")) + sorted((ROOT / "spec").glob("*.md"))
+    p
+    for p in sorted(ROOT.glob("*.md"))
+    + sorted((ROOT / "spec").glob("*.md"))
+    + sorted((ROOT / "docs").glob("*.md"))
+    + sorted((ROOT / "examples").rglob("*.md"))
     if p.name != "PROMPT.md"
 ]
 
