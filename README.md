@@ -8,7 +8,7 @@ mental model, and *one* toolchain — without a cliff between "the easy part" an
 "the real part".
 
 This repository holds the design specification **and a working reference
-toolchain**. The toolchain is v0.3: a real lexer, parser, type checker,
+toolchain**. The toolchain is v0.4: a real lexer, parser, type checker,
 interpreter, portable bytecode VM, native compiler and a fused distribution
 model. It is not the finished language;
 [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) states exactly what works
@@ -47,14 +47,22 @@ Implemented: lexer, parser, type checker, typed failure propagation, explicit
 file access, embedded assets, a test runner and a CLI. Also implemented: four
 execution models that share the front end and semantic reference.
 
+The v0.4 ecosystem adds the `.mpk` package format, local path and registry
+dependencies, lockfile generation, generated Morrow headers and JSDoc
+documentation, and a permission-checked external-command plugin system. The
+package format is real and tested; the hosted registry, package signatures and
+compiler import of headers are not implemented. `morrow package`, `inspect`,
+`add`, `remove`, `install`, `update`, `publish`, `search` and `plugin` are the current
+commands.
+
 Not implemented yet: copy-on-write storage, regions, traits, user generic
 functions, modules, concurrency, GC, FFI, lazy iterators, a fixed-width bytecode
 lowering, and native code for aggregates. The native backend covers the scalar
 core and refuses the rest with `N001`; the fused model runs the full language.
 [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) is the exact matrix.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md), [spec/25](spec/25-execution-models.md)
-and [DECISIONS.md](DECISIONS.md).
+See [ARCHITECTURE.md](ARCHITECTURE.md), [spec/25](spec/25-execution-models.md),
+[spec/26](spec/26-ecosystem.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Four ways to run one program
 
@@ -68,7 +76,7 @@ morrow build app.morrow -O2 -o app
 
 # 3. Compile to a portable bytecode image and run it in the Morrow VM.
 morrow build --bytecode app.morrow -o app.mbc
-morrow vm app.mbc one two
+morrow vm app.mbc one two             # a package also works: morrow vm app.mpk
 
 # 4. Fuse the VM and the image into one self-contained executable.
 morrow build --fused app.morrow --assets assets -o app
@@ -86,6 +94,42 @@ execution. A fused executable is the VM host plus that same image and its
 assets, detected through a footer. See
 [spec/25-execution-models.md](spec/25-execution-models.md) for the format,
 compatibility rules, target table and limits.
+
+## Packages, libraries and plugins
+
+Morrow has a second portable format: `.mpk`, a versioned package with a
+manifest, indexed entries, SHA-256 hashes, per-entry compression and optional
+dependencies. It is a purpose-built container, not a renamed ZIP.
+
+```bash
+morrow package .                       # build name-version.mpk
+morrow inspect app-0.1.0.mpk --list --verify # metadata, hashes and entries
+morrow add --path ../graphics          # local path dependency
+morrow install                         # cache local dependencies; write morrow.lock
+morrow update                          # refresh local-registry versions
+morrow publish --dry-run               # validate without publishing
+morrow publish . --registry ./registry # local immutable registry
+morrow search graphics --registry ./registry
+
+morrow add --dev --path ../morrow-wasm  # record a development dependency
+morrow plugin install ../morrow-wasm   # copy only; never executes on install
+morrow wasm build                      # external command, after permission grant
+```
+
+An `.mpk` can carry bytecode, resources, docs, generated headers, native
+libraries and nested or extracted dependencies. Morrow libraries are checked
+without a `main` and packaged with a JSON `.mh` header generated from public
+declarations (including public extension methods) and JSDoc/`@doc` metadata. Headers can be rendered without source:
+
+```bash
+morrow doc --json examples/ecosystem/src/main.morrow > api.mh
+morrow doc --from-header api.mh
+```
+
+Plugins are separate executables with `plugin.toml`, an API version and declared
+permissions. The CLI checks both before starting one, and installation never
+runs plugin code. This is explicit policy, not an OS sandbox. See
+[spec/26](spec/26-ecosystem.md).
 
 ## Syntax and data design
 
@@ -216,7 +260,7 @@ byte-conversion APIs in this snippet are likewise design-only; see
 | 08 | [Compile-time programming](spec/08-comptime.md) | `comptime`, const generics, typed derives, limits |
 | 09 | [Compiler architecture](spec/09-compiler.md) | Pipeline, IRs, queries, borrow checking, backends, diagnostics |
 | 10 | [Runtime architecture](spec/10-runtime.md) | Profiles, modular runtime, GC design, scheduler, startup |
-| 11 | [Interoperability](spec/11-ffi.md) | C, C++, Rust, embedding, Wasm, the plugin ABI |
+| 11 | [Interoperability](spec/11-ffi.md) | C, C++, Rust, embedding, Wasm, runtime plugin ABI, CLI plugins |
 | 12 | [Modules and packages](spec/12-modules.md) | Visibility, lockfiles, registry, reproducible builds |
 | 13 | [Security model](spec/13-security.md) | Threat model, capability policy, sandboxing, supply chain |
 | 14 | [Standard library](spec/14-stdlib.md) | The four tiers and what belongs in each |
@@ -231,13 +275,14 @@ byte-conversion APIs in this snippet are likewise design-only; see
 | 23 | [Roadmap](spec/23-roadmap.md) | Phases, staffing, risk register |
 | 24 | [Evaluation](spec/24-evaluation.md) | Honest scores against the thirteen criteria |
 | 25 | [Execution models](spec/25-execution-models.md) | Interpreter, native, bytecode VM, fused images, conformance |
+| 26 | [Ecosystem](spec/26-ecosystem.md) | Packages, headers, dependencies, plugins, trust |
 
 ---
 
 ## Status and conventions
 
 - **Normative** statements use MUST / MUST NOT / SHOULD in the RFC sense.
-  Chapters 01–07 and the grammar are normative for the current 0.3 line.
+  Chapters 01–07 and the grammar are normative for the current 0.4 line.
 - **Design sketch** marks APIs and mechanisms that are specified in shape but
   not in full detail (most of the standard library and all of the graphics,
   GUI and GPU surface).

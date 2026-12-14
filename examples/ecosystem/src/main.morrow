@@ -1,0 +1,15 @@
+/**
+ * Adds two numbers.
+ *
+ * @param {Int} a - First number.
+ * @param {Int} b - Second number.
+ * @returns {Int} The sum.
+ * @since 0.1.0
+ * @example
+ * print(add(2, 3))
+ */
+pub fn add(a: Int, b: Int) -> Int = a + b
+
+fn main() {
+    print("packaged add: {add(2, 3)}")
+}

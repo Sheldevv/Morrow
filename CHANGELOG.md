@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.4.0 — 14 December 2026
+
+The ecosystem release. Morrow gains a real package format, local dependency
+management, generated API headers and a bounded plugin mechanism.
+
+### Added
+
+- **`.mpk` package format 1.0** (`MORROWPK`): 160-byte header, TOML manifest,
+  offset-indexed entries, SHA-256 for manifest/index/package/entries, per-entry
+  DEFLATE with already-compressed extensions left stored, content deduplication,
+  deterministic output and lazy entry reads. It is a custom container, not a ZIP.
+- **`morrow-package` crate** with `PackageManifest`, `PackageBuilder`,
+  `PackageReader`, `DependencyView`, generated `ApiHeader`, JSDoc/`@doc`
+  extraction and `D001` documentation validation.
+- **Project kinds**: `application`, `library`, `native-library` and `toolchain`.
+  Library checking uses the same checker without requiring `main`; packages carry
+  `bytecode/lib.mbc`, generated headers and docs.
+- **Package CLI**: `morrow package`, `morrow inspect --list|--verify`,
+  `morrow add [--dev] --path`, `morrow remove`, `morrow install` (lockfile and
+  local cache), `morrow publish` and `morrow search` against a local registry.
+- **Hybrid dependencies**: each dependency may be a nested `.mpk` or an extracted
+  directory; both expose the same logical manifest and entries. Registry
+  lockfile entries are honoured and hash-checked on later installs.
+- **Package VM execution**: `morrow vm app.mpk` verifies the archive and runs
+  its `bytecode/main.mbc` through the normal VM.
+- **External-command plugins**: `plugin.toml`, API version 1, discovery from
+  project/user/home plugin directories, explicit permission grants, no execution
+  during install, help integration and `morrow plugin list|install|remove|info`.
+- **Documentation headers**: public extension methods are emitted as
+  `Type.method`; JSDoc tags `@param`, `@returns`, `@throws`,
+  `@example`, `@deprecated`, `@since`, `@see`, `@type`, `@author`, `@internal`;
+  attribute-style `@doc`/`@param`/`@returns`; JSON `.mh` output; Markdown render;
+  `morrow doc --from-header`.
+- New tests: package round-trip/corruption/lazy/dedup/nested-extracted, header
+  generation and doc validation, plugin API/permissions/install safety, and CLI
+  package, dependency, lockfile, registry and plugin flows.
+
+### Changed
+
+- Workspace version is 0.4.0. New projects declare `kind = "application"`.
+- `morrow doc` now renders Markdown with documentation, or a JSON header with
+  `--json`/`--from-header`; it no longer only lists names.
+- `spec/15` no longer bans plugins; bounded external-command plugins are
+  normative in `spec/26`. The compiler, formatter and language remain closed.
+- `spec/12` permits git dependencies for development with an exact commit; the
+  current client records but does not fetch them.
+
+### Not implemented
+
+- Hosted registry, network fetch, accounts, ownership, yanking.
+- Package signatures, provenance and transparency logs.
+- Compiler/LSP import of `.mh` headers; LSP, DAP and REPL.
+- C FFI and native-library binding generation; packaged C libraries are
+  distribution artifacts only.
+- Package build scripts and OS sandboxing for plugins.
+
 ## 0.3.0 — 14 December 2026
 
 The execution-model release. One front end now feeds four ways to run and

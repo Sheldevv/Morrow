@@ -237,6 +237,14 @@ fn audit_reports_main_capabilities() {
     );
 }
 
+fn run_in(directory: &Path, args: &[&str]) -> Output {
+    morrow()
+        .args(args)
+        .current_dir(directory)
+        .output()
+        .unwrap_or_else(|error| panic!("morrow {args:?}: {error}"))
+}
+
 fn build(directory: &Path, args: &[&str]) -> Output {
     let output = morrow()
         .args(args)
@@ -721,5 +729,430 @@ fn corrupt_fused_executable_reports_an_error() {
         "{}",
         stderr(&executed)
     );
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn package_command_builds_a_verified_archive_with_headers_and_resources() {
+    let directory = temp_project();
+    let project = directory.join("demo");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::create_dir_all(project.join("resources")).unwrap();
+    std::fs::write(
+        project.join("morrow.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nkind = \"application\"\ndescription = \"Demo\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("src/main.morrow"),
+        "/**\n * Adds two numbers.\n * @param {Int} a - First.\n * @param {Int} b - Second.\n * @returns {Int} Sum.\n */\npub fn add(a: Int, b: Int) -> Int = a + b\n\nfn main() { print(add(2, 3)) }\n",
+    )
+    .unwrap();
+    std::fs::write(project.join("resources/hello.txt"), "hello\n").unwrap();
+
+    let packaged = run_in(&project, &["package", "."]);
+    assert!(packaged.status.success(), "{}", stderr(&packaged));
+    let archive = project.join("demo-0.1.0.mpk");
+    assert!(archive.is_file());
+
+    let inspected = run_in(
+        &project,
+        &["inspect", archive.to_str().unwrap(), "--verify", "--list"],
+    );
+    assert!(inspected.status.success(), "{}", stderr(&inspected));
+    let output = stdout(&inspected);
+    assert!(output.contains("package: demo 0.1.0"));
+    assert!(output.contains("bytecode/main.mbc"));
+    assert!(output.contains("headers/demo.mh"));
+    assert!(output.contains("resources/hello.txt"));
+    assert!(output.contains("manifest"));
+    let vm = run_in(&project, &["vm", archive.to_str().unwrap()]);
+    assert!(vm.status.success(), "{}", stderr(&vm));
+    assert_eq!(stdout(&vm), "5\n");
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn package_dependencies_can_be_nested_or_extracted() {
+    let directory = temp_project();
+    let dependency = directory.join("colors");
+    std::fs::create_dir_all(dependency.join("src")).unwrap();
+    std::fs::write(
+        dependency.join("morrow.toml"),
+        "[package]\nname = \"colors\"\nversion = \"1.2.0\"\nkind = \"library\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dependency.join("src/lib.morrow"),
+        "pub fn red() -> Int = 1\n",
+    )
+    .unwrap();
+    let app = directory.join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(app.join("src/main.morrow"), "fn main() { print(1) }\n").unwrap();
+    std::fs::write(
+        app.join("morrow.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nkind = \"application\"\n\n[dependencies.colors]\npath = \"../colors\"\nrepresentation = \"nested\"\n",
+    )
+    .unwrap();
+
+    let nested = run_in(&app, &["package", ".", "--out", "nested.mpk"]);
+    assert!(nested.status.success(), "{}", stderr(&nested));
+    let inspected = run_in(&app, &["inspect", "nested.mpk", "--list"]);
+    assert!(inspected.status.success(), "{}", stderr(&inspected));
+    assert!(stdout(&inspected).contains("dependencies/colors.mpk"));
+
+    std::fs::write(
+        app.join("morrow.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nkind = \"application\"\n\n[dependencies.colors]\npath = \"../colors\"\nrepresentation = \"extracted\"\n",
+    )
+    .unwrap();
+    let extracted = run_in(&app, &["package", ".", "--out", "extracted.mpk"]);
+    assert!(extracted.status.success(), "{}", stderr(&extracted));
+    let inspected = run_in(&app, &["inspect", "extracted.mpk", "--list"]);
+    assert!(inspected.status.success(), "{}", stderr(&inspected));
+    let output = stdout(&inspected);
+    assert!(output.contains("dependencies/colors/manifest"));
+    assert!(output.contains("dependencies/colors/bytecode/lib.mbc"));
+    assert!(!output.contains("dependencies/colors.mpk"));
+
+    // Hybrid: one dependency nested, one extracted, same archive.
+    let audio = directory.join("audio");
+    std::fs::create_dir_all(audio.join("src")).unwrap();
+    std::fs::write(
+        audio.join("morrow.toml"),
+        "[package]\nname = \"audio\"\nversion = \"1.0.0\"\nkind = \"library\"\n",
+    )
+    .unwrap();
+    std::fs::write(audio.join("src/lib.morrow"), "pub fn beep() -> Int = 2\n").unwrap();
+    std::fs::write(
+        app.join("morrow.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nkind = \"application\"\n\n[dependencies.colors]\npath = \"../colors\"\nrepresentation = \"nested\"\n\n[dependencies.audio]\npath = \"../audio\"\nrepresentation = \"extracted\"\n",
+    )
+    .unwrap();
+    let hybrid = run_in(&app, &["package", ".", "--out", "hybrid.mpk"]);
+    assert!(hybrid.status.success(), "{}", stderr(&hybrid));
+    let inspected = run_in(&app, &["inspect", "hybrid.mpk", "--list", "--verify"]);
+    assert!(inspected.status.success(), "{}", stderr(&inspected));
+    let output = stdout(&inspected);
+    assert!(output.contains("dependencies/colors.mpk"), "{output}");
+    assert!(output.contains("dependencies/audio/manifest"), "{output}");
+    assert!(!output.contains("dependencies/audio.mpk"), "{output}");
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn add_install_and_remove_use_a_local_path_dependency() {
+    let directory = temp_project();
+    let dependency = directory.join("math");
+    std::fs::create_dir_all(dependency.join("src")).unwrap();
+    std::fs::write(
+        dependency.join("morrow.toml"),
+        "[package]\nname = \"math\"\nversion = \"0.2.0\"\nkind = \"library\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dependency.join("src/lib.morrow"),
+        "pub fn one() -> Int = 1\n",
+    )
+    .unwrap();
+    let app = directory.join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(app.join("src/main.morrow"), "fn main() { print(1) }\n").unwrap();
+    std::fs::write(
+        app.join("morrow.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nkind = \"application\"\n",
+    )
+    .unwrap();
+
+    let added = run_in(&app, &["add", "--path", dependency.to_str().unwrap()]);
+    assert!(added.status.success(), "{}", stderr(&added));
+    let manifest = std::fs::read_to_string(app.join("morrow.toml")).unwrap();
+    assert!(manifest.contains("math"));
+    let installed = run_in(&app, &["install"]);
+    assert!(installed.status.success(), "{}", stderr(&installed));
+    assert!(app.join("morrow.lock").is_file());
+    assert!(app.join(".morrow/packages/math.mpk").is_file());
+    let removed = run_in(&app, &["remove", "math"]);
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    assert!(!std::fs::read_to_string(app.join("morrow.toml"))
+        .unwrap()
+        .contains("math"));
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn publish_and_search_use_a_local_registry() {
+    let directory = temp_project();
+    let app = directory.join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("morrow.toml"),
+        "[package]\nname = \"published\"\nversion = \"0.3.0\"\nkind = \"application\"\n",
+    )
+    .unwrap();
+    std::fs::write(app.join("src/main.morrow"), "fn main() { print(1) }\n").unwrap();
+    let registry = directory.join("registry");
+    std::fs::create_dir_all(&registry).unwrap();
+    let published = run_in(
+        &app,
+        &["publish", ".", "--registry", registry.to_str().unwrap()],
+    );
+    assert!(published.status.success(), "{}", stderr(&published));
+    assert!(registry.join("published-0.3.0.mpk").is_file());
+    let searched = run_in(
+        &app,
+        &[
+            "search",
+            "published",
+            "--registry",
+            registry.to_str().unwrap(),
+        ],
+    );
+    assert!(searched.status.success(), "{}", stderr(&searched));
+    assert!(stdout(&searched).contains("published 0.3.0"));
+    let again = run_in(
+        &app,
+        &["publish", ".", "--registry", registry.to_str().unwrap()],
+    );
+    assert_eq!(again.status.code(), Some(1));
+    assert!(stderr(&again).contains("immutable"));
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn doc_emits_a_machine_readable_header_with_jsdoc() {
+    let directory = temp_project();
+    std::fs::create_dir_all(directory.join("src")).unwrap();
+    std::fs::write(
+        directory.join("morrow.toml"),
+        "[package]\nname = \"docdemo\"\nversion = \"0.5.0\"\nkind = \"library\"\n",
+    )
+    .unwrap();
+    let source = directory.join("src/api.morrow");
+    std::fs::write(
+        &source,
+        "/**\n * Adds two numbers.\n * @param {Int} a - First number.\n * @param {Int} b - Second number.\n * @returns {Int} The sum.\n * @since 0.1.0\n */\npub fn add(a: Int, b: Int) -> Int = a + b\n",
+    )
+    .unwrap();
+    let output = run(&["doc", source.to_str().unwrap(), "--json"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let json = stdout(&output);
+    assert!(json.contains("\"name\": \"docdemo\""));
+    assert!(json.contains("\"version\": \"0.5.0\""));
+    assert!(json.contains("\"name\": \"add\""));
+    assert!(json.contains("\"summary\": \"Adds two numbers.\""));
+    assert!(json.contains("\"params\""));
+    assert!(json.contains("\"since\": \"0.1.0\""));
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[cfg(unix)]
+#[test]
+fn plugin_install_does_not_execute_and_dispatch_checks_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = temp_project();
+    let plugin = directory.join("plugin");
+    std::fs::create_dir_all(plugin.join("bin")).unwrap();
+    std::fs::write(
+        plugin.join("plugin.toml"),
+        "[plugin]\nname = \"hello\"\nversion = \"0.1.0\"\napi = 1\nentry = \"bin/hello\"\ndescription = \"Test plugin\"\npermissions = [\"project-read\"]\n",
+    )
+    .unwrap();
+    let entry = plugin.join("bin/hello");
+    std::fs::write(
+        &entry,
+        "#!/bin/sh\necho run >> \"$MORROW_PROJECT_DIR/marker\"\necho \"plugin:$MORROW_PLUGIN_NAME $*\"\n",
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&entry).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&entry, permissions).unwrap();
+    let home = directory.join("home");
+    let project = directory.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        project.join("morrow.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nkind = \"application\"\n\n[plugins]\ngrant = [\"project-read\"]\n",
+    )
+    .unwrap();
+
+    let installed = morrow()
+        .env("MORROW_PLUGIN_HOME", &home)
+        .args(["plugin", "install", plugin.to_str().unwrap()])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+    assert!(installed.status.success(), "{}", stderr(&installed));
+    assert!(
+        !project.join("marker").exists(),
+        "install executed the plugin"
+    );
+
+    let run_plugin = morrow()
+        .env("MORROW_PLUGIN_HOME", &home)
+        .args(["hello", "build"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(run_plugin.status.success(), "{}", stderr(&run_plugin));
+    assert_eq!(stdout(&run_plugin), "plugin:hello build\n");
+    assert!(project.join("marker").is_file());
+
+    std::fs::write(
+        project.join("morrow.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nkind = \"application\"\n",
+    )
+    .unwrap();
+    let refused = morrow()
+        .env("MORROW_PLUGIN_HOME", &home)
+        .args(["hello", "build"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(stderr(&refused).contains("permission"));
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn new_project_manifest_names_its_project_kind() {
+    let directory = temp_project();
+    let output = morrow()
+        .args(["new", "app"])
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let manifest = std::fs::read_to_string(directory.join("app/morrow.toml")).unwrap();
+    assert!(manifest.contains("kind = \"application\""));
+    assert!(manifest.contains("version = \"0.4.0\""));
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn new_supports_library_native_and_toolchain_projects() {
+    let directory = temp_project();
+    for (flag, kind, source) in [
+        ("--lib", "library", "src/lib.morrow"),
+        ("--native-library", "native-library", "headers"),
+        ("--toolchain", "toolchain", "plugin.toml"),
+    ] {
+        let name = format!("project-{}", kind);
+        let output = morrow()
+            .args(["new", flag, &name])
+            .current_dir(&directory)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+        let manifest = std::fs::read_to_string(directory.join(&name).join("morrow.toml")).unwrap();
+        assert!(manifest.contains(&format!("kind = \"{kind}\"")));
+        assert!(directory.join(&name).join(source).exists());
+        if kind == "native-library" {
+            let native = directory.join(&name).join("native/linux-x86_64");
+            std::fs::create_dir_all(&native).unwrap();
+            std::fs::write(native.join("libexample.a"), b"archive").unwrap();
+        }
+        let packaged = morrow()
+            .args(["package", &name])
+            .current_dir(&directory)
+            .output()
+            .unwrap();
+        assert!(packaged.status.success(), "{}", stderr(&packaged));
+        let inspected = morrow()
+            .args(["inspect", &format!("{name}/{name}-0.4.0.mpk"), "--list"])
+            .current_dir(&directory)
+            .output()
+            .unwrap();
+        assert!(inspected.status.success(), "{}", stderr(&inspected));
+        let entries = stdout(&inspected);
+        match kind {
+            "library" => assert!(entries.contains("headers/project-library.mh"), "{entries}"),
+            "native-library" => assert!(
+                entries.contains("native/linux-x86_64/libexample.a"),
+                "{entries}"
+            ),
+            "toolchain" => assert!(entries.contains("bin/project-toolchain"), "{entries}"),
+            _ => {}
+        }
+    }
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn doc_reports_a_documented_type_mismatch() {
+    let directory = temp_project();
+    let source = directory.join("bad.morrow");
+    std::fs::write(
+        &source,
+        "/**\n * @param {Text} a - Wrong type.\n * @returns {Text} Wrong return.\n */\npub fn add(a: Int) -> Int = a\n",
+    )
+    .unwrap();
+    let output = run(&["doc", source.to_str().unwrap(), "--json"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stderr(&output).contains("D001"));
+    assert!(stderr(&output).contains("Text"));
+    assert!(stderr(&output).contains("Int"));
+    assert!(stderr(&output).contains("return type"));
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn update_refreshes_a_registry_dependency_and_the_lockfile() {
+    let directory = temp_project();
+    let registry = directory.join("registry");
+    std::fs::create_dir_all(&registry).unwrap();
+    let publish = |version: &str| {
+        let library = directory.join(format!("graphics-{version}"));
+        std::fs::create_dir_all(library.join("src")).unwrap();
+        std::fs::write(
+            library.join("morrow.toml"),
+            format!(
+                "[package]\nname = \"graphics\"\nversion = \"{version}\"\nkind = \"library\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            library.join("src/lib.morrow"),
+            "pub fn width() -> Int = 10\n",
+        )
+        .unwrap();
+        let published = run_in(
+            &library,
+            &["publish", ".", "--registry", registry.to_str().unwrap()],
+        );
+        assert!(published.status.success(), "{}", stderr(&published));
+    };
+    publish("0.1.0");
+    let app = directory.join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("morrow.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nkind = \"application\"\n",
+    )
+    .unwrap();
+    std::fs::write(app.join("src/main.morrow"), "fn main() { print(1) }\n").unwrap();
+    let added = run_in(
+        &app,
+        &["add", "graphics", "--registry", registry.to_str().unwrap()],
+    );
+    assert!(added.status.success(), "{}", stderr(&added));
+    let manifest = std::fs::read_to_string(app.join("morrow.toml")).unwrap();
+    assert!(manifest.contains("^0.1.0"), "{manifest}");
+    let installed = run_in(&app, &["install"]);
+    assert!(installed.status.success(), "{}", stderr(&installed));
+    let lock = std::fs::read_to_string(app.join("morrow.lock")).unwrap();
+    assert!(lock.contains("version = \"0.1.0\""), "{lock}");
+    publish("0.2.0");
+    let reinstalled = run_in(&app, &["install"]);
+    assert!(reinstalled.status.success(), "{}", stderr(&reinstalled));
+    let lock = std::fs::read_to_string(app.join("morrow.lock")).unwrap();
+    assert!(lock.contains("version = \"0.1.0\""), "{lock}");
+    let updated = run_in(&app, &["update", "--registry", registry.to_str().unwrap()]);
+    assert!(updated.status.success(), "{}", stderr(&updated));
+    let manifest = std::fs::read_to_string(app.join("morrow.toml")).unwrap();
+    assert!(manifest.contains("^0.2.0"), "{manifest}");
+    let lock = std::fs::read_to_string(app.join("morrow.lock")).unwrap();
+    assert!(lock.contains("version = \"0.2.0\""), "{lock}");
     let _ = std::fs::remove_dir_all(directory);
 }

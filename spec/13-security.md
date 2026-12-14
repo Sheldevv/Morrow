@@ -12,7 +12,7 @@ What Morrow is designed to stop:
 | Memory corruption from parsing untrusted input | safe code; `unsafe` audited | [03](03-memory.md) |
 | Data races in concurrent servers | uniqueness + `Shareable` | [06](06-concurrency.md) |
 | A library reading files it has no business reading | capability parameters | [07](07-effects.md) |
-| A plugin escaping its sandbox | plugin ABI + capability set + OS sandbox | [11](11-ffi.md) |
+| A plugin escaping its sandbox | plugin ABI + capability set + OS sandbox | [11](11-ffi.md), [26](26-ecosystem.md) |
 | A dependency exfiltrating data | no ambient network; `deny` policy; audit | §13.4 |
 | A compromised registry account rewriting a version | immutable versions + transparency log | §13.5 |
 | A build that differs from the reviewed source | reproducible builds | [12 §12.6](12-modules.md#126-reproducible-builds) |
@@ -199,3 +199,27 @@ For a package that will run with real authority:
 
 Steps 1–6 are one command: `morrow audit --full`. Step 7 is the part no tool can
 do, and the specification does not pretend otherwise.
+
+
+## 13.11 Package and plugin trust today
+
+The v0.4 ecosystem distinguishes three levels:
+
+| Level | Check | What it proves |
+|---|---|---|
+| Integrity | SHA-256 per entry, manifest, index and whole package | bytes were not corrupted or edited accidentally |
+| Local policy | explicit plugin API and permission checks; immutable local registry versions | the CLI refuses known-unsafe requests |
+| Origin | **not implemented** | nothing; a hash is not a signature |
+
+- **PS-1.** A package hash MUST NOT be presented as proof of authorship.
+- **PS-2.** `morrow plugin install` MUST NOT execute plugin code. It only
+  validates the manifest and copies files.
+- **PS-3.** Plugin permission grants are explicit CLI checks, not an OS sandbox.
+  A plugin runs with the user's authority. Untrusted native code needs an
+  external sandbox.
+- **PS-4.** Package-provided build scripts are not executed by the current
+  package builder. Generators remain design-only and require sandboxing before
+  they are enabled.
+- **PS-5.** A future signature format MUST sign the package hash and keep signer
+  metadata outside the hashed payload, so verification does not invalidate
+  entry hashes.

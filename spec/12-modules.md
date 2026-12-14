@@ -68,9 +68,10 @@ harness = "criterion"
 Rules:
 
 - **M-2.** Versions are semver. `1.2` means `^1.2`, `=1.2.3` pins, `~1.2` allows
-  patch. No git dependencies in the registry; git is allowed only in a
-  workspace's `[patch]` section for local development, and the lockfile records
-  the exact commit.
+  patch. Git dependencies are allowed for development and must record an exact
+  commit in the lockfile; a registry version is always an immutable `.mpk`
+  artifact, never a moving git branch. The current client records `git` sources
+  but does not fetch them ([26 §26.4](26-ecosystem.md#264-dependencies)).
 - **M-3.** There are **no feature flags**. Optional functionality is a separate
   package or a trait the caller passes in. Reason: feature unification across a
   diamond dependency silently enables code the author did not test, which is the
@@ -99,6 +100,17 @@ Rules:
 - **M-7.** The lockfile `morrow.lock` records each package's content hash, source
   (registry, workspace, vendored), version, and the resolved dependency edges.
   It is committed. CI builds with `--locked` and fails on any difference.
+
+### Distribution packages
+
+A package is distributed as a `.mpk` archive. The archive carries a manifest,
+`bytecode/main.mbc` or `bytecode/lib.mbc`, resources, generated headers, docs,
+native libraries and dependency archives or extracted directories. The container
+and its integrity rules are in [26](26-ecosystem.md). Runtime dependencies are
+copied under `dependencies/`; development dependencies stay in the manifest.
+`morrow install` writes `morrow.lock` with a SHA-256 for each resolved local
+package. A hosted registry that fills the role described in §12.5 is not
+implemented yet.
 
 ### Workspaces
 
@@ -142,8 +154,9 @@ path dependencies during development.
   reproduce its own build is rejected.
 - Signatures: every published artifact is signed; the registry maintains a
   transparency log (append-only Merkle tree) so a compromised account cannot
-  silently rewrite history. This is roadmap for 1.0; v0.1 defines the format and
-  does not claim the infrastructure exists.
+  silently rewrite history. This is roadmap for 1.0; v0.4 reserves the package
+  header flag for signatures, verifies SHA-256 integrity, and does not claim the
+  signing infrastructure exists.
 - Dependency confusion is prevented structurally: a package's registry is part of
   its identity, and a private registry cannot satisfy a public package's
   dependency unless the root explicitly opts in with `allow-private`.

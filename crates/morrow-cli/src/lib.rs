@@ -28,6 +28,16 @@ impl Analysis {
 }
 
 pub fn analyze(source: &str) -> Analysis {
+    analyze_with_options(source, true)
+}
+
+/// Analyze a library module: no `main` is required, but all public and private
+/// declarations are checked exactly like an executable.
+pub fn analyze_library(source: &str) -> Analysis {
+    analyze_with_options(source, false)
+}
+
+fn analyze_with_options(source: &str, require_main: bool) -> Analysis {
     let parsed = parse_program(source);
     let mut diagnostics = parsed.diagnostics;
     let parse_failed = has_errors(&diagnostics);
@@ -36,8 +46,10 @@ pub fn analyze(source: &str) -> Analysis {
             diagnostics: Vec::new(),
             types: HashMap::new(),
         }
-    } else {
+    } else if require_main {
         check(&parsed.program)
+    } else {
+        morrow_semantics::check_library(&parsed.program)
     };
     diagnostics.extend(checked.diagnostics);
     Analysis {
@@ -69,14 +81,29 @@ pub fn resolve_main_path(explicit: Option<&str>) -> Result<String, String> {
     if Path::new("main.morrow").exists() {
         return Ok("main.morrow".to_string());
     }
+    if Path::new("src/lib.morrow").exists() {
+        return Ok("src/lib.morrow".to_string());
+    }
+    if Path::new("lib.morrow").exists() {
+        return Ok("lib.morrow".to_string());
+    }
     Err("no input file; pass a `.morrow` file, or run `morrow new NAME`".to_string())
 }
 
 pub fn project_template(name: &str) -> String {
-    format!("[package]\nname = \"{name}\"\nversion = \"0.3.0\"\n\n[dependencies]\n")
+    project_template_for(name, "application")
+}
+
+pub fn project_template_for(name: &str, kind: &str) -> String {
+    format!(
+        "[package]\nname = \"{name}\"\nversion = \"{}\"\nkind = \"{kind}\"\n\n[dependencies]\n",
+        env!("CARGO_PKG_VERSION")
+    )
 }
 
 pub const HELLO_TEMPLATE: &str = "fn main() {\n    print(\"Hello from Morrow!\")\n}\n";
+
+pub const LIBRARY_TEMPLATE: &str = "/**\n * Add a public function here.\n * @param {Int} a - First number.\n * @param {Int} b - Second number.\n * @returns {Int} The sum.\n */\npub fn add(a: Int, b: Int) -> Int = a + b\n";
 
 #[cfg(test)]
 mod tests {

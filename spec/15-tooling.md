@@ -29,7 +29,14 @@ morrow verify [--json]
 morrow audit [--caps|--unsafe|--native|--trust|--full]
 morrow deps [tree|why <pkg>|outdated|update|vendor]
 morrow lock [--check|--upgrade]
-morrow publish [--dry-run]
+morrow package [DIR] [--out FILE] [--store]
+morrow inspect PKG [--list|--verify]
+morrow add [--dev] NAME|--path DIR [--registry DIR]
+morrow remove [--dev] NAME
+morrow install [DIR]
+morrow publish [--dry-run] [DIR] [--registry DIR]
+morrow search TEXT [--registry DIR]
+morrow plugin [list|install|remove|info]
 morrow repl
 morrow explain <code|topic>
 morrow expand [--derive|--comptime]
@@ -336,8 +343,10 @@ crashes.
 
 ## 15.12 What the toolchain refuses to be
 
-- No plugin system for the compiler or the formatter. One formatter, one linter
-  rule set, extensible only through lints the project can enable and configure.
+- The compiler, formatter and language semantics are closed. Plugins are separate
+  executables that add commands and targets through the bounded contract in
+  [26 §26.6](26-ecosystem.md#266-cli-plugins); they cannot change parsing,
+  checking, code generation or formatting.
 - No configuration for style beyond the two syntaxes and line width. A formatter
   with options is a formatter that produces diffs across teams.
 - No network access during build, test, doc or lint unless a generator was
@@ -348,8 +357,11 @@ crashes.
 ## 15.13 Execution models in the CLI
 
 Implemented today: `new`, `init`, `run`, `build`, `vm`, `target`, `check`,
-`test`, `doc`, `audit` and `clean`. `fmt`, `lint`, `repl`, `add`, `remove` and
-`update` print that they are not implemented and exit 2.
+`test`, `doc`, `audit`, `package`, `inspect`, `add`, `remove`, `install`,
+`update`, `publish`, `search`, `plugin` and `clean`. `fmt`, `lint` and `repl`
+print that they are not implemented and exit 2. `doc` emits Markdown or a JSON
+`.mh` header. `new` accepts `--lib`, `--native-library` and `--toolchain` to
+create the four project kinds.
 
 ```bash
 morrow run app.morrow one two          # interpret, with program arguments
@@ -358,6 +370,14 @@ morrow build --bytecode app.morrow -o app.mbc
 morrow vm app.mbc one two              # portable image in the VM
 morrow build --fused app.morrow --assets assets -o app
 morrow target list                     # targets and compilers on this machine
+
+morrow package .                       # build <name>-<version>.mpk
+morrow inspect app.mpk --list --verify # validate and list entries
+morrow add --path ../graphics          # local dependency
+morrow install                         # cache local dependencies and write lockfile
+morrow doc --json src/main.morrow      # machine-readable API header
+morrow plugin install ../morrow-wasm   # copy only; no execution on install
+morrow wasm build                      # plugin command after permission grant
 ```
 
 `morrow build` exits 1 on a compile error or a native refusal (`N001`), 2 on a

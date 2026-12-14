@@ -82,8 +82,18 @@ pub struct CheckResult {
 }
 
 pub fn check(program: &Program) -> CheckResult {
+    check_with_options(program, true)
+}
+
+/// Check a library module. It has no `main`, but every declaration and body is
+/// checked exactly like an executable. Used for `.mpk` library packages.
+pub fn check_library(program: &Program) -> CheckResult {
+    check_with_options(program, false)
+}
+
+fn check_with_options(program: &Program, require_main: bool) -> CheckResult {
     let mut checker = Checker::new(program);
-    checker.run();
+    checker.run_with_options(require_main);
     CheckResult {
         diagnostics: checker.diagnostics,
         types: checker.expr_types,
@@ -144,7 +154,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn run(&mut self) {
+    fn run_with_options(&mut self, require_main: bool) {
         self.register_builtin_enums();
         self.register_names();
         self.resolve_aliases();
@@ -155,7 +165,9 @@ impl<'a> Checker<'a> {
         self.check_struct_defaults();
         self.check_bodies();
         self.check_uses();
-        self.check_main();
+        if require_main {
+            self.check_main();
+        }
     }
 
     // ------------------------------------------------------------------

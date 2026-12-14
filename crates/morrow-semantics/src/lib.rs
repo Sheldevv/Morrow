@@ -9,5 +9,5 @@
 pub mod check;
 pub mod ty;
 
-pub use check::{check, CheckResult};
+pub use check::{check, check_library, CheckResult};
 pub use ty::{capability, Ty, CAPABILITIES};

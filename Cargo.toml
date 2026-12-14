@@ -8,11 +8,12 @@ members = [
     "crates/morrow-bytecode",
     "crates/morrow-vm",
     "crates/morrow-native",
+    "crates/morrow-package",
     "crates/morrow-cli",
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 
 [workspace.dependencies]
@@ -23,6 +24,7 @@ morrow-interpreter = { path = "crates/morrow-interpreter" }
 morrow-bytecode = { path = "crates/morrow-bytecode" }
 morrow-vm = { path = "crates/morrow-vm" }
 morrow-native = { path = "crates/morrow-native" }
+morrow-package = { path = "crates/morrow-package" }
 serde = { version = "1.0", features = ["derive"] }
 bincode = "1.3"
 

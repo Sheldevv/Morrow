@@ -294,3 +294,56 @@ Generated C follows the interpreter's `Float` display rule. A whole value uses
 round-trips, expanded to plain notation without an exponent, as `Display` does.
 Using `%g` directly would print `1e+300` where Morrow prints the expanded digits.
 A native test covers very large, very small, fractional and whole values.
+
+
+## D33 — `.mpk` is a purpose-built container, not a ZIP
+
+The package format is a versioned header, a TOML manifest, an offset index and
+SHA-256 hashes. ZIP was rejected as the package format because its metadata is
+platform-dependent, it has no package-level hash, and it cannot express the
+nested-or-extracted dependency rule without a second convention layered on top.
+A custom container keeps one validation path, deterministic output, per-entry
+compression choice and lazy reads. `flate2` supplies DEFLATE; the container
+itself is small and testable. The format version is 1.0 and is independent of the
+`.mbc` image version.
+
+## D34 — Nested and extracted dependencies are one logical package
+
+A dependency may be stored as `dependencies/name.mpk` or as
+`dependencies/name/...`. Both expose the same manifest, entries and hashes, and
+one package may mix the two. The nested form is smaller and preserves package
+boundaries; the extracted form avoids reopening archives and gives direct
+resource access. The reader hides the difference. Storing both forms for the same
+dependency is an error, because two copies could drift.
+
+## D35 — Plugins are external commands, not compiler extensions
+
+This reverses the old rule in spec/15 that banned every plugin. Plugins exist
+because toolchains such as WASM, Android and custom target builders are open
+ended, but the compiler, checker, formatter and language stay closed. The stable
+contract is `plugin.toml`, API version 1, an executable entry, arguments, a fixed
+environment and an exit code. The CLI never loads plugin code into its process
+and never executes code during installation. API and declared permissions are
+checked first. The permission check is policy, not an OS sandbox; the OS remains
+responsible for enforcement.
+
+## D36 — Headers are generated JSON; declarations are not duplicated
+
+A Morrow header is a machine-readable JSON document (`.mh`) with package
+metadata, public item signatures and documentation. Signatures always come from
+the checker's AST view; JSDoc and `@doc`/`@param`/`@returns` attributes supply
+only prose, tags and types for cross-checking. A conflicting documented type or
+an unknown parameter produces `D001`. This avoids a second declaration language
+and keeps documentation from drifting away from code. Headers are included in
+packages and can be rendered without source. Compiler import of headers and LSP
+consumption are future work and are not claimed.
+
+## D37 — Local-first registry, no fake network client
+
+The v0.4 client implements a local registry directory and local path
+dependencies. It writes a lockfile and caches validated archives. Hosted
+accounts, network fetch, signatures and yanking need servers and key management;
+inventing those without infrastructure would produce unsafe or non-reproducible
+behaviour. `publish`/`search` work against `--registry` or `MORROW_REGISTRY`;
+without one they fail with a clear message. The same `.mpk` bytes are the
+contract a future hosted registry must serve.

@@ -1,6 +1,6 @@
 # Morrow implementation status
 
-Version 0.3.0 — 14 December 2026.
+Version 0.4.0 — 14 December 2026.
 
 This file is the honest account of what the repository does. The specification
 in `spec/` describes the language; this implementation is the reference
@@ -13,12 +13,28 @@ Parsing alone is not support.
 | Model | Command | Status | Evidence |
 |---|---|---|---|
 | Interpreter | `morrow run FILE [ARGS...]` | Implemented for the current language | 29 current programs; `cargo test --workspace` |
-| Bytecode + VM | `morrow build --bytecode` then `morrow vm IMAGE [ARGS...]` | Implemented; format `MBC1`, version 1.0 | Every runnable manifest program produces the same exact output as the interpreter (`bytecode_vm_matches_the_interpreter_for_every_manifest_program`) |
+| Bytecode + VM | `morrow build --bytecode` then `morrow vm IMAGE\|PKG [ARGS...]` | Implemented; format `MBC1`, version 1.0; packages are verified and run from `bytecode/main.mbc` | Every runnable manifest program produces the same exact output as the interpreter (`bytecode_vm_matches_the_interpreter_for_every_manifest_program`); `package_command_builds_*` runs an archive through the VM |
 | Native compiler | `morrow build FILE` | Implemented for a documented core; the rest is refused | `hello`, `fizzbuzz`, `functions`, `models` compare exactly with the interpreter; direct tests in `morrow-native` |
 | Fused VM + image | `morrow build --fused FILE` | Implemented, with embedded assets and program arguments | `all_four_execution_models_print_the_same_output`, `fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`, `fused_executable_embeds_assets` |
 
 The four models share the lexer, parser, checker, diagnostics and runtime.
 There is no second front end and no second error model.
+
+## Ecosystem (v0.4)
+
+| Area | Status | Evidence |
+|---|---|---|
+| `.mpk` container | Implemented: `MORROWPK` 1.0, manifest, index, SHA-256, DEFLATE, dedup, lazy entries | `cargo test -p morrow-package` (10 tests) |
+| Package CLI | `package`, `inspect`, local `add`/`remove`/`install`, local `publish`/`search` | CLI tests `package_command_*`, `add_install_*`, `publish_and_search_*` |
+| Project kinds | `application`, `library`, `native-library`, `toolchain` in `[package] kind`; libraries check without `main` | Library and application package tests; `check_library` unit path |
+| Dependencies | Path and local-registry resolution, nested/extracted/hybrid, `morrow.lock`, cache in `.morrow/packages` | `package_dependencies_can_be_nested_or_extracted` (including hybrid), `update_refreshes_*`, `add_install_and_remove_*` |
+| Headers/docs | JSON `.mh` headers, public `extend` methods, JSDoc/`@doc` extraction, `D001` validation, `doc --json` and `--from-header` | `doc_emits_a_machine_readable_header_with_jsdoc`, `doc_reports_a_documented_type_mismatch`; package header tests |
+| Plugins | External executables, API version check, explicit permission grants, no execution on install, help discovery | `plugin_install_does_not_execute_*`; 11 plugin unit tests |
+
+The hosted registry, package signatures, compiler import of `.mh` headers, LSP/DAP
+consumption, C FFI and package build scripts are **not implemented**. The
+`.mpk` package itself is real, but a packaged Morrow library cannot yet be
+imported by the compiler; it is a distribution artifact plus documentation.
 
 ### Bytecode and the VM
 
@@ -122,10 +138,10 @@ New code should use the new spellings.
 | Feature | Status |
 |---|---|
 | `shape` | Removed from v1. Not in the grammar, not parsed. |
-| Inline anonymous record types | Not in v0.3 syntax. A record type is written only as `type Name = { ... }`; structural record values are inferred. |
+| Inline anonymous record types | Not in 0.4 syntax. A record type is written only as `type Name = { ... }`; structural record values are inferred. |
 | `is` | Not in the grammar or operator table. Use `match`. |
 | `while let` | Not implemented; only `if let` exists. |
-| Iterator / lazy adapters / `.collect()` | Not in v0.3. Collection transformations are eager. |
+| Iterator / lazy adapters / `.collect()` | Not in 0.4. Collection transformations are eager. |
 | Traits and conformance | Trait declarations and `extend T : Trait` are parsed; explicit error (`P0102`). `dyn` is `T091`. |
 | Generic functions and user generic types | Parsed; explicit error (`T090`). Built-in `List`, `Map`, `Option`, `Result` are generic. |
 | Variadic parameters | Parsed; explicit error (`T092`). |
@@ -140,8 +156,11 @@ New code should use the new spellings.
 | Direct machine-code backend | Not implemented. Cranelift is the planned next tier; C11 is the current native backend. |
 | Fixed-width bytecode lowering | Not implemented; the image is a structured checked tree (D27). |
 | Bytecode as an untrusted sandbox | Images are integrity-checked and capability rules still apply, but the VM is not a security sandbox for hostile bytecode. |
-| Modules and packages | One file per program; `use std.*` is accepted and ignored. |
-| `morrow fmt`, `lint`, `repl`, `add`, `remove`, `update` | Not implemented; the CLI says so. |
+| Source modules and package linking | One source file per program; `use std.*` is accepted and ignored. `.mpk` distribution and headers work, but compiled libraries cannot yet be imported by the checker. |
+| Hosted registry, accounts, yanking, network fetch | Not implemented; `publish`/`search` use an explicit local registry directory. |
+| Package signatures and provenance | Not implemented; the header reserves flags and integrity is SHA-256 only. |
+| LSP/DAP/REPL, header import, FFI | Not implemented; `doc --from-header` can render a header outside a compiler. |
+| `morrow fmt`, `lint`, `repl` | Not implemented; the CLI says so. `update` is implemented for local registries. |
 | Cross-compilation CI | Targets and compiler discovery exist; only the host target is built in this repository's tests. |
 
 ## Conformance
@@ -166,8 +185,8 @@ New code should use the new spellings.
   (`fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`).
 - The type table's start-offset collision is regression-tested implicitly by
   interpolation; the parser now shifts inline expression spans.
-- The workspace runs 123 tests: unit tests for each crate plus end-to-end CLI
-  tests that build and execute real artifacts.
+- The workspace runs 154 tests: unit tests for each crate, package/plugin tests,
+  and end-to-end CLI tests that build and execute real artifacts.
 
 ## How to check the claims
 
@@ -193,6 +212,11 @@ python3 tools/check_examples.py --historical
 ./fizzbuzz
 
 ./target/debug/morrow target list
+
+# inside a project with morrow.toml:
+./target/debug/morrow package .
+./target/debug/morrow inspect <name>-<version>.mpk --list --verify
+./target/debug/morrow doc --json examples/functions.morrow
 ```
 
 `tools/check_examples.py` reads `examples/manifest.tsv`, compares exact stdout

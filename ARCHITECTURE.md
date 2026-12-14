@@ -29,6 +29,27 @@ through the same runtime; the native backend must agree with both on the shared
 core. `tests/cli.rs` checks that agreement by running the same program through
 all four models and comparing exact output.
 
+Around that pipeline sits the ecosystem:
+
+```text
+source -> parser -> checker -> bytecode image -> .mpk package
+                                  |                 |
+                                  |                 +-- resources, headers, docs,
+                                  |                     native libraries, dependencies
+                                  +-- VM / fused executable
+
+project manifest (morrow.toml) -> package builder -> .mpk
+                                      |
+                                      +-- local path or registry dependency
+                                      +-- nested or extracted dependency
+```
+
+An `.mpk` is a versioned container with a manifest, a random-access entry index
+and per-entry SHA-256 hashes. It is not a ZIP. The container is independent of
+the `.mbc` payload: a package can carry code, resources, headers or native
+libraries, and the VM still validates the same image bytes. See
+[spec/26](spec/26-ecosystem.md).
+
 ## Crates
 
 | Crate | Responsibility |
@@ -40,7 +61,8 @@ all four models and comparing exact output.
 | `morrow-bytecode` | versioned image format, validation, checksum, fused container |
 | `morrow-vm` | image loading, compatibility checks, execution |
 | `morrow-native` | target table, C emitter, C toolchain driver, optimisation levels |
-| `morrow-cli` | command dispatch, build modes, project creation, rendering |
+| `morrow-package` | `.mpk` container, manifests, dependency views, headers, docs |
+| `morrow-cli` | command dispatch, build modes, projects, packages, plugins, rendering |
 
 ## One checked image, four models
 
@@ -152,8 +174,9 @@ interpreter and VM expose `exists`, `readText` and `entries` on the capability.
 ## Dependencies
 
 The front end and runtime use no compiler framework. The syntax tree and type
-table derive `serde`; the image format uses `bincode` for a compact, versioned
-encoding. Those are the only external crates. The alternative — a hand-written encoder for the whole
+table derive `serde`; the image format uses `bincode`. Package tooling adds
+`serde_json`, `toml`, `sha2` and `flate2`; these are CLI/library dependencies,
+not VM runtime dependencies. No compiler framework is linked into any output. The alternative — a hand-written encoder for the whole
 AST — was rejected because a format bug there is a correctness and security
 risk, while `serde` + `bincode` is widely audited and stable. Encoding is
 fixed-width little-endian; the header carries the format version, so a future

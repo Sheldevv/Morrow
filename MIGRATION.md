@@ -162,3 +162,21 @@ A native build refuses a program outside its documented core with `N001`. That
 is not a regression in the language: use `morrow run`, `morrow vm` or
 `morrow build --fused` for the full current language. See
 [spec/25](spec/25-execution-models.md).
+
+
+## Migrating to v0.4
+
+v0.4 adds the ecosystem. It does not remove or rename any language construct, so
+existing programs still run and build.
+
+| v0.3 habit | v0.4 | Why |
+|---|---|---|
+| One file, no manifest | `morrow package` needs a project with `morrow.toml` | Packages carry metadata, headers, resources and dependencies |
+| `morrow doc` lists names | `morrow doc` renders Markdown; `--json` emits `.mh` | API headers are machine-readable |
+| No dependencies | `morrow add --path ../lib`, then `morrow install` | Local path dependencies and `morrow.lock` |
+| No packaging | `morrow package .` produces `<name>-<version>.mpk` | Versioned package container, not ZIP |
+| No plugins | `morrow plugin install DIR`; add `[plugins] grant = [...]` | Plugins are separate executables and need explicit permissions |
+
+A new project manifest now declares `kind = "application"`. Existing manifests
+without `kind` keep working and default to `application`. The hosted registry,
+package signatures, header import and FFI are not part of v0.4.

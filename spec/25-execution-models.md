@@ -102,7 +102,8 @@ must be verified before execution and must pass the same conformance suite.
 
 ## 25.4 The Morrow VM
 
-`morrow vm IMAGE [ARGS...]` loads, validates and executes an image. It does not
+`morrow vm IMAGE|PACKAGE [ARGS...]` loads, validates and executes an image. A
+`.mpk` package is verified and its `bytecode/main.mbc` entry is executed. It does not
 read source text, does not repeat type checking, and does not need the compiler's
 front end at run time.
 

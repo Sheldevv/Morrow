@@ -13,14 +13,32 @@ use std::process::ExitCode;
 use morrow_cli::{
     analyze, bytecode_image, collect_assets, current_executable_has_fused_footer,
     current_fused_payload, execute, execute_tests, fuse_current_executable, human_size,
-    project_template, read_source, resolve_main_path, write_executable, Analysis, HELLO_TEMPLATE,
+    project_template_for, read_source, resolve_main_path, write_executable, Analysis,
+    HELLO_TEMPLATE, LIBRARY_TEMPLATE,
 };
+mod ecosystem;
+mod plugins;
+
 use morrow_diagnostics::render_all;
+use morrow_package::PackageReader;
 use morrow_syntax::{Expr, ExprKind, ItemKind, StmtKind};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() -> ExitCode {
+    // Rust ignores SIGPIPE, so a normal `morrow ... | head` would panic on
+    // the first closed stdout. Restore the Unix default: the reader closes the
+    // pipe and the process ends quietly.
+    #[cfg(unix)]
+    unsafe {
+        unsafe extern "C" {
+            fn signal(signal: i32, handler: usize) -> usize;
+        }
+        const SIGPIPE: i32 = 13;
+        const SIG_DFL: usize = 0;
+        let _ = signal(SIGPIPE, SIG_DFL);
+    }
+
     // A fused executable is this same binary with a payload appended. Detect it
     // before command dispatch so a distributed program needs no arguments.
     if let Some(payload) = current_fused_payload() {
@@ -48,7 +66,7 @@ fn main() -> ExitCode {
             println!("morrow {VERSION}");
             ExitCode::SUCCESS
         }
-        "new" => command_new(arguments.get(1).map(String::as_str)),
+        "new" => command_new(&arguments[1..]),
         "init" => command_init(),
         "run" => command_run(&arguments[1..]),
         "build" => command_build(&arguments[1..]),
@@ -60,15 +78,27 @@ fn main() -> ExitCode {
             println!("nothing to clean: builds are written where you ask, with no build cache");
             ExitCode::SUCCESS
         }
-        "doc" => command_doc(&arguments[1..]),
+        "doc" => ecosystem::command_doc(&arguments[1..]),
         "audit" => command_audit(&arguments[1..]),
-        "fmt" | "lint" | "repl" | "add" | "remove" | "update" => {
+        "package" => ecosystem::command_package(&arguments[1..]),
+        "inspect" => ecosystem::command_inspect(&arguments[1..]),
+        "add" => ecosystem::command_add(&arguments[1..]),
+        "remove" => ecosystem::command_remove(&arguments[1..]),
+        "install" => ecosystem::command_install(&arguments[1..]),
+        "update" => ecosystem::command_update(&arguments[1..]),
+        "publish" => ecosystem::command_publish(&arguments[1..]),
+        "search" => ecosystem::command_search(&arguments[1..]),
+        "plugin" => ecosystem::command_plugin(&arguments[1..]),
+        "fmt" | "lint" | "repl" => {
             eprintln!(
-                "morrow {command}: not implemented yet. This version implements new, init, run, build, vm, target, check, test, doc, audit and clean."
+                "morrow {command}: not implemented yet. This version implements new, init, run, build, vm, target, check, test, doc, audit, package, inspect, add, remove, install, update, publish, search and plugin."
             );
             ExitCode::from(2)
         }
         other => {
+            if let Some(code) = ecosystem::try_run_plugin(other, &arguments[1..]) {
+                return code;
+            }
             eprintln!("morrow: unknown command `{other}`");
             print_help();
             ExitCode::from(2)
@@ -82,18 +112,30 @@ fn print_help() {
          One language. One semantics. Four execution models.\n\n\
          Usage: morrow <command> [options]\n\n\
          Commands:\n\
-           new NAME        create a project in ./NAME\n\
+           new NAME        create an application project in ./NAME\n\
+           new --lib NAME  create a Morrow library project\n\
+           new --native-library NAME  create a C library project\n\
+           new --toolchain NAME  create a CLI toolchain project\n\
            init            create a project in the current directory\n\
            run [FILE] [ARGS...]  check and execute (default: src/main.morrow)\n\
            build [FILE]    build a native executable (default)\n\
            build --bytecode [FILE]  build a portable .mbc image\n\
            build --fused [FILE]     fuse the VM and image into one executable\n\
-           vm FILE [ARGS...]  run a bytecode image through the Morrow VM\n\
+           vm FILE|PKG [ARGS...]  run a bytecode image or package through the VM\n\
            target list      list native targets and available compilers\n\
            check [FILE]    parse and type-check only\n\
            test [FILE]     run every @test function\n\
            doc [FILE]      list public declarations\n\
            audit [FILE]    report capabilities and unsafe blocks\n\
+           package [DIR]   build a .mpk package from a project\n\
+           inspect PKG     show package metadata and entries\n\
+           add [--dev] NAME|--path DIR  add a dependency\n\
+           remove [--dev] NAME          remove a dependency\n\
+           install [DIR]   cache local dependencies and write morrow.lock\n\
+           update          refresh local-registry dependency versions\n\
+           publish [--dry-run]  publish to a local registry\n\
+           search TEXT     search the local registry\n\
+           plugin ...      list, install, remove or inspect CLI plugins\n\
            clean           report that there is no build cache\n\
            version         print the version\n\n\
          Build options:\n\
@@ -105,12 +147,40 @@ fn print_help() {
            --emit-c PATH       keep the generated C source\n\
            --asset PATH        embed one asset (repeatable; fused/bytecode)\n\
            --assets DIR        embed a directory tree (repeatable; fused/bytecode)\n\n\
-         Not implemented yet: fmt, lint, repl, add, remove, update.\n\n\
+         Not implemented yet: fmt, lint, repl.\n\n\
+         Plugin commands appear below when installed.\n\n\
          Exit codes: 0 success, 1 compile/runtime failure, 2 usage error."
     );
+    let plugin_lines = ecosystem::plugin_help_lines();
+    if !plugin_lines.is_empty() {
+        println!("\nPlugins:");
+        for line in plugin_lines {
+            println!("  {line}");
+        }
+    }
 }
 
-fn command_new(name: Option<&str>) -> ExitCode {
+fn command_new(arguments: &[String]) -> ExitCode {
+    let mut name = None;
+    let mut kind = "application";
+    for argument in arguments {
+        match argument.as_str() {
+            "--lib" | "--library" => kind = "library",
+            "--native-library" | "--native" => kind = "native-library",
+            "--toolchain" | "--plugin" => kind = "toolchain",
+            other if other.starts_with('-') => {
+                eprintln!("morrow new: unknown option `{other}`");
+                return ExitCode::from(2);
+            }
+            value => {
+                if name.is_some() {
+                    eprintln!("morrow new: pass one project name");
+                    return ExitCode::from(2);
+                }
+                name = Some(value.to_string());
+            }
+        }
+    }
     let Some(name) = name else {
         eprintln!("morrow new: need a project name");
         return ExitCode::from(2);
@@ -122,17 +192,21 @@ fn command_new(name: Option<&str>) -> ExitCode {
         eprintln!("morrow new: `{name}` is not a valid project name");
         return ExitCode::from(2);
     }
-    let directory = Path::new(name);
+    let directory = Path::new(&name);
     if directory.exists() {
         eprintln!("morrow new: `{name}` already exists");
         return ExitCode::from(1);
     }
-    if let Err(error) = create_project(directory, name) {
+    if let Err(error) = create_project(directory, &name, kind) {
         eprintln!("morrow new: {error}");
         return ExitCode::from(1);
     }
-    println!("created `{name}`");
-    println!("next: cd {name} && morrow run");
+    println!("created `{name}` ({kind})");
+    match kind {
+        "application" => println!("next: cd {name} && morrow run"),
+        "library" => println!("next: cd {name} && morrow package ."),
+        _ => println!("next: cd {name} && morrow package ."),
+    }
     ExitCode::SUCCESS
 }
 
@@ -149,7 +223,7 @@ fn command_init() -> ExitCode {
         eprintln!("morrow init: `morrow.toml` already exists here");
         return ExitCode::from(1);
     }
-    if let Err(error) = create_project(directory, &name) {
+    if let Err(error) = create_project(directory, &name, "application") {
         eprintln!("morrow init: {error}");
         return ExitCode::from(1);
     }
@@ -157,11 +231,53 @@ fn command_init() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn create_project(directory: &Path, name: &str) -> Result<(), String> {
-    std::fs::create_dir_all(directory.join("src")).map_err(|e| e.to_string())?;
-    std::fs::write(directory.join("morrow.toml"), project_template(name))
-        .map_err(|e| e.to_string())?;
-    std::fs::write(directory.join("src/main.morrow"), HELLO_TEMPLATE).map_err(|e| e.to_string())?;
+fn create_project(directory: &Path, name: &str, kind: &str) -> Result<(), String> {
+    std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    std::fs::write(
+        directory.join("morrow.toml"),
+        project_template_for(name, kind),
+    )
+    .map_err(|error| error.to_string())?;
+    match kind {
+        "library" => {
+            std::fs::create_dir_all(directory.join("src")).map_err(|error| error.to_string())?;
+            std::fs::write(directory.join("src/lib.morrow"), LIBRARY_TEMPLATE)
+                .map_err(|error| error.to_string())?;
+        }
+        "native-library" => {
+            std::fs::create_dir_all(directory.join("headers"))
+                .map_err(|error| error.to_string())?;
+            std::fs::create_dir_all(directory.join("native")).map_err(|error| error.to_string())?;
+            std::fs::write(
+                directory.join("headers").join(format!("{name}.h")),
+                format!("/* Public C declarations for {name}. */\n"),
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        "toolchain" => {
+            std::fs::create_dir_all(directory.join("bin")).map_err(|error| error.to_string())?;
+            std::fs::write(
+                directory.join("plugin.toml"),
+                format!(
+                    "[plugin]\nname = \"{name}\"\nversion = \"0.1.0\"\napi = 1\nentry = \"bin/{name}\"\ndescription = \"Morrow toolchain plugin\"\npermissions = []\n"
+                ),
+            )
+            .map_err(|error| error.to_string())?;
+            let entry = directory.join("bin").join(name);
+            std::fs::write(&entry, "#!/bin/sh\necho \"toolchain plugin: $*\"\n")
+                .map_err(|error| error.to_string())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+        _ => {
+            std::fs::create_dir_all(directory.join("src")).map_err(|error| error.to_string())?;
+            std::fs::write(directory.join("src/main.morrow"), HELLO_TEMPLATE)
+                .map_err(|error| error.to_string())?;
+        }
+    }
     Ok(())
 }
 
@@ -513,25 +629,49 @@ fn command_build(arguments: &[String]) -> ExitCode {
 
 fn command_vm(arguments: &[String]) -> ExitCode {
     let Some(path) = arguments.first() else {
-        eprintln!("morrow vm: need a `.mbc` file");
+        eprintln!("morrow vm: need a `.mbc` image or `.mpk` package");
         return ExitCode::from(2);
     };
+    let is_package = Path::new(path).extension().and_then(|value| value.to_str()) == Some("mpk");
     let limit = morrow_bytecode::MAX_PAYLOAD + morrow_bytecode::HEADER_LEN;
-    if let Ok(metadata) = std::fs::metadata(path) {
-        if metadata.len() > limit as u64 {
-            eprintln!(
-                "morrow vm: `{path}` is {} bytes, above the {}-byte image limit",
-                metadata.len(),
-                limit
-            );
-            return ExitCode::from(1);
+    if !is_package {
+        if let Ok(metadata) = std::fs::metadata(path) {
+            if metadata.len() > limit as u64 {
+                eprintln!(
+                    "morrow vm: `{path}` is {} bytes, above the {}-byte image limit",
+                    metadata.len(),
+                    limit
+                );
+                return ExitCode::from(1);
+            }
         }
     }
-    let image = match std::fs::read(path) {
-        Ok(image) => image,
-        Err(error) => {
-            eprintln!("morrow vm: cannot read `{path}`: {error}");
-            return ExitCode::from(2);
+    let image = if is_package {
+        let reader = match PackageReader::open(Path::new(path)) {
+            Ok(reader) => reader,
+            Err(error) => {
+                eprintln!("morrow vm: cannot open package `{path}`: {error}");
+                return ExitCode::from(1);
+            }
+        };
+        if let Err(error) = reader.validate() {
+            eprintln!("morrow vm: package `{path}` failed verification: {error}");
+            return ExitCode::from(1);
+        }
+        match reader.read("bytecode/main.mbc") {
+            Ok(image) => image,
+            Err(error) => {
+                eprintln!("morrow vm: cannot read `bytecode/main.mbc`: {error}");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        match std::fs::read(path) {
+            Ok(image) => image,
+            Err(error) => {
+                eprintln!("morrow vm: cannot read `{path}`: {error}");
+                return ExitCode::from(2);
+            }
         }
     };
     let mut args = Vec::new();
@@ -645,43 +785,6 @@ fn command_test(arguments: &[String]) -> ExitCode {
         println!("{failed} failed, {} passed", outcomes.len() - failed);
         ExitCode::from(1)
     }
-}
-
-fn command_doc(arguments: &[String]) -> ExitCode {
-    let path = match resolve_main_path(arguments.first().map(String::as_str)) {
-        Ok(path) => path,
-        Err(error) => {
-            eprintln!("morrow doc: {error}");
-            return ExitCode::from(2);
-        }
-    };
-    let (source, analysis) = match load(&path) {
-        Ok(loaded) => loaded,
-        Err(code) => return code,
-    };
-    if analysis.has_errors() {
-        eprint!("{}", analysis.render(&path, &source));
-        return ExitCode::from(1);
-    }
-    println!("# {}", path);
-    for item in &analysis.program.items {
-        if item.visibility == morrow_syntax::Visibility::Private {
-            continue;
-        }
-        match &item.kind {
-            ItemKind::Function(function) => println!(
-                "fn {}({} param(s)){}",
-                function.name,
-                function.params.len(),
-                function.ret.as_ref().map(|_| " -> ...").unwrap_or("")
-            ),
-            ItemKind::Struct(decl) => println!("type {}", decl.name),
-            ItemKind::Enum(decl) => println!("enum {}", decl.name),
-            ItemKind::Constant(constant) => println!("const {}", constant.name),
-            _ => {}
-        }
-    }
-    ExitCode::SUCCESS
 }
 
 fn command_audit(arguments: &[String]) -> ExitCode {

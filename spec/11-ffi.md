@@ -204,6 +204,10 @@ defaults to a single-threaded scheduler.
 
 ## 11.6 Plugin ABI
 
+This section is about **runtime** plugins loaded by an embedding host. It is not
+the CLI toolchain plugin contract: `morrow` plugins are separate child processes
+defined in [26 §26.6](26-ecosystem.md#266-cli-plugins), never loaded code.
+
 Dynamic plugins need a stable ABI; the language ABI is not stable
 ([20 §20.5](20-evolution.md#205-abi-policy)). Morrow therefore defines a small one:
 
@@ -263,3 +267,33 @@ morrow bindgen c --header include/foo.h --out src/foo_bindings.morrow \
 | Raw FFI call | none | caller |
 | Plugin ABI | ABI-level type safety and capability limits | compiler + host + OS sandbox |
 | Managed-runtime embedding | conversions only | host integrator |
+
+
+## 11.9 Packaged C libraries
+
+A C library is distributed as a `.mpk` with `[package] kind = "native-library"`.
+The archive contains platform directories and headers, for example:
+
+```text
+raylib.mpk
+├── manifest
+├── native/linux-x86_64/libraylib.so
+├── native/linux-x86_64/libraylib.a
+├── native/windows-x86_64/raylib.dll
+├── headers/raylib.mh
+├── headers/raylib.h
+└── docs/
+```
+
+- **X-8.** A consumer selects a `native/<platform>/` directory compatible with
+  its target. A platform may provide a static library, a dynamic library or both.
+- **X-9.** The package format does not make a C library callable. A Morrow
+  binding still needs an `extern` block and the safety wrapper described above.
+  The reference toolchain rejects `extern` with `P0100`; packaging a library is
+  distribution, not FFI implementation.
+- **X-10.** Native code is listed by `morrow inspect` and is part of the package
+  hash. Package signatures, when implemented, cover the whole archive including
+  native binaries.
+- **X-11.** A compiler must not silently link a platform directory for a
+  different architecture. The target name is part of the path and the package
+  metadata.

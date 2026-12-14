@@ -1,0 +1,11 @@
+[package]
+name = "ecosystem-demo"
+version = "0.1.0"
+kind = "application"
+description = "A small project that can be packaged and documented."
+license = "MIT"
+
+[dependencies]
+
+[plugins]
+grant = []
