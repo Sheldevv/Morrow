@@ -7,6 +7,14 @@ document says so and names the condition that would reverse it.
 The point of this chapter is not to defend the design. It is to make the design
 arguable by exposing where it could be wrong.
 
+**Implementation boundary.** The reference interpreter implements v0.2 of the
+syntax and data system: value semantics by eager copy, typed failure propagation,
+`Result`, `Option`, records, maps, `Json`, pipelines and `for mut`. Copy-on-write,
+regions, GC, tasks, effects, modules, traits, user generics and the native
+backend are target designs, not current behaviour. The arguments below are about
+the target; [IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md) is the
+current matrix.
+
 ---
 
 ## 21.1 Value semantics with copy-on-write vs move-only values
@@ -32,6 +40,20 @@ write — all reported by `--explain=cost`.
 benchmarks even after elision. Then the default becomes move-only with explicit
 `.clone()`, and the beginner story is repaired with better diagnostics instead.
 
+**Current implementation.** The interpreter copies eagerly, so the observable
+value semantics are correct and the performance claim is untested. COW is a
+runtime target, not a shipped property.
+
+### Iteration: copies by default
+
+`for item in items` binds an immutable copy. A write to the copy is rejected, so
+the loop cannot change the collection by accident. `for mut item in items` is the
+explicit mutable form for `List` and fixed arrays: it binds a mutable place and
+writes the value back after every pass. A structural change to the collection
+during that loop is rejected, and mutating a `Map`, range or `Text` through the
+loop variable is not offered. Mutation is therefore either a place in the
+collection (`items[i].field = value`) or a visible `mut` loop.
+
 ## 21.2 Inferred parameter modes vs explicit views everywhere
 
 **Problem.** Writing `fn f(x: &T)` teaches the cost but taxes every line.
@@ -49,6 +71,10 @@ region label; everything else is call-scoped.
 **Why.** Beginners never write `&` and never see a copy they did not ask for:
 passing by value is COW O(1), and passing a view is inserted. Library authors
 write views because the linter asks for it on public functions over 16 bytes.
+
+**Current implementation.** Call-site view insertion is not built; parameters
+are passed by value and `mut T` parameters are copied in and written back. The
+v0.2 checker checks the declared modes and direct-root aliases only.
 
 **Would reverse if** the annotation rate for application code exceeds 5%
 ([00 §0.9](00-vision.md#09-what-would-make-this-design-wrong)). Then parameter modes become inferred for
@@ -99,10 +125,12 @@ would use inheritance.
 ~20% of a codebase's lines. The minimal fix is a `delegate` clause in `extend`
 blocks, not inheritance. See [22 §22.3](22-limitations.md#223-object-oriented-ergonomics).
 
-## 21.5 `throws E` *is* `Result<T, E>`
+## 21.5 Typed failure propagation, not `Result` at every call
 
 **Problem.** Two error universes (exceptions and `Result`) double every API and
-make `?` a bridge between them.
+make `?` a bridge between them. A single `Result`-only universe avoids that, but
+forces a wrapper at every throwing call, even where the caller has nothing useful
+to do with the error.
 
 **A. Exceptions only (Java, C#, Python).** Ergonomic, invisible in signatures
 unless checked, requires unwinding.
@@ -110,17 +138,31 @@ unless checked, requires unwinding.
 **B. `Result` only (Rust).** Composable, zero-cost, viral and verbose; error-path
 ergonomics vary by project.
 
-**C (chosen).** One type, two notations. `throws` for signatures, `Result` for
-values; `?` propagates; error sets are anonymous unions; the error path is a
-return.
+**C (chosen).** Two related but distinct mechanisms. A function declared
+`fn f() -> T throws E` has the ordinary call type `T`; a failure is a typed
+signal that propagates to the caller. The call site must declare `E` in its own
+`throws` set or handle it with `catch`. `Result<T, E>` remains an ordinary value
+type: a function can return one when the failure is data that the caller stores,
+compares or passes on. `?` unwraps a `Result` and passes a throwing call's value
+through. `catch` handles both a signal and an `Err` value. Function types carry
+their error set (`fn(..) -> T throws E`), and a function with fewer errors is
+usable where a wider set is expected.
 
-**Why.** Zero cost on both paths, full visibility, full composability, and
-beginners get exception-shaped syntax. The cost is that error sets must be
-well-formed (all types implement `Error`) and that `catch` is an expression,
-which is unfamiliar.
+**Why.** The caller that can do nothing useful does not write a wrapper, and the
+signature still tells the truth about failure. Code that needs to inspect the
+failure chooses `Result` and pays for it locally. The error path is a return, not
+unwinding.
 
-**Would reverse if** error-set adaptation causes more confusion than it saves
-(measured by the rate of `Box<dyn Error>` adoption versus typed sets).
+**Cost.** Two ideas to teach. `?` on a throwing call is redundant, because the
+call already propagates. Multi-error `catch` bindings are opaque in v0.2. There
+is no `From`/`Into` adaptation: the callee's set must be a subset of the caller's
+set, or the call must be caught. A stored function value keeps its error set, so
+its type cannot silently widen.
+
+**Would reverse if** call-site error-set checking causes more annotation work
+than `Result`-only code, measured on the port corpus. The fallback is to make
+`throws` sugar for a `Result` return, which is a breaking change and needs an
+edition.
 
 ## 21.6 Capabilities for authority, effects for cost
 
@@ -233,20 +275,34 @@ of bugs, at the cost of not being able to put a file handle inside a GC cycle.
 That cost is rare and the fix (use `Rc`, or keep the resource outside) is
 mechanical.
 
-## 21.12 Nominal typing, not structural
+## 21.12 Nominal named types with structural record literals
 
 **Problem.** Structural types are convenient for small records and terrible for
-error messages, API evolution and performance.
+error messages, API evolution and performance. Nominal-only types make every
+small data value require a declaration.
 
-**A. Structural (TypeScript, Go interfaces).** Flexible; accidental conformance;
-slow type checking at scale; huge error messages.
+**A. Structural everywhere (TypeScript, Go interfaces).** Flexible; accidental
+conformance; slow type checking at scale; huge error messages.
 
-**B. Nominal (chosen).** Explicit conformance, clear errors, fast checking,
-predictable evolution.
+**B. Nominal everywhere.** Explicit conformance, clear errors, fast checking,
+predictable evolution; small records need a name before they can be used.
 
-**Why.** The API is a name and a promise. Structural typing makes a rename a
-silent break or a silent match. The cost is ceremony (an `extend` per
-conformance), which the tooling writes.
+**C (chosen).** A hybrid. `type Name = { ... }` is nominal. An object literal is
+an anonymous structural record, and it converts to a named product only at a
+typed boundary (annotation, parameter, return or field) when the field names and
+types match exactly. Methods declared in `extend Name` resolve on a structural
+record with the same fields; that is method lookup, not nominal identity. A
+quoted key and a bare key are two spellings of the same field, and a bare name
+without `:` is shorthand for `name: name`.
+
+**Why.** The API is a name and a promise, while small local data stays short.
+The conversion is visible at the boundary and there is no runtime choice among
+types with the same shape. The cost is two rules to teach: structural records
+for literals, nominal identity only after a typed boundary.
+
+**Not in v0.2.** Inline record types in signatures (`fn f() -> { x: Int }`) and
+the named `shape` declaration are absent. Write the fields inline in a `type`
+declaration and use that name.
 
 ## 21.13 No higher-kinded types
 
@@ -503,7 +559,7 @@ worth it.
 | Units and dimensions | **stdlib** (`Quantity`) | physics, engineering | no literal syntax; operators carry dimensions |
 | Compile-time reflection | **language** (`comptime`) | derives, tables | fuel, caching, build time |
 | Hygienic macros | **rejected**; typed derives instead | code generation | tooling and error quality collapse |
-| Structural typing | **rejected** | quick records | worse errors, silent evolution, slower checking |
+| Structural typing | **records only** | quick record literals | named types stay nominal; structural traits and accidental conformance are rejected |
 | Type-state programming | **pattern** (`distinct` + sealed traits) | protocol builders | no dedicated syntax; a lint checks transitions |
 | Formal verification | **external** | safety-critical proofs | not a language feature; `verify` covers contracts |
 | Proof-carrying code | **unresolved** | untrusted plugins with proofs | no toolchain or ecosystem exists |
@@ -530,8 +586,9 @@ or what the compiler can *prove*; otherwise it is a library.
   practical cases are covered by refinements.
 - **User-defined algebraic effects.** Performance and local reasoning
   ([07 §7.8](07-effects.md#78-what-we-rejected-and-why)).
-- **A structural type system.** Better for prototypes, worse for everything after
-  the prototype.
+- **A fully structural type system.** Anonymous record literals are structural,
+  but names and trait conformance stay nominal. Full structural typing is better
+  for prototypes and worse for everything after the prototype.
 - **Implicit async.** Hidden suspension points can be a latency bug; Morrow
   infers them but *shows* them, and keeps `suspend` in the effect set for the
   profiles that must forbid it.

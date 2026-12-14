@@ -89,20 +89,12 @@ impl<'a> Parser<'a> {
         self.current().same_punct(punct)
     }
 
-    fn punct(&self, punct: Punct) -> bool {
-        self.at_punct(punct)
-    }
-
     fn at_kw(&self, keyword: &str) -> bool {
         matches!(self.kind(), TokenKind::Ident(name) if name == keyword)
     }
 
     fn peek_kind(&self, offset: usize) -> &TokenKind {
         &self.tokens[(self.pos + offset).min(self.tokens.len() - 1)].kind
-    }
-
-    fn peek_span(&self, offset: usize) -> Span {
-        self.tokens[(self.pos + offset).min(self.tokens.len() - 1)].span
     }
 
     fn bump(&mut self) -> Token {
@@ -191,19 +183,8 @@ impl<'a> Parser<'a> {
             .push(Diagnostic::error(code, message, span));
     }
 
-    fn warning(&mut self, code: &'static str, message: impl Into<String>, span: Span) {
-        self.diagnostics
-            .push(Diagnostic::warning(code, message, span));
-    }
-
     fn skip_newlines(&mut self) {
         while matches!(self.kind(), TokenKind::Newline) {
-            self.bump();
-        }
-    }
-
-    fn skip_semicolons_and_newlines(&mut self) {
-        while matches!(self.kind(), TokenKind::Newline) || self.at_punct(Punct::Semi) {
             self.bump();
         }
     }
@@ -218,25 +199,6 @@ impl<'a> Parser<'a> {
         matches!(self.kind(), TokenKind::Newline | TokenKind::Eof)
             || self.at_punct(Punct::Semi)
             || self.at_punct(Punct::RBrace)
-    }
-
-    fn expect_terminator(&mut self, what: &str) {
-        if matches!(self.kind(), TokenKind::Newline) || self.at_punct(Punct::Semi) {
-            self.bump();
-            return;
-        }
-        if self.at_punct(Punct::RBrace) || self.at_eof() {
-            return;
-        }
-        self.error(
-            "P0003",
-            format!(
-                "expected a new line after {what}, found {}",
-                self.describe()
-            ),
-            self.span(),
-        );
-        self.recover_to_terminator();
     }
 
     fn recover_to_terminator(&mut self) {
@@ -261,12 +223,6 @@ impl<'a> Parser<'a> {
             index += 1;
         }
         matches!(self.tokens.get(index).map(|t| &t.kind), Some(TokenKind::Ident(name)) if name == keyword)
-    }
-
-    fn take_leading_newlines(&mut self) -> bool {
-        let before = self.pos;
-        self.skip_newlines();
-        self.pos != before
     }
 
     // ------------------------------------------------------------------
@@ -301,7 +257,7 @@ impl<'a> Parser<'a> {
             ItemKind::Use(self.parse_use())
         } else if self.at_kw("extern") {
             self.skip_balanced_block();
-            self.warning(
+            self.error(
                 "P0100",
                 "`extern` blocks are parsed but FFI is not implemented yet",
                 Span::new(start, self.span().end),
@@ -311,7 +267,7 @@ impl<'a> Parser<'a> {
             }
         } else if self.at_kw("static") {
             self.recover_to_terminator();
-            self.warning(
+            self.error(
                 "P0101",
                 "`static` is parsed but not implemented yet",
                 Span::new(start, self.span().end),
@@ -321,6 +277,11 @@ impl<'a> Parser<'a> {
             }
         } else if self.at_kw("region") {
             self.skip_balanced_block();
+            self.error(
+                "P0103",
+                "top-level `region` declarations are parsed but not implemented yet",
+                Span::new(start, self.span().end),
+            );
             ItemKind::Unsupported {
                 keyword: "region".into(),
             }
@@ -421,10 +382,18 @@ impl<'a> Parser<'a> {
         self.skip_newlines();
         while !self.at_punct(Punct::RParen) && !self.at_eof() {
             let param_start = self.span().start;
-            let variadic = self.eat_punct(Punct::Dot);
-            if variadic && self.eat_punct(Punct::Dot) && self.eat_punct(Punct::Dot) {
-                // `...` is three dots; the two extra were consumed above.
+            let mut dots = 0usize;
+            while self.eat_punct(Punct::Dot) {
+                dots += 1;
             }
+            if dots > 0 && dots != 3 {
+                self.error(
+                    "P0012",
+                    "a variadic parameter marker is `...` (three dots)",
+                    Span::new(param_start, self.span().end),
+                );
+            }
+            let variadic = dots == 3;
             let (param_name, param_name_span) = self.expect_ident();
             self.expect_punct(Punct::Colon);
             let ty = self.parse_type();
@@ -757,6 +726,13 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        if !traits.is_empty() {
+            self.error(
+                "P0102",
+                "trait conformance is parsed but not implemented yet",
+                Span::new(start, self.span().end),
+            );
+        }
         self.expect_punct(Punct::LBrace);
         let mut methods = Vec::new();
         loop {
@@ -807,7 +783,7 @@ impl<'a> Parser<'a> {
             }
             self.bump();
         }
-        self.warning(
+        self.error(
             "P0102",
             "traits are parsed but trait checking is not implemented yet",
             Span::new(start, self.span().end),
@@ -2239,9 +2215,17 @@ impl<'a> Parser<'a> {
         }
         match self.peek_kind(lookahead) {
             TokenKind::Punct(Punct::RBrace) => true,
-            TokenKind::Ident(_) | TokenKind::Text(_) => matches!(
+            TokenKind::Text(_) => matches!(
                 self.peek_kind(lookahead + 1),
                 TokenKind::Punct(Punct::Colon)
+            ),
+            // A bare name starts a field when `:` follows, or when the name is
+            // followed by `,` or `}` (field shorthand).
+            TokenKind::Ident(_) => matches!(
+                self.peek_kind(lookahead + 1),
+                TokenKind::Punct(Punct::Colon)
+                    | TokenKind::Punct(Punct::Comma)
+                    | TokenKind::Punct(Punct::RBrace)
             ),
             _ => false,
         }
@@ -2254,14 +2238,14 @@ impl<'a> Parser<'a> {
         let mut fields = Vec::new();
         self.skip_newlines();
         while !self.at_punct(Punct::RBrace) && !self.at_eof() {
-            let key = match self.kind().clone() {
+            let (key, bare) = match self.kind().clone() {
                 TokenKind::Ident(name) => {
                     self.bump();
-                    name
+                    (name, true)
                 }
                 TokenKind::Text(raw) => {
                     self.bump();
-                    raw
+                    (raw, false)
                 }
                 _ => {
                     self.error(
@@ -2273,9 +2257,22 @@ impl<'a> Parser<'a> {
                     break;
                 }
             };
-            self.expect_punct(Punct::Colon);
-            self.skip_newlines();
-            let value = self.parse_expr();
+            // `{ name, age }` is shorthand for `{ name: name, age: age }`.
+            // A quoted key always needs `:`; `{ "name" }` is not a field.
+            let value = if self.eat_punct(Punct::Colon) {
+                self.skip_newlines();
+                self.parse_expr()
+            } else if bare {
+                Expr::new(ExprKind::Path(vec![key.clone()]), self.span())
+            } else {
+                self.error(
+                    "P0024",
+                    "a quoted object key needs `: value`; only a bare name can be shorthand",
+                    self.span(),
+                );
+                self.recover_to_terminator();
+                break;
+            };
             fields.push((key, value));
             self.skip_newlines();
             if !self.eat_punct(Punct::Comma) {
@@ -2523,6 +2520,7 @@ impl<'a> Parser<'a> {
     fn parse_for(&mut self, label: Option<String>) -> Expr {
         let start = self.span().start;
         self.bump(); // for
+        let mutable = self.eat_kw("mut");
         let pattern = self.parse_pattern();
         if !self.eat_kw("in") {
             self.error("P0016", "expected `in` in a `for` loop", self.span());
@@ -2533,6 +2531,7 @@ impl<'a> Parser<'a> {
         Expr::new(
             ExprKind::For {
                 label,
+                mutable,
                 pattern,
                 iter: Box::new(iter),
                 body,

@@ -3,9 +3,11 @@
 This chapter is a design sketch of the central claim. The task is a word-frequency
 analyzer, written three times at the three proof levels of
 [00 §0.2](00-vision.md#02-the-thesis). The examples show how the levels are meant
-to relate. **They are not runnable today:** the reference interpreter implements
+to relate. **They are not runnable in v0.2:** the reference interpreter implements
 only the core language, and APIs such as `Map.update`, `entries`, `sortByDescending`,
-`MappedFile` and regions are design-only. The runnable word counter is
+`MappedFile`, regions and `From` error conversion are design-only. Collections in
+v0.2 are eager, so `.collect()` and lazy iterators are not part of these current
+APIs. The runnable word counter is
 [`examples/wordcount.morrow`](../examples/wordcount.morrow).
 
 The input is `book.txt`, about 1 MB of UTF-8. The output is the ten most frequent
@@ -30,7 +32,7 @@ fn main(fs: Fs) throws IOError {
         }
     }
 
-    var ranked: List<Entry<Text, Int>> = counts.entries().collect()
+    var ranked: List<Entry<Text, Int>> = counts.entries()
     ranked.sortByDescending(|entry| entry.value)
 
     for entry in ranked.take(10) {
@@ -127,7 +129,7 @@ fn analyze(fs: Fs, path: view Text) -> Map<Text, Int> throws AnalyzeError {
 
 fn main(fs: Fs) throws AnalyzeError {
     let counts = analyze(fs, "book.txt")?
-    var ranked: List<Entry<Text, Int>> = counts.entries().collect()
+    var ranked: List<Entry<Text, Int>> = counts.entries()
     ranked.sortByDescending(|entry| entry.value)
     for entry in ranked.take(10) { print("{entry.key}: {entry.value}") }
 }
@@ -136,7 +138,9 @@ fn main(fs: Fs) throws AnalyzeError {
 New at this level:
 
 - **An error enum with a source chain.** `?` widens `IOError` through `From`.
-  The caller sees a typed failure, not a stack trace.
+  The caller sees a typed failure, not a stack trace. Design-only: v0.2 has no
+  `From` adaptation; a call must declare the callee's error in its `throws` set,
+  or handle it with `catch`.
 - **Streaming.** `chunkBatches(maxInFlight: 8)` bounds the resident input to
   eight 4 MiB chunks; the map holds one owned key per distinct word, which is the
   real working set.

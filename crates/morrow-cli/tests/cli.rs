@@ -50,27 +50,35 @@ fn runs_hello_world() {
 }
 
 #[test]
-fn runs_every_executable_example() {
-    for example in [
-        "hello",
-        "fizzbuzz",
-        "temperature",
-        "structs",
-        "enums",
-        "errors",
-        "wordcount",
-        "patterns",
-        "args",
-    ] {
-        let path = format!("examples/{example}.morrow");
-        let output = run(&["run", &path]);
+fn runs_every_manifest_example() {
+    let manifest = std::fs::read_to_string(repo_root().join("examples/manifest.tsv"))
+        .expect("examples/manifest.tsv");
+    let mut checked = 0;
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        assert_eq!(fields.len(), 4, "bad manifest line: {line}");
+        let (name, mode, args) = (fields[0], fields[1], fields[2]);
+        let path = format!("examples/{name}.morrow");
+        let mut command = morrow();
+        command.arg(mode).arg(&path).current_dir(repo_root());
+        if mode == "run" && args != "-" {
+            command.arg("--");
+            command.args(args.split_whitespace());
+        }
+        let output = command.output().expect("run example");
         assert!(
             output.status.success(),
-            "{path} failed:\nstdout: {}\nstderr: {}",
+            "{path} ({mode}) failed:\nstdout: {}\nstderr: {}",
             stdout(&output),
             stderr(&output)
         );
+        checked += 1;
     }
+    assert!(checked >= 20, "only {checked} examples in the manifest");
 }
 
 #[test]
@@ -85,7 +93,10 @@ fn example_outputs_are_exact() {
     );
 
     let output = run(&["run", "examples/errors.morrow"]);
-    assert_eq!(stdout(&output), "8080 -1\n");
+    assert_eq!(
+        stdout(&output),
+        "using default after ConfigError.MissingPort\n8080 -1\n"
+    );
 }
 
 #[test]

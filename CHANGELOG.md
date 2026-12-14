@@ -1,5 +1,62 @@
 # Changelog
 
+## 0.2.0 — 13 December 2026
+
+Consistency, correctness and implementation pass. The language behaviour, the
+normative grammar, the examples and the documentation now describe one model.
+
+### Changed (breaking)
+
+- A call to `fn f(...) -> T throws E` has type `T`. Failure is a typed signal
+  checked against the caller's error set; `?` passes a throwing call's value
+  through. `Result<T, E>` is now an explicit value type only. Function types
+  `fn(...) -> T throws E` carry their error set, with subset widening for
+  function values. See `DECISIONS.md` D2 and D25.
+- Object literals support field shorthand `{ name, age }`; quoted keys still
+  always need `: value`. Inline record types in signatures are rejected.
+- `for mut item in list` is implemented for `List` and fixed arrays and writes
+  each element back. Read-only iteration still binds copies.
+- JSON duplicate object keys are rejected instead of resolved by last-wins.
+- The workspace version is now 0.2.0.
+
+### Added
+
+- `examples/iteration.morrow`, `examples/data.morrow` and promoted versions of
+  the enum, error, pattern and temperature programs.
+- `examples/manifest.tsv` and `tools/check_examples.py`: every current example
+  runs and is compared with `examples/expected/*.out`; `--historical`
+  type-checks the v0.1 programs.
+- Regression tests for the throwing model, throwing function values, `defer` on
+  failure, object shorthand, mutable iteration, eager collection calls, JSON
+  duplicate keys and Map lookup.
+
+### Fixed
+
+- The checker and interpreter agree that a throwing call returns its plain
+  value; `?` no longer type-errors on such a call.
+- `.Ok` and `.Err` construction keeps the `Result` type at run time.
+- A local function value can be called; the checker no longer says "unknown
+  function".
+- Function values keep their error set in the type, and a narrower set fits a
+  wider function type.
+- `?` on a failed `Result` raises its `Err` payload, not the `Result` wrapper;
+  `?` on an expression that can neither fail nor produce a `Result` is rejected.
+- Unsupported `trait`, conformance, `extern`, `static` and top-level `region`
+  declarations are errors, not warnings, so they cannot exit successfully.
+- Duplicate literal keys in `map { ... }` are rejected, and a positional
+  argument cannot follow a named one.
+- The formal grammar has no duplicate `visibility`, no undefined `place`, and
+  matches the parser for shorthand, `for mut`, labelled loops, `if`/`else if`,
+  map keys, single-index places, pipelines, `catch`, patterns, extern
+  declarations and operator precedence.
+- Documentation no longer claims inline record types, `is`, `while let`, lazy
+  iterators or `.collect()` are part of v0.2.
+
+### Removed
+
+- `examples/proposed/`: supported sketches moved into `examples/`; the rest are
+  design text in `SYNTAX-REDESIGN.md`.
+
 ## Unreleased — redesign implemented (revision 3)
 
 ### Added

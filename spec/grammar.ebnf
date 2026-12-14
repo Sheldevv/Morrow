@@ -1,13 +1,17 @@
 (*
- * Morrow surface grammar — redesigned language (v0.2).
+ * Morrow surface grammar — v0.2, revision 3.
  *
  * This file is the ONLY normative grammar; fragments quoted in chapters are
  * excerpts and must agree with it. Terminals are quoted; `{ x }` is zero or
  * more, `[ x ]` optional, `( x | y )` alternation. Comments use (* *).
  *
  * Newlines separate statements. Commas are optional wherever a newline can
- * separate items; `,?` records that. Semicolons are accepted but the
- * formatter removes them.
+ * separate items; `,?` records that. Semicolons are accepted but the formatter
+ * removes them.
+ *
+ * Contextual words: `map` starts a map literal only before `{`; `test`,
+ * `layout` and other attribute names are not keywords. `is` is NOT in v0.2;
+ * write `match`. `shape` is NOT in v0.2; a named product is `type`.
  *
  * Legacy v0.1 spellings are accepted and marked "legacy": `&T` for `view T`,
  * `..<` for `..`, and `catch (e)` with a binding. New code uses the new form.
@@ -17,24 +21,33 @@ program        = { item } EOF ;
 
 item           = { attribute } visibility? item_kind ;
 
-visibility     = [ "pub" [ "(" "package" ")" ] ] ;
+visibility     = "pub" [ "(" "package" ")" ] ;
 attribute      = "@" path [ "(" [ attr_args ] ")" ] ;
-attr_args      = expr { "," expr } ;
+attr_args      = attr_arg { "," attr_arg } ;
+attr_arg       = ident | STRING ;
 path           = ident { "." ident } ;
 
-item_kind      = use_decl | const_decl | static_decl | type_decl
-               | enum_decl | trait_decl | extend_decl | fn_decl
-               | extern_decl | region_decl ;
+item_kind      = use_decl | const_decl | type_decl | enum_decl
+               | trait_decl | extend_decl | fn_decl | extern_decl
+               | region_decl ;
+
+(* `trait`, `extern` and top-level `region` are recognized by the parser only
+ * to report P0102, P0100 and P0103. They are not accepted v0.2 items. `static`
+ * is reserved but not implemented; the parser reports P0101 instead of
+ * accepting a declaration it cannot check.
+ *
+ * Unsupported syntax therefore never passes checking: these productions
+ * describe the parser's recovery shape, not valid Morrow programs. *)
 
 (* ---------- modules ---------- *)
 
 use_decl       = "use" use_path [ "as" ident ] ;
-use_path       = path [ "." "{" ident [ "as" ident ] { "," ident [ "as" ident ] } "}" ] ;
+use_path       = path [ "." "{" ident [ "as" ident ]
+                       { "," ident [ "as" ident ] } "}" ] ;
 
-(* ---------- constants and statics ---------- *)
+(* ---------- constants ---------- *)
 
 const_decl     = "const" ident [ ":" type ] "=" expr ;
-static_decl    = "static" ident ":" type "=" expr ;
 
 (* ---------- types ---------- *)
 
@@ -48,10 +61,10 @@ field          = { attribute } visibility? ident ":" type [ "=" expr ] ;
 
 enum_decl      = "enum" ident [ "<" generic_params ">" ]
                  "{" { variant } "}" ;
-variant        = { attribute } ident [ variant_fields ] ,? ;
-variant_fields = "(" [ payload { ","? payload } [ ","? ] ] ")"   (* positional or named *)
+variant        = { attribute } ident [ variant_fields ] ","? ;
+variant_fields = "(" [ payload { ","? payload } [ ","? ] ] ")"
                | "{" [ field { ","? field } [ ","? ] ] "}" ;
-payload        = [ ident ":" ] type ;                 (* named or positional *)
+payload        = [ ident ":" ] type ;          (* named or positional *)
 
 (* ---------- traits ---------- *)
 
@@ -66,14 +79,17 @@ extend_decl    = "extend" type [ ":" type { "," type } ] "{" { fn_decl } "}" ;
 
 (* ---------- functions and generics ---------- *)
 
-fn_decl        = visibility [ "unsafe" ] [ "comptime" ] "fn" ident
+fn_decl        = [ "unsafe" ] [ "comptime" ] "fn" ident
                  [ "<" generic_params ">" ]
                  "(" [ params ] ")"
                  [ "->" type ]
+                 [ "pure" ]
                  [ "throws" type { "," type } ]
+                 [ "pure" ]
                  [ "where" bound { "," bound } ]
                  { "requires" expr }
                  { "ensures" expr }
+                 [ "pure" ]
                  ( block | "=" expr ) ;
 
 generic_params = generic_param { "," generic_param } ;
@@ -83,17 +99,16 @@ const_param    = "const" ident ":" type [ "=" expr ] ;
 type_param     = ident [ ":" bounds ] [ "=" type ] ;
 
 params         = param { "," param } ;
-param          = [ "move" ] ident ":" param_type
-               | "..." ident ":" type | "..." type ;
-param_type     = type | "mut" type ;
-
+param          = ident ":" type [ "=" expr ]
+               | "..." ident ":" type ;        (* variadic: parsed, rejected *)
 bounds         = bound { "+" bound } ;
 bound          = type | "pure" ;
 
 (* ---------- extern ---------- *)
 
-extern_decl    = "extern" ident string [ "as" ident ] "{" { extern_item } "}" ;
-extern_item    = { attribute } ( fn_decl | type_decl | opaque_decl ) ;
+extern_decl    = "extern" STRING "{" { extern_item } "}" ;
+extern_item    = { attribute } ( extern_fn | type_decl | opaque_decl ) ;
+extern_fn      = "fn" ident "(" [ params ] ")" [ "->" type ] ;
 opaque_decl    = "type" ident ;
 
 (* ---------- regions ---------- *)
@@ -111,12 +126,16 @@ type_atom      = "view" type                          (* read-only borrow *)
                | "fn" "(" [ type { "," type } ] ")" [ "->" type ]
                  [ "throws" type { "," type } ] [ "pure" ]
                | "(" [ type { "," type } ] ")"        (* tuple / unit *)
-               | "[" type ";" expr "]"                (* fixed array *)
+               | "[" type ";" INT "]"                 (* fixed array *)
                | "[" type "]"                         (* slice, behind a view *)
                | path [ "<" type_args ">" ] ;
 
 type_args      = type_arg { "," type_arg } ;
 type_arg       = type | "'" ident | INT ;   (* const args: integers only *)
+
+(* An inline structural record type is NOT a type in v0.2. A record type is
+ * written only as the body of `type Name = { ... }`; anonymous record values
+ * get their structural type by inference. *)
 
 (* ---------- statements ---------- *)
 
@@ -124,7 +143,14 @@ block          = "{" { statement } [ expr ] "}" ;
 block_body     = { statement } [ expr ] ;
 
 statement      = let_stmt | var_stmt | defer_stmt | assign_stmt
-               | region_stmt | scope_stmt | expr_stmt | item ;
+               | region_stmt | scope_stmt | labeled_stmt | expr_stmt | item ;
+
+(* A label is parsed only before a loop. `break 'label` and `continue 'label`
+ * use the same label spelling. *)
+labeled_stmt   = "'" ident ":" ( for_stmt | while_stmt | loop_stmt ) ;
+for_stmt       = "for" [ "mut" ] pattern "in" expr block ;
+while_stmt     = "while" expr block ;
+loop_stmt      = "loop" block ;
 
 let_stmt       = "let" pattern [ ":" type ] "=" expr ;
 var_stmt       = "var" ident [ ":" type ] [ "=" expr ] ;
@@ -134,6 +160,8 @@ scope_stmt     = "scope" [ ident ] block ;
 assign_stmt    = place ( "=" | "+=" | "-=" | "*=" | "/=" | "%="
                        | "&=" | "|=" | "^=" | "<<=" | ">>=" ) expr ;
 expr_stmt      = expr ;
+
+place          = ident { "." ident | "[" expr "]" } ;
 
 (* ---------- patterns ---------- *)
 
@@ -157,12 +185,15 @@ expr           = catch_expr ;
 (* `catch` binds loosest; its block handles a thrown error or an Err result. *)
 catch_expr     = pipe_expr { "catch" [ "(" ident [ ":" type ] ")" ] block } ;
 
-(* Left-associative. The value on the left becomes the first argument. *)
+(* `|>` is left-associative. The value on the left becomes the first argument.
+ * `x |> f` = f(x); `x |> f(a)` = f(x, a); `x |> obj.m` = obj.m(x);
+ * `x |> obj.m(a)` = obj.m(x, a); `x |> .m(a)` = x.m(a).
+ * A dotted target is a path; the checker decides whether the first segment is
+ * a value or a module. *)
 pipe_expr      = coalesce_expr { "|>" pipe_target } ;
 
-pipe_target    = path [ "<" type_args ">" ] [ "(" [ args ] ")" ]   (* f, f(a), Mod.f(a) *)
-               | path "." ident [ "(" [ args ] ")" ]               (* obj.m, obj.m(a) *)
-               | "." ident [ "(" [ args ] ")" ] ;                  (* .m(a): method on the piped value *)
+pipe_target    = path [ "<" type_args ">" ] [ "(" [ args ] ")" ]
+               | "." ident [ "(" [ args ] ")" ] ;
 
 coalesce_expr  = or_expr [ "??" coalesce_expr ] ;     (* right-associative *)
 or_expr        = and_expr { "||" and_expr } ;
@@ -180,7 +211,7 @@ unary          = ( "-" | "!" | "~" | "*" ) unary | postfix ;
 postfix        = primary { call_suffix | index_suffix | field_suffix | "?" } ;
 
 call_suffix    = "(" [ args ] ")" ;
-index_suffix   = "[" expr { "," expr } "]" ;
+index_suffix   = "[" expr "]" ;                (* one index; use m[0][1] *)
 field_suffix   = "." ident [ "<" type_args ">" ] [ "(" [ args ] ")" ] ;
 args           = arg { "," arg } [ "," ] ;
 arg            = [ ident ":" ] expr ;
@@ -195,13 +226,12 @@ primary        = literal
                | path object_literal
                | "." ident [ "(" [ args ] ")" ]
                | closure
-               | "if" [ "let" pattern "=" ] expr block [ "else" ( block | if_expr ) ]
+               | if_expr
                | "match" expr "{" { match_arm } "}"
-               | "loop" block
-               | "while" [ "let" pattern "=" ] expr block
-               | "for" pattern "in" expr block
+               | loop_stmt
+               | while_stmt
+               | for_stmt
                | "scope" [ ident ] block
-               | "spawn" block
                | "region" ident block
                | "unsafe" block
                | "return" [ expr ]
@@ -214,12 +244,16 @@ list_literal   = "[" [ expr { "," expr } [ "," ] ] "]" ;
 repeat_literal = "[" expr ";" expr "]" ;
 object_literal = "{" [ field_init { ","? field_init } [ ","? ] ] "}" ;
 map_literal    = "map" "{" [ map_entry { ","? map_entry } [ ","? ] ] "}" ;
-map_entry      = expr ":" expr ;
-field_init     = ident ":" expr ;
+map_entry      = ( STRING | INT ) ":" expr ;     (* keys are Text or Int literals *)
+field_init     = ident [ ":" expr ]           (* bare name without `:` is shorthand *)
+               | STRING ":" expr ;            (* a quoted key always needs `:` *)
 
 closure        = [ "move" ] "|" [ closure_params ] "|" [ "->" type ] ( expr | block ) ;
 closure_params = closure_param { "," closure_param } ;
 closure_param  = ident [ ":" type ] ;
+
+if_expr        = "if" [ "let" pattern "=" ] expr block
+                 [ "else" ( block | if_expr ) ] ;
 
 match_arm      = pattern [ "if" expr ] "=>" ( expr | block ) ,? ;
 
@@ -228,10 +262,17 @@ literal        = INT | FLOAT | STRING | CHAR | BYTES | "true" | "false" ;
 (*
  * Resolved design points (see DECISIONS.md):
  *  - An object literal is always a record, whatever its keys look like.
- *    Quoted and bare keys are two spellings of the same field name.
+ *    Quoted and bare keys are two spellings of the same field name; a bare
+ *    name without `:` is field shorthand.
  *  - A record converts to a declared `type` only at a typed boundary and
  *    only when the field set and field types match exactly.
- *  - `shape` is not in this grammar; inline anonymous record types are.
- *  - Iteration yields immutable copies; a change needs a place.
+ *  - `shape` and inline record types are not in this grammar.
+ *  - `is` is not in this grammar; use `match`.
+ *  - `for item in items` binds an immutable copy. `for mut item in items`
+ *    binds a mutable place over a List or fixed array and writes each element
+ *    back after the body.
+ *  - A call to a `throws` function has the function's ordinary return type.
+ *    Failure is a propagated signal; `Result<T, E>` is a separate explicit
+ *    value type. A function type `fn(...) -> T throws E` carries its errors.
  *  - `Option.None` record fields are omitted by the JSON encoder.
  *)

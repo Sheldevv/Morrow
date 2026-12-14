@@ -36,7 +36,9 @@ pub enum Ty {
     Tuple(Vec<Ty>),
     Array(Box<Ty>, usize),
     Slice(Box<Ty>),
-    Function(Vec<Ty>, Box<Ty>),
+    /// `fn(A, B) -> T throws E`. The error set is part of the type: a
+    /// function value that can fail carries its errors with it.
+    Function(Vec<Ty>, Box<Ty>, BTreeSet<String>),
     ErrorSet(BTreeSet<String>),
     Unknown,
 }
@@ -69,7 +71,7 @@ impl Ty {
             | Ty::Bytes
             | Ty::Range
             | Ty::Capability(_)
-            | Ty::Function(_, _)
+            | Ty::Function(_, _, _)
             | Ty::ErrorSet(_)
             | Ty::Slice(_)
             | Ty::Json
@@ -125,7 +127,7 @@ impl Ty {
             Ty::Tuple(_) => "Tuple".into(),
             Ty::Array(_, _) => "Array".into(),
             Ty::Slice(_) => "Slice".into(),
-            Ty::Function(_, _) => "Fn".into(),
+            Ty::Function(_, _, _) => "Fn".into(),
             Ty::ErrorSet(_) => "ErrorSet".into(),
             Ty::Unknown => "?".into(),
         }
@@ -201,7 +203,7 @@ impl fmt::Display for Ty {
             }
             Ty::Array(inner, length) => write!(f, "[{inner}; {length}]"),
             Ty::Slice(inner) => write!(f, "[{inner}]"),
-            Ty::Function(params, ret) => {
+            Ty::Function(params, ret, errors) => {
                 write!(f, "fn(")?;
                 for (index, param) in params.iter().enumerate() {
                     if index > 0 {
@@ -209,7 +211,13 @@ impl fmt::Display for Ty {
                     }
                     write!(f, "{param}")?;
                 }
-                write!(f, ") -> {ret}")
+                write!(f, ") -> {ret}")?;
+                if !errors.is_empty() {
+                    write!(f, " throws ")?;
+                    let names = errors.iter().cloned().collect::<Vec<_>>().join(", ");
+                    write!(f, "{names}")?;
+                }
+                Ok(())
             }
             Ty::ErrorSet(errors) => {
                 write!(

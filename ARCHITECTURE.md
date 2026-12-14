@@ -40,9 +40,10 @@ native backend starts.
    carries a byte span.
 3. **Types are values.** `Ty` is compared structurally; no string comparison is
    used for type identity.
-4. **One error model.** `T throws E` is `Result<T, E>`. Calls to failing
-   functions produce a `Result` value; `?` unwraps or propagates; `catch` binds
-   the error.
+4. **One error model.** A function declared `fn f(...) -> T throws E` has a
+   call of type `T`. Failure is a typed signal, checked against the caller's
+   `throws` set. `Result<T, E>` is a separate explicit value type; `?` unwraps
+   it and checks its errors. `catch` handles both a signal and an `Err` value.
 5. **Authority is a parameter.** A capability can only be obtained from `main`'s
    parameters. No library function can create one.
 6. **The interpreter is bounded.** 50 million evaluation steps, 512 nested
@@ -68,11 +69,13 @@ expected enum type, and for `List.new`/`Map.new` with empty values.
 
 ## Interpreter
 
-Values are owned trees (`Text`, `List`, `Map`, structs, enums). Assignment
-copies. `mut` parameters are passed by copy and written back to the caller's
-place after the call, including on error or early return. A place is resolved to
-a root binding plus field/index accessors; this is also how mutating built-in
-methods update a caller's container.
+Values are owned trees (`Text`, `List`, `Map`, structs, records, enums).
+Assignment copies. `mut` parameters are passed by copy and written back to the
+caller's place after the call, including on error or early return. A place is
+resolved to a root binding plus field/index accessors; this is also how mutating
+built-in methods update a caller's container. `for mut item in list` uses the
+same mechanism: the element is written back after every pass, and a change to
+the collection's length is rejected at run time.
 
 Control flow uses a private `Signal` type: `Error`, `Panic`, `Return`, `Break`,
 `Continue`. `defer` blocks are stored per scope and run in reverse order on

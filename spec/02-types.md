@@ -7,8 +7,16 @@ The redesigned type system is normative here: anonymous records are structural,
 `type` stays nominal, `T?` is `Option<T>`, and `Json` is a predeclared dynamic
 type. [SYNTAX-REDESIGN.md](../SYNTAX-REDESIGN.md) gives the rationale;
 [IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md) says which rules the
-reference compiler enforces today. Trait objects, regions and const generics
-remain design-only below and are marked where they appear.
+reference compiler enforces today.
+
+The reference checker implements structural records with exact-field conversion,
+`Option`, `Result`, built-in generic collections, views as parameter modes, and
+function values whose type carries a `throws` error set. Trait objects, user
+generics, const generics, regions and refinements remain design-only below and
+are marked where they appear. A call to a function declared `throws E` has the
+ordinary return type `T`; failure is a propagated signal, not a `Result` value.
+`Result<T, E>` is a separate explicit value type, so a function can choose to
+return either convention.
 
 ## 2.1 What the type system is for
 
@@ -36,7 +44,7 @@ Type ::= Int | UInt | i8..i128 | u8..u128 | isize | usize
        | { f: T, g: U }              anonymous structural record
        | (T, U, ...)                 tuple
        | view T | mut T              views
-       | fn(T, ...) -> U [pure]      function pointer
+       | fn(T, ...) -> U [throws E] [pure]   function value
        | dyn Trait (+ Auto)*         dynamic trait value
        | TypeName<Args>              nominal type
        | 'r                          region label (kind: Region)
@@ -53,7 +61,7 @@ Primitive representations are fixed by the specification:
 | `iN`/`uN` | two's complement, exact width | Overflow is *checked*, see [04 §4.6](04-errors.md#45-panic-bugs-not-failures) |
 | `Float` | IEEE-754 binary64 | `f32` binary32; `Float16` in the GPU and SIMD modules |
 | `Char` | 32-bit Unicode scalar value | Cannot hold a surrogate |
-| `Text` | `{ ptr: Ptr<u8>, len: usize, cap: usize }` with COW | UTF-8, immutable API |
+| `Text` | `{ ptr: Ptr<u8>, len: usize, cap: usize }` (COW is the target; the interpreter copies) | UTF-8, immutable API |
 | `Unit` | zero size | The type of `()` and of statements |
 | `Never` | zero size, uninhabited | Type of `return`, `throw`, `break`, `panic()` |
 
@@ -77,14 +85,19 @@ compiler guarantees an exhaustive match (`T-1`). A sum with one variant is the
 idiom for a newtype with a private constructor.
 
 A record literal with no declared type has an **anonymous structural record
-type**: `{ x: 1, y: 2 }` has type `{ x: Int, y: Int }`. It has no name, no
-nominal identity and no implicit conversion to a nominal type. It converts only
-at a typed boundary (binding, argument, return, field) and only when the field
-sets and field types match exactly; the result is a value of the declared type,
-not a cast. A structural value can use an `extend` method when the method's
-receiver type has exactly the same fields. Nominal types keep their identity:
-`type Point = { x: Float, y: Float }` and `type Vec2 = { x: Float, y: Float }`
-are different types even though both accept the same literal.
+type**: `{ x: 1, y: 2 }` has type `{ x: Int, y: Int }`. Field shorthand is part
+of the literal: `{ name, age: 36 }` is `{ name: name, age: 36 }`. Quoted and bare
+keys are the same field. The value has no name, no nominal identity and no
+implicit conversion to a nominal type. It converts only at a typed boundary
+(binding, argument, return, field) and only when the field sets and field types
+match exactly; the result is a value of the declared type, not a cast. A
+structural value can use an `extend` method when the method's receiver type has
+exactly the same fields. Nominal types keep their identity: `type Point = { x:
+Float, y: Float }` and `type Vec2 = { x: Float, y: Float }` are different types
+even though both accept the same literal.
+
+A record type is only written as the body of `type Name = { ... }`. Inline
+record types in signatures (`fn f() -> { x: Int }`) are not v0.2 syntax.
 
 ### Arrays, slices, tuples
 
@@ -100,7 +113,12 @@ are different types even though both accept the same literal.
 `T?` is exactly `Option<T>`, the built-in sum type `Some(T) | None`.
 `Option<Option<T>>` is rejected with an error rather than silently collapsing
 two different absences. `??` supplies a default and is right-associative;
-`match` handles both variants when the two cases differ.
+`match` handles both variants when the two cases differ. `?` on `Option` is not
+implemented in v0.2 (T050); use `??` or `match`.
+
+`Result<T, E>` is a built-in enum, not the type of a `throws` call. `?` unwraps
+an explicit `Result` and checks `E` against the caller's error set; `catch`
+handles an `Err` value and a raised error alike.
 
 ### Views
 
@@ -127,15 +145,24 @@ dyn Fn(Int) -> Int + Shareable           // boxed closure that may cross threads
 
 - `fn` types are `Copy` and never null; use `Option<fn(..)>` for an absent
   callback.
-- A capture-free closure coerces to `fn`. A capturing closure coerces to
-  `dyn Fn` by allocation, or is passed generically (`F: Fn(Int) -> Int`) with no
-  allocation and static dispatch.
+- **Design-only closure coercions.** A capture-free closure coerces to `fn`. A
+  capturing closure coerces to `dyn Fn` by allocation, or is passed generically
+  (`F: Fn(Int) -> Int`) with no allocation and static dispatch. The reference
+  checker does not implement these coercions.
 - **Failure is part of the function type.** `fn(..) -> T throws E` is a function
-  that may fail with `E`; a closure with a `?` or `throw` has that type, and the
-  set is part of type identity. Passing a throwing function where a
-  non-throwing one is expected is an error, with the fix-it `catch` at the call
-  or a wider parameter type. This is what makes `Task`, `retry`, `withDeadline`
-  and `par.map` expressible: they are generic over `E` (`04 §4.4`).
+  value that may fail with `E`; a function declared `throws E` has that type. A
+  call yields `T`; failure propagates as a signal. The error set is part of type
+  identity, and a function with fewer errors is usable where a wider set is
+  expected (`S-11`). Parameters and results stay invariant in v0.2. Passing a
+  throwing function where a non-throwing one is expected is an error. A closure
+  currently has the empty error set; a `throw` in its body is checked against the
+  enclosing function, not against a closure type.
+- There is **no** automatic `Into`/`From` conversion of errors in v0.2. Widen at
+  the call site by declaring the same or a wider `throws` set, or handle the
+  error with `catch`. Designs that mention a wrapping conversion are future work.
+- Closure-to-`fn` coercion, `dyn Fn`, generic function parameters and `pure`
+  function types are design-only; the checker accepts explicit function types
+  and function values but does not implement the closure coercions.
 - Effects on function types: only `throws E` and `pure` may be written. All
   other effects are inferred and unified at the call site; see
   [07 §7.4](07-effects.md#74-inference-and-its-limits) for the limitation this
@@ -240,12 +267,16 @@ fn dot<const N: usize>(a: [f32; N], b: [f32; N]) -> f32 { ... }
 fn firstWord<'r>(text: view Text@'r) -> Option<view Text@'r> { ... }
 ```
 
-Three parameter kinds: type (`T`), const (`const N: usize`), region (`'r`).
+Three parameter kinds are designed: type (`T`), const (`const N: usize`), region
+(`'r`). In v0.2 a generic function or user generic type is **parsed and
+rejected** (T090); only `List`, `Map`, `Option` and `Result` are generic. The
+rules in this section are design-only unless marked otherwise.
 
-- **T-13. Monomorphisation.** Generic functions are instantiated per concrete
-  type argument. Instantiation happens in the calling crate (MIR is stored in
-  interface files). `@noMonomorphize` on a type argument chooses dynamic
-  dispatch; `--opt=size` makes that the default above a size threshold.
+- **T-13. Monomorphisation (design-only).** Generic functions are instantiated
+  per concrete type argument. Instantiation happens in the calling crate (MIR is
+  stored in interface files). `@noMonomorphize` on a type argument chooses
+  dynamic dispatch; `--opt=size` makes that the default above a size threshold.
+  The reference compiler reports T090 instead of monomorphising.
 - **T-14. Bounds are checked at the definition**, not at instantiation. A generic
   body may use only what its bounds promise. This is what keeps error messages
   local and monomorphisation cheap.
@@ -285,10 +316,10 @@ Morrow's subtyping is intentionally small:
 | `S-5` | `fn(A) -> B <: fn(A') -> B'` when `A' <: A` and `B <: B'` (contravariant in arguments). Function pointers are not subtyped in practice; this rule exists for trait upcasting |
 | `S-6` | `Never <: T` for every `T` |
 | `S-7` | No numeric, collection, `Text` or `Json` subtyping; no implicit `T -> dyn Trait` coercion except at an explicit ascription or argument position with expected type `dyn Trait` |
-| `S-8` | `[T; N]` converts to `List<T>` only where a list is expected, by copying; no implicit array-to-slice view |
+| `S-8` | (Design-only.) `[T; N]` would convert to `List<T>` where a list is expected, by copying. v0.2 implements no implicit array-to-list conversion; annotate the literal as a list or copy explicitly. No array-to-slice view exists. |
 | `S-9` | A view of a view is the same view; field access works through a view (no user code, no `Deref` trait) |
-| `S-10` | An anonymous record converts to a declared product type at a typed boundary when the field sets and types match exactly; the conversion is not a subtype relation |
-| `S-11` | `fn(A) -> B throws E1 <: fn(A) -> B throws E2` when `E1 ⊆ E2` (a function that fails with fewer errors is usable where more are allowed); argument and return types follow `S-5` |
+| `S-10` | An anonymous record converts to a declared product type at a typed boundary when the field sets and types match exactly; the conversion is not a subtype relation. Implemented. |
+| `S-11` | `fn(A) -> B throws E1 <: fn(A) -> B throws E2` when `E1 ⊆ E2` (a function that fails with fewer errors is usable where more are allowed). In v0.2 this is checked for function values with equal parameter and result types; general `S-5` variance is design-only. |
 
 Values otherwise coerce by **view insertion only**: at a call, `T` becomes `view T`
 or `mut T` when the parameter asks for it. The exact-shape record conversion of
@@ -321,7 +352,9 @@ language, and it is visible in the LSP on hover.
 
 ## 2.8 Contracts and refinements
 
-Morrow supports **checked refinements**, not dependent types:
+Morrow designs **checked refinements**, not dependent types. Function contracts
+are implemented as runtime checks at the call boundary; `distinct` refinements
+and static verification are design-only:
 
 ```morrow
 type Port = distinct Int requires 1..=65535
@@ -335,8 +368,9 @@ fn withdraw(self: mut Account, amount: Money) -> Money
 }
 ```
 
-- `requires`/`ensures` are part of the function's type and are checked by
-  `morrow verify` (static, best-effort) and by the runtime in debug builds.
+- `requires`/`ensures` run at the function boundary in the interpreter: a false
+  `requires` or `ensures` is a panic. `morrow verify` and static discharge are
+  design-only. The `distinct ... requires` syntax above is not parsed in v0.2.
 - A `distinct` type with `requires` is a **refinement**: construction outside the
   defining module is impossible, and the condition MUST hold at every
   constructor and every `mut` view boundary where the field could be changed.

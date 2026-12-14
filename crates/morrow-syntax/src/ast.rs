@@ -416,6 +416,9 @@ pub enum ExprKind {
     },
     For {
         label: Option<String>,
+        /// `for mut item in items` writes the loop variable back to the
+        /// collection after every iteration.
+        mutable: bool,
         pattern: Pattern,
         iter: Box<Expr>,
         body: Block,

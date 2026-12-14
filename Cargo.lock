@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "morrow-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "morrow-diagnostics",
  "morrow-interpreter",
@@ -14,11 +14,11 @@ dependencies = [
 
 [[package]]
 name = "morrow-diagnostics"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "morrow-interpreter"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "morrow-diagnostics",
  "morrow-semantics",
@@ -27,7 +27,7 @@ dependencies = [
 
 [[package]]
 name = "morrow-semantics"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "morrow-diagnostics",
  "morrow-syntax",
@@ -35,7 +35,7 @@ dependencies = [
 
 [[package]]
 name = "morrow-syntax"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "morrow-diagnostics",
 ]

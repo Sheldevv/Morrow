@@ -3,6 +3,13 @@
 Status: **normative** as a statement of limits. A specification that does not
 list what it cannot do is advertising, not engineering.
 
+**Implementation boundary.** This chapter describes limits of the target
+language. The v0.2 reference interpreter implements a subset; see
+[IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md). It has no native
+backend, copy-on-write, regions, GC, tasks, traits, monomorphised generics,
+modules, FFI or full borrow checker. None of the limits below is a claim that the
+feature exists today.
+
 ## 22.1 The summary
 
 Morrow is not a perfect language, and this chapter is why. The five structural
@@ -161,13 +168,17 @@ views, [10 §10.3](10-runtime.md#103-the-garbage-collector)) or a pinned heap wi
 `Pin`-like machinery (which adds a second reference type and a large conceptual
 tax). The workarounds cover the cases, and the type checker's message names them.
 
+**v0.2 note.** The reference interpreter has no views in values and no `Rc`,
+`Cell`, `Shared` or `unsafe` implementation, so the workarounds are target
+semantics. Indices and an arena-like `List` are the only ones available today.
+
 ## 22.8 Other limitations
 
 | Limitation | Consequence | Mitigation |
 |---|---|---|
 | No ad-hoc overloading | `print`/`format` are the only built-ins with generics; user functions cannot share a name | distinct names; the linter suggests one |
 | `Text` concatenation in a loop is O(n²) | beginners can write slow builders | `TextBuilder`, `join`, and a lint for `+=` in loops |
-| `Map` order is unspecified | output is non-deterministic | `SortedMap`, `--deterministic` |
+| `Map` order is unspecified | output is non-deterministic | `sorted()`, `--deterministic` in the target design |
 | Overflow checks cost a branch | slower numeric loops | `--overflow=wrap`, wrapping APIs |
 | No `dyn` across the plugin ABI | plugin APIs use a dispatch table | `morrow-abi` defines one |
 | No binary distribution of libraries | everything builds from source | reproducible builds and caching |

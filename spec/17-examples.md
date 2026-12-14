@@ -4,12 +4,20 @@ Status: **illustrative**. Chapters 01–08 define the language; this chapter sho
 how it reads in practice. The reference implementation is the interpreter in
 `crates/morrow-interpreter`; it supports the core syntax and data system but not
 traits, monomorphised generic functions, `comptime`, `@derive`, regions, `spawn`,
-FFI or the package APIs below. **Those examples are design sketches and do not
-run.** Examples that need a feature the reference interpreter lacks say so.
+FFI or the package APIs below.
 
-All examples are checked by `tools/check_spec.py` for forbidden constructs
+**Classification.** A block marked **Current v0.2** is valid for the reference
+toolchain in this repository. A block without that mark is an **illustrative
+design sketch** or an **API sketch**, not an executable example, even when parts
+of it are valid today. The 26 current executable programs are listed in
+[`examples/manifest.tsv`](../examples/manifest.tsv) and run by
+`python3 tools/check_examples.py`; this chapter does not claim that all of its
+blocks run.
+
+All Morrow blocks are checked by `tools/check_spec.py` for forbidden constructs
 (`&mut`, `impl`, `async`/`await`, `Vec`, `String`, `::`, `pub struct`, semicolons)
-and for balanced delimiters.
+and for balanced delimiters. That is a syntax hygiene check, not a compile or run
+of the chapter.
 
 Two conventions used throughout:
 
@@ -28,6 +36,8 @@ Two conventions used throughout:
 > text says. Runnable examples live in [`examples/`](../examples).
 
 ## 17.1 Hello, world
+
+**Current v0.2** (the same program as `examples/hello.morrow`).
 
 ```morrow
 fn main() {
@@ -111,14 +121,14 @@ fn main() {
     ]
 
     let byAge = people.sortedBy(|p| p.age)
-    let adults: List<Person> = people.filter(|p| p.age >= 18).collect()
-    let names: List<Text> = people.map(|p| p.name).collect()
+    let adults: List<Person> = people.filter(|p| p.age >= 18)
+    let names: List<Text> = people.map(|p| p.name)
 
     print(names.join(", "))
     print("oldest: {byAge.last().unwrap().name}")
 
     let threshold = 40
-    let seniors: List<Person> = people.filter(|p| p.age > threshold).collect()
+    let seniors: List<Person> = people.filter(|p| p.age > threshold)
     print("{seniors.len()} people over {threshold}")
 }
 ```
@@ -128,6 +138,9 @@ annotation. A closure that stored or returned `threshold` would need `move`.
 
 ## 17.5 Collections
 
+**Design sketch.** `Set`, `Deque` and `Map.update` are not in v0.2. `Map.keys()`
+and `Map.entries()` are eager `List` results, so no `.collect()` is written.
+
 ```morrow
 fn main() {
     var scores: Map<Text, Int> = Map.new()
@@ -135,7 +148,7 @@ fn main() {
     scores.insert("Grace", 95)
 
     let ada = scores.get("Ada") ?? 0
-    let keys: List<Text> = scores.keys().collect()
+    let keys: List<Text> = scores.keys()
     print("{keys.sorted().join(", ")}; Ada = {ada}")
 
     var seen: Set<Int> = Set.new()
@@ -509,6 +522,10 @@ URL is checked against the grant, not against a global allow-list.
 
 ## 17.14 Async programming
 
+**Design sketch.** `scope`, `spawn`, `Task` and `withDeadline` are not in v0.2.
+Their collection step is eager in v0.2: `urls.map(...)` already returns a
+`List`, so no `.collect()` is written.
+
 There is no `async` or `await`: suspension is an inferred effect, and structured
 scopes keep it safe.
 
@@ -529,7 +546,7 @@ fn fetchAll(net: Net, urls: view List<Text>) -> List<Page> throws HttpError {
         let tasks: List<Task<Page, HttpError>> = urls.map(|u| {
             let url = u.clone()
             spawn { fetchOne(net, url) }
-        }).collect()
+        })
 
         var pages: List<Page> = List.withCapacity(tasks.len())
         for t in tasks { pages.push(t.value()?) }
@@ -802,6 +819,9 @@ model. `deallocate` is a no-op because the arena is freed wholesale, which is
 exactly why arenas are fast.
 
 ## 17.20 Compile-time programming
+
+**Design sketch.** `comptime`, `@derive`, lazy range adapters and `.collect()`
+are not in v0.2; a range has no `filter` method there.
 
 ```morrow
 comptime fn isPrime(n: Int) -> Bool {
