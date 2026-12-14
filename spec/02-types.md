@@ -99,8 +99,17 @@ Float, y: Float }` and `type Vec2 = { x: Float, y: Float }` are different types
 even though both accept the same literal.
 
 A record type is only written as the body of `type Name = { ... }`. Inline
-record types in signatures (`fn f() -> { x: Int }`) are not v0.2 syntax. Braces
-in type position are a map type, not a record type.
+record types in signatures (`fn f() -> { x: Int }`) are not v0.3 syntax. Braces
+in a signature are a map type, not a record type.
+
+Both forms use braces, so the parser disambiguates after `type Name =`: a body
+whose first field is lowerCamel (`value`, `title`) is a record, and a body whose
+first entry looks like a type (`Text`, `Int[]`, `{...}`) is a map alias. A
+record whose first field would start with an upper-case letter must be renamed;
+this is the price of keeping one-field records such as
+`type Counter = { value: Int }` valid. `{K: V}` in any type position, including
+after `type Name =`, is always `Map<K, V>` and never a record. See
+`DECISIONS.md` D26.
 
 ### Arrays, slices, tuples
 
@@ -124,7 +133,7 @@ in type position are a map type, not a record type.
 `Option<Option<T>>` is rejected with an error rather than silently collapsing
 two different absences. `??` supplies a default and is right-associative;
 `match` handles both variants when the two cases differ. `?` on `Option` is not
-implemented in v0.2 (T050); use `??` or `match`.
+implemented in 0.3 (T050); use `??` or `match`.
 
 `Result<T, E>` is a built-in enum, not the type of a `throws` call. `?` unwraps
 an explicit `Result` and checks `E` against the caller's error set; `catch`
@@ -163,11 +172,11 @@ dyn Fn(Int) -> Int + Shareable           // boxed closure that may cross threads
   value that may fail with `E`; a function declared `throws E` has that type. A
   call yields `T`; failure propagates as a signal. The error set is part of type
   identity, and a function with fewer errors is usable where a wider set is
-  expected (`S-11`). Parameters and results stay invariant in v0.2. Passing a
+  expected (`S-11`). Parameters and results stay invariant in 0.3. Passing a
   throwing function where a non-throwing one is expected is an error. A closure
   currently has the empty error set; a `throw` in its body is checked against the
   enclosing function, not against a closure type.
-- There is **no** automatic `Into`/`From` conversion of errors in v0.2. Widen at
+- There is **no** automatic `Into`/`From` conversion of errors in 0.3. Widen at
   the call site by declaring the same or a wider `throws` set, or handle the
   error with `catch`. Designs that mention a wrapping conversion are future work.
 - Closure-to-`fn` coercion, `dyn Fn`, generic function parameters and `pure`
@@ -278,7 +287,7 @@ fn firstWord<'r>(text: view Text@'r) -> Option<view Text@'r> { ... }
 ```
 
 Three parameter kinds are designed: type (`T`), const (`const N: usize`), region
-(`'r`). In v0.2 a generic function or user generic type is **parsed and
+(`'r`). In 0.3 a generic function or user generic type is **parsed and
 rejected** (T090); only `List`, `Map`, `Option` and `Result` are generic. The
 rules in this section are design-only unless marked otherwise.
 
@@ -326,10 +335,10 @@ Morrow's subtyping is intentionally small:
 | `S-5` | `fn(A) -> B <: fn(A') -> B'` when `A' <: A` and `B <: B'` (contravariant in arguments). Function pointers are not subtyped in practice; this rule exists for trait upcasting |
 | `S-6` | `Never <: T` for every `T` |
 | `S-7` | No numeric, collection, `Text` or `Json` subtyping; no implicit `T -> dyn Trait` coercion except at an explicit ascription or argument position with expected type `dyn Trait` |
-| `S-8` | (Design-only.) `[T; N]` would convert to `List<T>` where a list is expected, by copying. v0.2 implements no implicit array-to-list conversion; annotate the literal as a list or copy explicitly. No array-to-slice view exists. |
+| `S-8` | (Design-only.) `[T; N]` would convert to `List<T>` where a list is expected, by copying. 0.3 implements no implicit array-to-list conversion; annotate the literal as a list or copy explicitly. No array-to-slice view exists. |
 | `S-9` | A view of a view is the same view; field access works through a view (no user code, no `Deref` trait) |
 | `S-10` | An anonymous record converts to a declared product type at a typed boundary when the field sets and types match exactly; the conversion is not a subtype relation. Implemented. |
-| `S-11` | `fn(A) -> B throws E1 <: fn(A) -> B throws E2` when `E1 ⊆ E2` (a function that fails with fewer errors is usable where more are allowed). In v0.2 this is checked for function values with equal parameter and result types; general `S-5` variance is design-only. |
+| `S-11` | `fn(A) -> B throws E1 <: fn(A) -> B throws E2` when `E1 ⊆ E2` (a function that fails with fewer errors is usable where more are allowed). In 0.3 this is checked for function values with equal parameter and result types; general `S-5` variance is design-only. |
 
 Values otherwise coerce by **view insertion only**: at a call, `T` becomes `view T`
 or `mut T` when the parameter asks for it. The exact-shape record conversion of
@@ -345,8 +354,10 @@ language, and it is visible in the LSP on hover.
   [04 §4.6](04-errors.md#45-panic-bugs-not-failures) for the cost discussion.
 - **Division by zero** panics for integers, produces IEEE inf/NaN for floats,
   always. There is no profile where `1/0` silently traps in hardware.
-- **No implicit widening**, but *literal* adaptation and `.toInt()`/`.toFloat()`
-  conversions that are provably lossless are allowed as `as` casts. Lossy casts
+- **No implicit numeric conversion**, including literal adaptation: an `Int`
+  literal stays `Int` where a `Float` is expected. Use `.toInt()`/`.toFloat()`
+  or a `Float` literal. Conversions that are provably lossless are allowed as
+  `as` casts. Lossy casts
   require `.truncating()` / `.wrapping()` and produce the `lossy-cast` lint.
 - **`Text` is not indexable by integer.** `text[0]` is an error: it suggests
   `text.chars().next()` or a `for` loop over `text.chars()`. This prevents the
@@ -380,7 +391,7 @@ fn withdraw(self: mut Account, amount: Money) -> Money
 
 - `requires`/`ensures` run at the function boundary in the interpreter: a false
   `requires` or `ensures` is a panic. `morrow verify` and static discharge are
-  design-only. The `distinct ... requires` syntax above is not parsed in v0.2.
+  design-only. The `distinct ... requires` syntax above is not parsed in 0.3.
 - A `distinct` type with `requires` is a **refinement**: construction outside the
   defining module is impossible, and the condition MUST hold at every
   constructor and every `mut` view boundary where the field could be changed.

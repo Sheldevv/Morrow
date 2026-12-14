@@ -141,3 +141,24 @@ Brace blocks, optional semicolons, `let`/`var`/`const`, `fn`, `type`, `enum`,
 `extend`, `match`, `throws`/`?`, contracts, capabilities, `@test`, and the
 CLI commands. Programs that do not use borrows, `List.of`, or ranges run
 unchanged.
+
+## Migrating to v0.3
+
+v0.3 adds execution models and one correctness fix: an integer literal no longer
+adapts to `Float` in a `Float` context. Write `1.0` or convert explicitly. Other
+than that, no language construct was removed or renamed, so a v0.2 program keeps
+working under `morrow run`, `morrow vm` and fused builds.
+
+| v0.2 habit | v0.3 | Why |
+|---|---|---|
+| `morrow run app.morrow -- one two` | `morrow run app.morrow one two` | Trailing arguments now go to the program; `--` is still accepted |
+| No native build | `morrow build app.morrow -O2 -o app` | New C11 native backend, scalar core |
+| No bytecode | `morrow build --bytecode app.morrow -o app.mbc` | New versioned image; run it with `morrow vm` |
+| No fused distribution | `morrow build --fused app.morrow --assets assets -o app` | One file, includes the VM and embedded assets |
+| Reading files for bundled data | `fn main(assets: Assets)` with `assets.readText("name")` | Embedded resources are read-only and never touch the filesystem |
+| `let x: Float = 1` | `let x: Float = 1.0` | Numeric literals do not adapt implicitly |
+
+A native build refuses a program outside its documented core with `N001`. That
+is not a regression in the language: use `morrow run`, `morrow vm` or
+`morrow build --fused` for the full current language. See
+[spec/25](spec/25-execution-models.md).

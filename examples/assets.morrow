@@ -1,0 +1,9 @@
+// Embedded resources are reached through the `Assets` capability, which never
+// touches the filesystem. Build a standalone program with:
+//   morrow build --fused examples/assets.morrow --asset examples/words.txt
+fn main(assets: Assets) throws IOError {
+    print("assets: {assets.entries().join(\", \")}")
+    let text = assets.readText("words.txt")?
+    print("words: {text.splitWhitespace().len()}")
+    print("missing: {assets.exists(\"missing.txt\")}")
+}

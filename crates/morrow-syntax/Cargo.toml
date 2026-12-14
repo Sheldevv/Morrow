@@ -5,3 +5,7 @@ edition.workspace = true
 
 [dependencies]
 morrow-diagnostics.workspace = true
+
+[dependencies.serde]
+workspace = true
+features = ["derive"]

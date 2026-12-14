@@ -1,0 +1,11 @@
+[package]
+name = "morrow-bytecode"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+morrow-syntax.workspace = true
+morrow-semantics.workspace = true
+morrow-diagnostics.workspace = true
+serde.workspace = true
+bincode.workspace = true

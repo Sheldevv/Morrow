@@ -330,3 +330,27 @@ definition of "the specification is complete".
 | Backend semantic drift | Interpreter as reference, differential testing |
 | Diagnostics quality degrades as features land | Every error code has a test asserting the full rendered text, including the fix |
 | Unsoundness in `unsafe` interactions | Aliasing verifier, Miri-style test suite, fuzzing of FFI edges |
+
+## 9.12 Implemented pipeline in v0.3
+
+The reference toolchain implements the front end and three backends, not the
+full MIR/borrow-checker design above. Its real pipeline is:
+
+```text
+source -> lexer -> parser -> checker -> interpreter
+                                 |-> bytecode encoder -> VM (and fused image)
+                                 |-> C11 emitter -> C compiler -> native binary
+```
+
+- The checker produces the expression type map and all diagnostics.
+- The bytecode image is versioned (`MBC1`), checksummed and validated; it is a
+  structured checked tree, not MIR and not fixed-width instructions. See
+  [25](25-execution-models.md) and `DECISIONS.md` D27.
+- The native backend lowers the checked tree to C11 and drives the system C
+  compiler. It covers a documented core and refuses the rest with `N001`.
+- There is no MIR, no monomorphisation, no borrow checker and no trait
+  resolution in this version. The phases above remain the design.
+
+**C-8 applies now.** The conformance suite runs the shared-core program through
+the interpreter, the VM, a fused executable and the native backend, and compares
+exact output. Backend refusal is reported, never papered over.

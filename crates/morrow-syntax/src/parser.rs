@@ -3104,7 +3104,12 @@ impl<'a> Parser<'a> {
                 }
                 let decoded = decode_simple_text(inner);
                 let (expr_source, spec) = split_format_spec(&decoded);
-                let base = span.start;
+                // The inline expression is lexed on its own, so shift its
+                // spans onto the source. Without the quote and interpolation
+                // offsets, an interpolation at the start of a text literal
+                // shares a start offset with the literal itself and can
+                // overwrite its recorded type.
+                let base = span.start + 1 + content_start;
                 if let Some(expr) = self.parse_inline_expr(expr_source, base) {
                     parts.push(TextPart::Expr { expr, spec });
                 }

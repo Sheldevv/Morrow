@@ -43,7 +43,7 @@ let point: Point = raw            // exact match: converts at the typed boundary
 - Dot access `point.x` and a **fixed** text key `point["x"]` reach a field. A
   runtime key is an error on a record; use `Map` for that.
 - A record type is written only as the body of `type Name = { ... }`. An inline
-  structural type in a signature (`fn f() -> { x: Int }`) is **not** v0.2
+  structural type in a signature (`fn f() -> { x: Int }`) is **not** 0.3
   syntax; give the type a name. Braces in a type position start a map type:
   `{Text: Int}` means `Map<Text, Int>`. A one-field record keeps its product
   meaning when its field name is lowerCamel, as in `type Counter = { value: Int }`.

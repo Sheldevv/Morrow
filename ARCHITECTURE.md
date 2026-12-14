@@ -1,22 +1,33 @@
 # Architecture
 
-## Pipeline
+Morrow has **one front end and four execution models**. The lexer, parser, type
+checker and diagnostics are shared by all of them. Nothing is re-implemented per
+backend, so a program cannot get two different meanings depending on how it is
+run.
 
 ```text
 source (UTF-8)
-  -> lexer            tokens + spans                crates/morrow-syntax
-  -> parser           AST                            crates/morrow-syntax
-  -> checker          symbols, types, moves, errors  crates/morrow-semantics
-  -> interpreter      values and execution           crates/morrow-interpreter
-  -> CLI              diagnostics and exit codes     crates/morrow-cli
+  -> lexer                         tokens + spans            morrow-syntax
+  -> parser                        AST                       morrow-syntax
+  -> checker                       symbols, types, errors    morrow-semantics
+       |
+       +--> interpreter            values and execution      morrow-interpreter
+       |
+       +--> bytecode encoder       checked image (.mbc)      morrow-bytecode
+       |      |
+       |      +--> VM              decode, validate, run     morrow-vm
+       |      |
+       |      +--> fused build     VM binary + payload      morrow-bytecode + CLI
+       |
+       +--> C emitter              C11 source                morrow-native
+              |
+              +--> C compiler      machine-code executable   system toolchain
 ```
 
-Every stage is a library function with a plain data result. The CLI is a thin
-driver; integration tests call the same binary a user calls.
-
-A future Cranelift backend consumes the checked AST and the expression type map.
-The interpreter is the semantic reference: the backend must match it, not the
-other way around.
+The interpreter is the semantic reference. The VM runs the same checked program
+through the same runtime; the native backend must agree with both on the shared
+core. `tests/cli.rs` checks that agreement by running the same program through
+all four models and comparing exact output.
 
 ## Crates
 
@@ -25,64 +36,133 @@ other way around.
 | `morrow-diagnostics` | `Span`, `Diagnostic`, severity, source excerpt renderer |
 | `morrow-syntax` | lexer, AST, recursive-descent parser |
 | `morrow-semantics` | symbol collection, type resolution, checking, expression types |
-| `morrow-interpreter` | tree-walking evaluator, built-ins, test runner |
-| `morrow-cli` | command dispatch, project creation, rendering |
+| `morrow-interpreter` | tree-walking evaluator, built-ins, embedded assets, test runner |
+| `morrow-bytecode` | versioned image format, validation, checksum, fused container |
+| `morrow-vm` | image loading, compatibility checks, execution |
+| `morrow-native` | target table, C emitter, C toolchain driver, optimisation levels |
+| `morrow-cli` | command dispatch, build modes, project creation, rendering |
 
-There are no external dependencies. This keeps the build reproducible and makes
-the compiler easy to audit. Crates such as Cranelift will be added when the
-native backend starts.
+## One checked image, four models
 
-## Invariants
+### Interpreter
 
-1. **No unchecked execution.** The CLI never interprets a program with error
-   diagnostics.
-2. **Spans everywhere.** Every item, statement, expression, type and pattern
-   carries a byte span.
-3. **Types are values.** `Ty` is compared structurally; no string comparison is
-   used for type identity.
-4. **One error model.** A function declared `fn f(...) -> T throws E` has a
-   call of type `T`. Failure is a typed signal, checked against the caller's
-   `throws` set. `Result<T, E>` is a separate explicit value type; `?` unwraps
-   it and checks its errors. `catch` handles both a signal and an `Err` value.
+`morrow run file.morrow [args...]` parses, checks and evaluates the AST directly.
+It is the fastest path from an edit to a result and the reference for every
+semantic question. It also backs `morrow test`, `morrow doc` and `morrow audit`.
+
+### Bytecode and VM
+
+`morrow build --bytecode` encodes the checked program, the expression type table
+and any assets into a versioned image (`MBC1`). `morrow vm image.mbc` decodes it,
+checks the format version, length and FNV-1a checksum, validates structure, and
+executes it. The VM never parses source and never repeats type checking.
+
+The image is a **structured bytecode**: one typed instruction tree per function,
+not fixed-width stack instructions. This is a deliberate trade. It lets the VM
+and the interpreter share one evaluator, so they cannot drift while the language
+is still moving. A fixed-width lowering (with a verifier and a register or stack
+machine loop) is future work; the container, versioning, validation and
+compatibility rules are already stable enough to keep.
+
+The format is little-endian and uses fixed-width integers. The header holds a
+magic string, major and minor version, flags, checksum and payload length. The
+major version must match exactly; an older minor version is accepted, a newer
+one is rejected. Limits: 256 MiB payload, 64 MiB per asset, 4096 assets.
+
+### Native
+
+`morrow build file.morrow` emits C11, then drives the system C compiler
+(`cc`, `gcc`, `clang`, `<triple>-gcc`, or a path from `--cc` /
+`MORROW_CC_<TARGET>`). The result is a normal machine-code executable with no
+Morrow VM and no source file. `-O0`, `-O1`, `-O2`, `-O3`, `-Os` and `-Oz` map to
+the C compiler; `--target` selects one of the declared targets.
+
+The direct native tier covers a documented core: `Int`, `Float`, `Bool`, `Text`,
+functions, literal constants, bindings, assignment, checked integer arithmetic,
+comparison, `if`, `while`, range `for`, `break`, `continue`, `return`,
+`print`/`eprintln`/`panic`/`assert`, and interpolation. Anything outside that set
+is refused with `N001` and a pointer to `--fused`; it is never compiled with
+different behaviour.
+
+Why C: it is a stable, auditable target that exists almost everywhere and gives
+cross-compilation without writing an instruction selector per architecture. The
+cost is that code quality and target support follow the C compiler. A direct
+machine-code backend (Cranelift) is the next step, and the conformance suite is
+the contract it must meet.
+
+### Fused executable
+
+`morrow build --fused` writes the VM host executable with the checked image and
+its assets appended, then a 40-byte footer (payload length, checksum, base
+offset, magic). Running the result detects the footer and executes the payload;
+all command-line arguments go to the Morrow program. This is the LÖVE-style
+model: one file that runs without Morrow installed.
+
+The fused image is the same VM and the same `.mbc` payload as the standalone
+model, so there is no third execution engine. Trailing data is ignored by ELF,
+PE and Mach-O loaders; code signing on macOS would need the payload appended
+before signing, which this build does not do.
+
+## Shared contracts
+
+1. **No unchecked execution.** No model evaluates a program with error
+   diagnostics. `morrow build`, `morrow vm` and `morrow run` all check first.
+2. **One semantic reference.** The interpreter defines behaviour. The VM runs
+   the checked tree; the C backend must match the shared core.
+3. **Spans everywhere.** Every item, statement, expression, type and pattern
+   carries a byte span. Interpolation spans are shifted onto the source so a
+   parent and its first child never share a start offset.
+4. **One error model.** A function declared `fn f(...) -> T throws E` has a call
+   of type `T`. Failure is a typed signal, checked against the caller's `throws`
+   set. `Result<T, E>` is separate explicit data; `?` unwraps it and checks its
+   errors. `catch` handles both.
 5. **Authority is a parameter.** A capability can only be obtained from `main`'s
-   parameters. No library function can create one.
-6. **The interpreter is bounded.** 50 million evaluation steps, 512 nested
-   calls, and ranges are capped at ten million elements. These limits are safety
-   rails for untrusted input, not language semantics.
+   parameters. `Assets` is a read-only capability over embedded resources; it
+   cannot see the filesystem. No library function can create authority.
+6. **Bounded execution.** The shared runtime caps evaluation steps (50 million),
+   nested calls (512) and range length (10 million). These are safety rails for
+   untrusted input, not language semantics.
 
-## Checking
+## Checking and the type table
 
-The checker is two-phase:
+The checker is two-phase: register and resolve declarations, then check
+constants, defaults, contracts and bodies. Move checking is conservative (a
+non-`Copy` value passed by value is moved; a later read is `M010`). Write views
+require a mutable place (`M020`). Match exhaustiveness covers booleans, `Option`,
+`Result` and user enums.
 
-1. Register type names, resolve aliases, fill struct and enum fields, then build
-   every function and method signature.
-2. Check constants, field defaults, contracts, and every body.
+Expression types are recorded by the expression's **start byte offset**. That
+key is ambiguous for a parent and its first child (`a + b` and `a` both start at
+`a`), so the table is a hint for the interpreter's leading-dot variants and empty
+containers, and never the only source of truth. The native backend resolves
+types from bindings, signatures and operators, using the table only as a
+fallback.
 
-Move checking is conservative: a non-`Copy` value passed by value or bound by
-`let` is marked moved, and a later read is `M010`. Fields are not partially
-moved. Write views require a mutable place (`M020`). Match exhaustiveness is
-checked for booleans, `Option`, `Result` and user enums.
-
-Expression types are recorded in a map keyed by the expression's starting byte
-offset. The interpreter uses this map for leading-dot variants, which need the
-expected enum type, and for `List.new`/`Map.new` with empty values.
-
-## Interpreter
+## Runtime
 
 Values are owned trees (`Text`, `List`, `Map`, structs, records, enums).
 Assignment copies. `mut` parameters are passed by copy and written back to the
-caller's place after the call, including on error or early return. A place is
-resolved to a root binding plus field/index accessors; this is also how mutating
-built-in methods update a caller's container. `for mut item in list` uses the
-same mechanism: the element is written back after every pass, and a change to
-the collection's length is rejected at run time.
+caller's place after the call, including on error or early return. Control flow
+uses a private `Signal` type: `Error`, `Panic`, `Return`, `Break`, `Continue`.
+`defer` blocks are stored per scope and run in reverse order on every exit path.
 
-Control flow uses a private `Signal` type: `Error`, `Panic`, `Return`, `Break`,
-`Continue`. `defer` blocks are stored per scope and run in reverse order on
-every exit path.
+`Assets` values are read-only maps of names to bytes carried by the image. The
+interpreter and VM expose `exists`, `readText` and `entries` on the capability.
+
+## Dependencies
+
+The front end and runtime use no compiler framework. The syntax tree and type
+table derive `serde`; the image format uses `bincode` for a compact, versioned
+encoding. Those are the only external crates. The alternative — a hand-written encoder for the whole
+AST — was rejected because a format bug there is a correctness and security
+risk, while `serde` + `bincode` is widely audited and stable. Encoding is
+fixed-width little-endian; the header carries the format version, so a future
+lowering can replace the payload without ambiguity.
 
 ## CLI
 
-`morrow run` prints diagnostics to stderr and program output to stdout.
-Compile errors exit 1, panics exit 101, usage errors exit 2, success exits 0.
-`morrow test` runs each `@test` function in a fresh interpreter.
+`morrow run` prints diagnostics to stderr and program output to stdout. Compile
+errors exit 1, panics exit 101, usage errors exit 2, success exits 0.
+`morrow test` runs each `@test` function in a fresh interpreter. `morrow build`
+writes native, bytecode or fused output; `morrow vm` runs an image; `morrow
+target list` prints the target table and the compiler found for each entry.

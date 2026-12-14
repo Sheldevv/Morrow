@@ -5,8 +5,10 @@ effect polymorphism (§7.4) and the verifier (§7.7).
 
 **Implementation status.** The reference interpreter accepts capability
 parameters on `main` and implements `Fs` (`readText`, `writeText`, `exists`),
-`Args` (`len`, `get`) and `Clock` (`nowMillis`). `Rng`, `Net`, `Process`, `Dyn`
-and `Gpu` parameters are accepted by the checker but have no operations yet.
+`Args` (`len`, `get`), `Clock` (`nowMillis`) and `Assets` (`exists`,
+`readText`, `entries`; embedded resources only, never the filesystem). `Rng`,
+`Net`, `Process`, `Dyn` and `Gpu` parameters are accepted by the checker but
+have no operations yet.
 The effect set, profiles, policies and the verifier below are design-only. There
 is no `async` or `await` in Morrow; suspension is an effect, not syntax.
 The reference interpreter does not sandbox `Fs` paths: the root restriction in
@@ -78,6 +80,7 @@ at the program boundary. There is no constructor in safe code.
 | `Process` | spawning processes | **denied** | — |
 | `Dyn` | loading native plugins | denied | `Dyn.sandboxed(policy)` |
 | `Gpu` | GPU devices | denied | — |
+| `Assets` | read-only embedded build resources | **granted** | build-time only |
 | `Recover` | catching panics, `uncancellable` | denied | — |
 
 Philosophy, stated so it can be argued with: **secure defaults beat explicit
@@ -209,7 +212,7 @@ propagates through generics; every other effect is absorbed as "maybe"**. Failur
 is the exception on the other side: `throws E` is part of the function type
 ([02 §2.3](02-types.md#function-types), [04 E-12a](04-errors.md#function-types-carry-error-sets)),
 so error sets propagate precisely through function values. Generic functions over
-an error set are design-only in v0.2. It is a real limitation
+an error set are design-only in 0.3. It is a real limitation
 for `alloc`/`block`/`suspend`, not for errors. Full effect polymorphism (row variables and effect
 unification) is specified as future work in
 [22 §22.6](22-limitations.md#226-unresolved-decisions), with the risk that it makes

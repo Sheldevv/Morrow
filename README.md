@@ -8,11 +8,12 @@ mental model, and *one* toolchain — without a cliff between "the easy part" an
 "the real part".
 
 This repository holds the design specification **and a working reference
-toolchain**. The toolchain is v0.2: a real lexer, parser, type checker and
-interpreter that runs the current example programs. It is not the finished
-language; [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) states exactly
-what works and what does not. Every claim about performance in the specification
-is a *design argument*, not a measurement, and is labelled as such.
+toolchain**. The toolchain is v0.3: a real lexer, parser, type checker,
+interpreter, portable bytecode VM, native compiler and a fused distribution
+model. It is not the finished language;
+[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) states exactly what works
+and what does not. Every claim about performance in the specification is a
+*design argument*, not a measurement, and is labelled as such.
 
 ## Run it now
 
@@ -20,6 +21,7 @@ is a *design argument*, not a measurement, and is labelled as such.
 cargo build
 ./target/debug/morrow run examples/hello.morrow
 ./target/debug/morrow run examples/wordcount.morrow
+./target/debug/morrow run examples/args.morrow one two
 ./target/debug/morrow test examples/tests.morrow
 python3 tools/check_examples.py --historical
 
@@ -28,8 +30,10 @@ cd hello
 ../target/debug/morrow run
 ```
 
-Requirements: stable Rust (tested with 1.100.1). The workspace has no external
-dependencies.
+Requirements: stable Rust (tested with 1.100.1) and, for native builds, a C11
+compiler (`cc`, `gcc` or `clang`). The CLI, interpreter and VM use the Rust
+standard library; `serde` derives on the syntax tree and `bincode` encode the
+bytecode image, and there are no other external crates.
 
 ```morrow
 fn main() {
@@ -40,12 +44,48 @@ fn main() {
 Implemented: lexer, parser, type checker, typed failure propagation, explicit
 `Result`, copy semantics, capabilities, methods, closures, patterns, `defer`,
 `List`/`Map`, immutable and `for mut` iteration, a first-class `Json` type, `Fs`
-file access, a test runner and a CLI. Not implemented yet: native code
-generation, copy-on-write storage, regions, traits, user generics, modules,
-concurrency, GC, FFI and lazy iterators. The interpreter is the semantic
-reference; there is no hidden native backend.
+file access, embedded assets, a test runner and a CLI. Also implemented: four
+execution models that share the front end and semantic reference.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) and [DECISIONS.md](DECISIONS.md).
+Not implemented yet: copy-on-write storage, regions, traits, user generic
+functions, modules, concurrency, GC, FFI, lazy iterators, a fixed-width bytecode
+lowering, and native code for aggregates. The native backend covers the scalar
+core and refuses the rest with `N001`; the fused model runs the full language.
+[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) is the exact matrix.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md), [spec/25](spec/25-execution-models.md)
+and [DECISIONS.md](DECISIONS.md).
+
+## Four ways to run one program
+
+```bash
+# 1. Interpret the source.
+morrow run app.morrow one two
+
+# 2. Compile to a native executable (C11 backend, -O0 .. -Oz, --target).
+morrow build app.morrow -O2 -o app
+./app one two
+
+# 3. Compile to a portable bytecode image and run it in the Morrow VM.
+morrow build --bytecode app.morrow -o app.mbc
+morrow vm app.mbc one two
+
+# 4. Fuse the VM and the image into one self-contained executable.
+morrow build --fused app.morrow --assets assets -o app
+./app one two
+```
+
+All four share the lexer, parser, checker, diagnostics and runtime. The
+interpreter is the semantic reference. `examples/models.morrow` runs through all
+four and is checked for identical output in the test suite. The native tier
+covers a documented core and refuses unsupported constructs with a clear error;
+the fused tier runs the whole language.
+
+The bytecode container is versioned (`MBC1`), checksummed and validated before
+execution. A fused executable is the VM host plus that same image and its
+assets, detected through a footer. See
+[spec/25-execution-models.md](spec/25-execution-models.md) for the format,
+compatibility rules, target table and limits.
 
 ## Syntax and data design
 
@@ -54,7 +94,9 @@ syntax is implemented: `[1, 2, 3]` for lists, `{ name: "Ada", age: 36 }` for
 records, `map { "ada": 36 }` for maps, a first-class `Json` type, `view T` for
 read views, `T?` for `Option<T>`, `0..n`/`0..=n` ranges and the `|>` pipeline.
 Type syntax also accepts `T[]` for `List<T>`, `T[N]` for a fixed array and
-`{K: V}` for `Map<K, V>`.
+`{K: V}` for `Map<K, V>`. A braced record type is written as `type Name = { ... }`;
+in a signature, braces are always a map type (see `DECISIONS.md` D26 for the
+one-field spelling rule).
 
 [examples/](examples) uses the redesigned syntax and runs; its
 exact output is checked through [examples/manifest.tsv](examples/manifest.tsv).
@@ -153,7 +195,7 @@ fn parseHeader(raw: view [u8]) -> Header? {
 
 No allocation, no bounds check that survives optimisation, no runtime, no
 garbage collector, no hidden exception table. Same language. The layout and
-byte-conversion APIs in this snippet are likewise design-only in v0.2; see
+byte-conversion APIs in this snippet are likewise design-only; see
 [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
 
 ---
@@ -180,7 +222,7 @@ byte-conversion APIs in this snippet are likewise design-only in v0.2; see
 | 14 | [Standard library](spec/14-stdlib.md) | The four tiers and what belongs in each |
 | 15 | [Tooling](spec/15-tooling.md) | CLI, LSP, debugger, and what a good error looks like |
 | 16 | [Performance strategy](spec/16-performance.md) | Cost model, optimisation plan, honest comparisons |
-| 17 | [Code examples](spec/17-examples.md) | Twenty-three programs (three are package-API sketches) |
+| 17 | [Code examples](spec/17-examples.md) | Runnable examples and design sketches |
 | 18 | [Progressive control](spec/18-progressive.md) | One word-frequency task at three levels |
 | 19 | [Learning Morrow](spec/19-learning.md) | Curriculum, terminology, teaching order |
 | 20 | [Evolution and compatibility](spec/20-evolution.md) | Editions, semver, governance, ABIs |
@@ -188,13 +230,14 @@ byte-conversion APIs in this snippet are likewise design-only in v0.2; see
 | 22 | [Known limitations](spec/22-limitations.md) | What Morrow is bad at, and what is unresolved |
 | 23 | [Roadmap](spec/23-roadmap.md) | Phases, staffing, risk register |
 | 24 | [Evaluation](spec/24-evaluation.md) | Honest scores against the thirteen criteria |
+| 25 | [Execution models](spec/25-execution-models.md) | Interpreter, native, bytecode VM, fused images, conformance |
 
 ---
 
 ## Status and conventions
 
 - **Normative** statements use MUST / MUST NOT / SHOULD in the RFC sense.
-  Chapters 01–07 and the grammar are normative for v0.2.
+  Chapters 01–07 and the grammar are normative for the current 0.3 line.
 - **Design sketch** marks APIs and mechanisms that are specified in shape but
   not in full detail (most of the standard library and all of the graphics,
   GUI and GPU surface).

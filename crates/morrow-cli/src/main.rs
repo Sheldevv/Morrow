@@ -1,20 +1,39 @@
 //! `morrow` — the Morrow command-line tool.
 //!
+//! One driver for four execution models: interpret source, build a native
+//! executable, build a portable bytecode image for the VM, or fuse the VM and
+//! the image into one distributable file.
+//!
 //! Commands that are not implemented say so and exit with status 2. They never
 //! pretend to succeed.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use morrow_cli::{
-    analyze, execute, execute_tests, project_template, read_source, resolve_main_path,
-    HELLO_TEMPLATE,
+    analyze, bytecode_image, collect_assets, current_executable_has_fused_footer,
+    current_fused_payload, execute, execute_tests, fuse_current_executable, human_size,
+    project_template, read_source, resolve_main_path, write_executable, Analysis, HELLO_TEMPLATE,
 };
+use morrow_diagnostics::render_all;
 use morrow_syntax::{Expr, ExprKind, ItemKind, StmtKind};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() -> ExitCode {
+    // A fused executable is this same binary with a payload appended. Detect it
+    // before command dispatch so a distributed program needs no arguments.
+    if let Some(payload) = current_fused_payload() {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        return run_image(&payload, args);
+    }
+    if current_executable_has_fused_footer() {
+        eprintln!(
+            "morrow: this fused executable is corrupt: its payload does not match the footer"
+        );
+        return ExitCode::from(1);
+    }
+
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let Some(command) = arguments.first().map(String::as_str) else {
         print_help();
@@ -32,17 +51,20 @@ fn main() -> ExitCode {
         "new" => command_new(arguments.get(1).map(String::as_str)),
         "init" => command_init(),
         "run" => command_run(&arguments[1..]),
+        "build" => command_build(&arguments[1..]),
+        "vm" => command_vm(&arguments[1..]),
+        "target" => command_target(&arguments[1..]),
         "check" => command_check(&arguments[1..]),
         "test" => command_test(&arguments[1..]),
         "clean" => {
-            println!("nothing to clean: this version has no build cache");
+            println!("nothing to clean: builds are written where you ask, with no build cache");
             ExitCode::SUCCESS
         }
         "doc" => command_doc(&arguments[1..]),
         "audit" => command_audit(&arguments[1..]),
         "fmt" | "lint" | "repl" | "add" | "remove" | "update" => {
             eprintln!(
-                "morrow {command}: not implemented yet. This version implements new, init, run, check, test, doc, audit and clean."
+                "morrow {command}: not implemented yet. This version implements new, init, run, build, vm, target, check, test, doc, audit and clean."
             );
             ExitCode::from(2)
         }
@@ -57,18 +79,32 @@ fn main() -> ExitCode {
 fn print_help() {
     println!(
         "morrow {VERSION}\n\
-         One language. One semantics. Three levels of proof.\n\n\
+         One language. One semantics. Four execution models.\n\n\
          Usage: morrow <command> [options]\n\n\
          Commands:\n\
            new NAME        create a project in ./NAME\n\
            init            create a project in the current directory\n\
-           run [FILE]      check and execute (default: src/main.morrow)\n\
+           run [FILE] [ARGS...]  check and execute (default: src/main.morrow)\n\
+           build [FILE]    build a native executable (default)\n\
+           build --bytecode [FILE]  build a portable .mbc image\n\
+           build --fused [FILE]     fuse the VM and image into one executable\n\
+           vm FILE [ARGS...]  run a bytecode image through the Morrow VM\n\
+           target list      list native targets and available compilers\n\
            check [FILE]    parse and type-check only\n\
            test [FILE]     run every @test function\n\
            doc [FILE]      list public declarations\n\
            audit [FILE]    report capabilities and unsafe blocks\n\
-           clean           remove build output (none yet)\n\
-           version         print the version\n\
+           clean           report that there is no build cache\n\
+           version         print the version\n\n\
+         Build options:\n\
+           -o, --output PATH   output path\n\
+           --release           -O2 (same as -O2)\n\
+           -O0 -O1 -O2 -O3 -Os -Oz   optimisation level (default -O0)\n\
+           --target NAME       native target (see `morrow target list`)\n\
+           --cc PATH           C compiler for the native backend\n\
+           --emit-c PATH       keep the generated C source\n\
+           --asset PATH        embed one asset (repeatable; fused/bytecode)\n\
+           --assets DIR        embed a directory tree (repeatable; fused/bytecode)\n\n\
          Not implemented yet: fmt, lint, repl, add, remove, update.\n\n\
          Exit codes: 0 success, 1 compile/runtime failure, 2 usage error."
     );
@@ -129,6 +165,18 @@ fn create_project(directory: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn load(path: &str) -> Result<(String, Analysis), ExitCode> {
+    let source = match read_source(path) {
+        Ok(source) => source,
+        Err(error) => {
+            eprintln!("morrow: {error}");
+            return Err(ExitCode::from(2));
+        }
+    };
+    let analysis = analyze(&source);
+    Ok((source, analysis))
+}
+
 fn command_run(arguments: &[String]) -> ExitCode {
     let mut path: Option<&str> = None;
     let mut program_args = Vec::new();
@@ -141,8 +189,9 @@ fn command_run(arguments: &[String]) -> ExitCode {
         } else if path.is_none() {
             path = Some(argument.as_str());
         } else {
-            eprintln!("morrow run: unexpected argument `{argument}`");
-            return ExitCode::from(2);
+            // Everything after the input file belongs to the program. This is
+            // what `morrow run app.morrow one two` must mean for a script.
+            program_args.push(argument.clone());
         }
     }
     let path = match resolve_main_path(path) {
@@ -152,14 +201,10 @@ fn command_run(arguments: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let source = match read_source(&path) {
-        Ok(source) => source,
-        Err(error) => {
-            eprintln!("morrow run: {error}");
-            return ExitCode::from(2);
-        }
+    let (source, analysis) = match load(&path) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
     };
-    let analysis = analyze(&source);
     if analysis.has_errors() {
         eprint!("{}", analysis.render(&path, &source));
         return ExitCode::from(1);
@@ -173,6 +218,366 @@ fn command_run(arguments: &[String]) -> ExitCode {
     ExitCode::from(result.exit_code.clamp(0, 255) as u8)
 }
 
+fn run_image(payload: &[u8], args: Vec<String>) -> ExitCode {
+    match morrow_vm::run_image(payload, args) {
+        Ok(result) => {
+            print!("{}", result.stdout);
+            eprint!("{}", result.stderr);
+            ExitCode::from(result.exit_code.clamp(0, 255) as u8)
+        }
+        Err(error) => {
+            eprintln!("morrow vm: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BuildMode {
+    Native,
+    Bytecode,
+    Fused,
+}
+
+fn command_build(arguments: &[String]) -> ExitCode {
+    let mut path: Option<String> = None;
+    let mut output: Option<PathBuf> = None;
+    let mut mode = BuildMode::Native;
+    let mut optimize: Option<morrow_native::OptLevel> = None;
+    let mut release = false;
+    let mut target_name = "host".to_string();
+    let mut cc: Option<String> = None;
+    let mut emit_c: Option<PathBuf> = None;
+    let mut asset_files: Vec<String> = Vec::new();
+    let mut asset_directories: Vec<String> = Vec::new();
+    let mut mode_explicit = false;
+
+    let mut index = 0;
+    while index < arguments.len() {
+        let argument = arguments[index].as_str();
+        match argument {
+            "-o" | "--output" => {
+                index += 1;
+                let Some(value) = arguments.get(index) else {
+                    return usage("morrow build: --output needs a path");
+                };
+                output = Some(PathBuf::from(value));
+            }
+            "--bytecode" => {
+                if mode_explicit && mode != BuildMode::Bytecode {
+                    return usage("morrow build: choose only one of --bytecode and --fused");
+                }
+                mode = BuildMode::Bytecode;
+                mode_explicit = true;
+            }
+            "--fused" => {
+                if mode_explicit && mode != BuildMode::Fused {
+                    return usage("morrow build: choose only one of --bytecode and --fused");
+                }
+                mode = BuildMode::Fused;
+                mode_explicit = true;
+            }
+            "--native" => {
+                if mode_explicit && mode != BuildMode::Native {
+                    return usage("morrow build: choose only one build mode");
+                }
+                mode = BuildMode::Native;
+                mode_explicit = true;
+            }
+            "--release" => release = true,
+            "--opt" => {
+                index += 1;
+                let Some(value) = arguments.get(index) else {
+                    return usage("morrow build: --opt needs 0, 1, 2, 3, s or z");
+                };
+                let Some(level) = morrow_native::OptLevel::parse(value) else {
+                    return usage("morrow build: --opt needs 0, 1, 2, 3, s or z");
+                };
+                optimize = Some(level);
+            }
+            "--target" => {
+                index += 1;
+                let Some(value) = arguments.get(index) else {
+                    return usage("morrow build: --target needs a target name");
+                };
+                target_name = value.clone();
+            }
+            "--cc" => {
+                index += 1;
+                let Some(value) = arguments.get(index) else {
+                    return usage("morrow build: --cc needs a compiler path");
+                };
+                cc = Some(value.clone());
+            }
+            "--emit-c" => {
+                index += 1;
+                let Some(value) = arguments.get(index) else {
+                    return usage("morrow build: --emit-c needs a path");
+                };
+                emit_c = Some(PathBuf::from(value));
+            }
+            "--asset" => {
+                index += 1;
+                let Some(value) = arguments.get(index) else {
+                    return usage("morrow build: --asset needs a file");
+                };
+                asset_files.push(value.clone());
+            }
+            "--assets" => {
+                index += 1;
+                let Some(value) = arguments.get(index) else {
+                    return usage("morrow build: --assets needs a directory");
+                };
+                asset_directories.push(value.clone());
+            }
+            other if other.starts_with("-O") && other.len() > 2 => {
+                let Some(level) = morrow_native::OptLevel::parse(&other[2..]) else {
+                    return usage(
+                        "morrow build: optimisation levels are -O0, -O1, -O2, -O3, -Os and -Oz",
+                    );
+                };
+                optimize = Some(level);
+            }
+            other if other.starts_with('-') => {
+                eprintln!("morrow build: unknown option `{other}`");
+                return ExitCode::from(2);
+            }
+            value => {
+                if path.is_some() {
+                    return usage("morrow build: pass one input file");
+                }
+                path = Some(value.to_string());
+            }
+        }
+        index += 1;
+    }
+
+    let optimize = optimize.unwrap_or(if release {
+        morrow_native::OptLevel::O2
+    } else {
+        morrow_native::OptLevel::O0
+    });
+
+    let path = match resolve_main_path(path.as_deref()) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("morrow build: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let (source, analysis) = match load(&path) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
+    };
+    if analysis.has_errors() {
+        eprint!("{}", analysis.render(&path, &source));
+        return ExitCode::from(1);
+    }
+    if !analysis.diagnostics.is_empty() {
+        eprint!("{}", analysis.render(&path, &source));
+    }
+
+    if mode == BuildMode::Native {
+        if !asset_files.is_empty() || !asset_directories.is_empty() {
+            eprintln!("morrow build: native builds do not embed assets; use --fused or --bytecode");
+            return ExitCode::from(2);
+        }
+        let output = output.unwrap_or_else(|| {
+            let stem = morrow_native::output_name(Path::new(&path));
+            PathBuf::from(stem)
+        });
+        let Some(target) = morrow_native::resolve(&target_name) else {
+            eprintln!("morrow build: unknown target `{target_name}`; run `morrow target list`");
+            return ExitCode::from(2);
+        };
+        let options = morrow_native::BuildOptions {
+            output: output.clone(),
+            optimize,
+            target,
+            cc,
+            emit_c,
+        };
+        return match morrow_native::build(&analysis.program, &analysis.types, &options) {
+            Ok(report) => {
+                println!(
+                    "built native executable `{}` ({}, {}) with {}",
+                    report.output.display(),
+                    options.target.name,
+                    optimize.flag(),
+                    report.compiler
+                );
+                if let Some(c_source) = &report.c_source {
+                    println!("kept C source at `{}`", c_source.display());
+                }
+                ExitCode::SUCCESS
+            }
+            Err(morrow_native::NativeError::Diagnostics(diagnostics)) => {
+                eprint!("{}", render_all(&path, &source, &diagnostics));
+                ExitCode::from(1)
+            }
+            Err(error) => {
+                eprintln!("morrow build: {error}");
+                ExitCode::from(1)
+            }
+        };
+    }
+
+    if cc.is_some() || emit_c.is_some() {
+        eprintln!("morrow build: --cc and --emit-c apply to native builds only");
+        return ExitCode::from(2);
+    }
+    if target_name != "host" {
+        eprintln!("morrow build: bytecode is target independent; drop --target");
+        return ExitCode::from(2);
+    }
+    let assets = match collect_assets(&asset_files, &asset_directories) {
+        Ok(assets) => assets,
+        Err(error) => {
+            eprintln!("morrow build: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let payload = match bytecode_image(
+        &path,
+        source.len(),
+        &analysis.program,
+        &analysis.types,
+        assets,
+    ) {
+        Ok(payload) => payload,
+        Err(error) => {
+            eprintln!("morrow build: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let (output, description) = if mode == BuildMode::Bytecode {
+        let output = output.unwrap_or_else(|| {
+            let stem = morrow_native::output_name(Path::new(&path));
+            PathBuf::from(format!("{stem}.mbc"))
+        });
+        (output, "bytecode image")
+    } else {
+        let output = output.unwrap_or_else(|| {
+            let stem = morrow_native::output_name(Path::new(&path));
+            PathBuf::from(stem)
+        });
+        (output, "fused executable")
+    };
+    let bytes = if mode == BuildMode::Bytecode {
+        payload.clone()
+    } else {
+        match fuse_current_executable(&payload) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                eprintln!("morrow build: {error}");
+                return ExitCode::from(1);
+            }
+        }
+    };
+    if let Some(parent) = output.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(error) = std::fs::create_dir_all(parent) {
+                eprintln!(
+                    "morrow build: cannot create `{}`: {error}",
+                    parent.display()
+                );
+                return ExitCode::from(1);
+            }
+        }
+    }
+    if mode == BuildMode::Fused {
+        if let Err(error) = write_executable(&output, &bytes) {
+            eprintln!("morrow build: {error}");
+            return ExitCode::from(1);
+        }
+    } else if let Err(error) = std::fs::write(&output, &bytes) {
+        eprintln!("morrow build: cannot write `{}`: {error}", output.display());
+        return ExitCode::from(1);
+    }
+    println!(
+        "built {description} `{}` ({} payload{})",
+        output.display(),
+        human_size(payload.len()),
+        if mode == BuildMode::Bytecode {
+            format!(
+                ", format {}.{}",
+                morrow_bytecode::FORMAT_MAJOR,
+                morrow_bytecode::FORMAT_MINOR
+            )
+        } else {
+            String::new()
+        }
+    );
+    ExitCode::SUCCESS
+}
+
+fn command_vm(arguments: &[String]) -> ExitCode {
+    let Some(path) = arguments.first() else {
+        eprintln!("morrow vm: need a `.mbc` file");
+        return ExitCode::from(2);
+    };
+    let limit = morrow_bytecode::MAX_PAYLOAD + morrow_bytecode::HEADER_LEN;
+    if let Ok(metadata) = std::fs::metadata(path) {
+        if metadata.len() > limit as u64 {
+            eprintln!(
+                "morrow vm: `{path}` is {} bytes, above the {}-byte image limit",
+                metadata.len(),
+                limit
+            );
+            return ExitCode::from(1);
+        }
+    }
+    let image = match std::fs::read(path) {
+        Ok(image) => image,
+        Err(error) => {
+            eprintln!("morrow vm: cannot read `{path}`: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let mut args = Vec::new();
+    for argument in &arguments[1..] {
+        if argument == "--" && args.is_empty() {
+            continue;
+        }
+        args.push(argument.clone());
+    }
+    run_image(&image, args)
+}
+
+fn command_target(arguments: &[String]) -> ExitCode {
+    match arguments.first().map(String::as_str) {
+        None | Some("list") => {
+            print!("{}", morrow_native::target::describe());
+            ExitCode::SUCCESS
+        }
+        Some("show") => {
+            let Some(name) = arguments.get(1) else {
+                eprintln!("morrow target show: need a target name");
+                return ExitCode::from(2);
+            };
+            let Some(target) = morrow_native::resolve(name) else {
+                eprintln!("morrow target show: unknown target `{name}`");
+                return ExitCode::from(2);
+            };
+            println!("target:     {}", target.name);
+            println!("triple:     {}", target.triple);
+            println!("arch:       {}", target.architecture);
+            println!("os:         {}", target.os);
+            println!("note:       {}", target.note);
+            println!("compiler:   {}", target.cc_env());
+            match morrow_native::find_compiler(&target, None) {
+                Some(compiler) => println!("available:  {}", compiler.description),
+                None => println!("available:  no (install a cross compiler or pass --cc)"),
+            }
+            ExitCode::SUCCESS
+        }
+        Some(other) => {
+            eprintln!("morrow target: unknown subcommand `{other}` (try `list`)");
+            ExitCode::from(2)
+        }
+    }
+}
+
 fn command_check(arguments: &[String]) -> ExitCode {
     let path = match resolve_main_path(arguments.first().map(String::as_str)) {
         Ok(path) => path,
@@ -181,14 +586,10 @@ fn command_check(arguments: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let source = match read_source(&path) {
-        Ok(source) => source,
-        Err(error) => {
-            eprintln!("morrow check: {error}");
-            return ExitCode::from(2);
-        }
+    let (source, analysis) = match load(&path) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
     };
-    let analysis = analyze(&source);
     if !analysis.diagnostics.is_empty() {
         eprint!("{}", analysis.render(&path, &source));
     }
@@ -208,14 +609,10 @@ fn command_test(arguments: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let source = match read_source(&path) {
-        Ok(source) => source,
-        Err(error) => {
-            eprintln!("morrow test: {error}");
-            return ExitCode::from(2);
-        }
+    let (source, analysis) = match load(&path) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
     };
-    let analysis = analyze(&source);
     if analysis.has_errors() {
         eprint!("{}", analysis.render(&path, &source));
         return ExitCode::from(1);
@@ -258,14 +655,10 @@ fn command_doc(arguments: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let source = match read_source(&path) {
-        Ok(source) => source,
-        Err(error) => {
-            eprintln!("morrow doc: {error}");
-            return ExitCode::from(2);
-        }
+    let (source, analysis) = match load(&path) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
     };
-    let analysis = analyze(&source);
     if analysis.has_errors() {
         eprint!("{}", analysis.render(&path, &source));
         return ExitCode::from(1);
@@ -299,14 +692,10 @@ fn command_audit(arguments: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let source = match read_source(&path) {
-        Ok(source) => source,
-        Err(error) => {
-            eprintln!("morrow audit: {error}");
-            return ExitCode::from(2);
-        }
+    let (source, analysis) = match load(&path) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
     };
-    let analysis = analyze(&source);
     if analysis.has_errors() {
         eprint!("{}", analysis.render(&path, &source));
         return ExitCode::from(1);
@@ -401,4 +790,9 @@ fn count_unsafe_expr(expr: &Expr) -> usize {
         ExprKind::Binary { left, right, .. } => count_unsafe_expr(left) + count_unsafe_expr(right),
         _ => 0,
     }
+}
+
+fn usage(message: &str) -> ExitCode {
+    eprintln!("{message}");
+    ExitCode::from(2)
 }

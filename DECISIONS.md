@@ -96,11 +96,18 @@ A `@test` function takes no parameters and is run by `morrow test` in a fresh
 interpreter. A file with tests and no `main` is valid for `morrow test`; it is
 not a runnable program.
 
-## D14 — Native execution is not claimed
+## D14 — Native execution is real, through C11, for a documented core
 
-No native code generator exists yet. `morrow run` executes the interpreter.
-There is no executable that pretends to be native. Cranelift is the next
-milestone.
+`morrow build FILE` emits C11 and drives the system C compiler, producing a
+standalone machine-code executable. The backend is not a packaging wrapper: the
+program's functions, control flow and arithmetic are lowered to C, and the
+generated code carries a small runtime for text, checked integers and printing.
+The direct tier covers the scalar core (Int, Float, Bool, Text, functions,
+bindings, control flow, ranges, print and assertions). Everything else is
+refused with `N001` and a pointer to the fused model; it is never silently
+compiled with different semantics. C was chosen over a direct instruction
+selector because it is portable, auditable and available on nearly every target;
+Cranelift remains the planned second native backend. See `spec/25`.
 
 ## D15 — Alias checking is syntactic
 
@@ -225,3 +232,65 @@ convention). A type-looking first entry selects a map alias, so
 type positions, braces always start a map type. A fixed-array length is a
 non-negative integer literal in v0.2; named constant lengths are rejected with
 `P0007`.
+
+## D27 — Bytecode is a structured checked tree in v0.3
+
+The image contains the checked program as a typed instruction tree, its type
+table and its assets, not fixed-width stack or register instructions. This lets
+the VM reuse the reference evaluator, so records, enums, closures, JSON and the
+error model behave identically in the interpreter and the VM on day one. The
+container, checksum, validation and version policy are stable; a fixed-width
+lowering is planned and must pass the same conformance suite. Calling the image
+"bytecode" is accurate for a portable encoded instruction stream, but this
+decision records its present shape so nothing overclaims.
+
+## D28 — A fused executable is the VM host plus a payload footer
+
+`morrow build --fused` copies the running `morrow` executable and appends the
+bytecode image, then a 40-byte footer with the payload length, checksum, base
+offset and `MORROW-FUSED-1` magic. On startup the host checks the footer and
+checksum and, if valid, runs the payload with its own arguments. ELF, PE and
+Mach-O loaders ignore trailing bytes. The format gives one-file distribution
+without a third execution engine, at the cost of the host's size. It is not a
+signature; macOS signing must happen after the payload is appended. See
+`spec/25` X-11 to X-14.
+
+## D29 — Embedded resources are a read-only capability
+
+`Assets` is a capability like `Fs`, supplied only to `main`. A build embeds
+files with `--asset` or `--assets`; the capability exposes `exists`,
+`readText` and `entries`, and never touches the filesystem. Asset names are
+relative and normalised; absolute names, `..` segments and NUL bytes are
+rejected when the image is validated. This keeps a fused program self-contained
+without widening its authority.
+
+## D30 — The native tier refuses rather than guesses
+
+When the native backend meets a construct outside its documented core, it emits
+`N001` with the construct's span, the reason, and a pointer to
+`morrow build --fused`, and writes no output executable. A partial backend that
+compiled the rest approximately would violate the one-semantics rule and would
+be harder to detect than a refusal. Coverage grows only when a conformance test
+proves the new construct matches the interpreter.
+
+## D31 — serde and bincode are the image encoding
+
+The front end has no compiler framework. Its only external dependency is
+`serde`, whose derives let the syntax tree and type table be encoded; the image
+payload uses `serde` + `bincode` with fixed-width little-endian encoding and an
+explicit format version. The interpreter and VM use the standard library. A hand-written encoder for the whole AST was rejected: a format
+bug there is a correctness and security risk, and the crates are widely audited.
+The header, not the encoding library, is the compatibility contract. Encoding is
+deterministic: no timestamps, and the type table is a sorted map so hash-map
+order cannot leak into an image. The payload is the encoded checked tree, so an
+AST schema change requires a format version bump; the container is stable, but
+the node schema is not frozen.
+
+## D32 — Native float text matches the interpreter, not printf
+
+Generated C follows the interpreter's `Float` display rule. A whole value uses
+`%.1f`, which prints the exact binary value with one decimal, as
+`format!("{value:.1}")` does. Any other value uses the shortest decimal that
+round-trips, expanded to plain notation without an exponent, as `Display` does.
+Using `%g` directly would print `1e+300` where Morrow prints the expanded digits.
+A native test covers very large, very small, fractional and whole values.

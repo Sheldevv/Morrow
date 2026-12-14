@@ -1,0 +1,25 @@
+// One program for the conformance suite: it uses only the shared core, so the
+// interpreter, the bytecode VM, the fused executable and the native backend
+// must print exactly the same lines.
+fn step(value: Int) -> Int {
+    if value % 3 == 0 {
+        return value * 2
+    }
+    return value + 1
+}
+
+fn main() {
+    var total = 0
+    for i in 1..=5 {
+        total += step(i)
+    }
+    print("total {total}")
+
+    // Checked arithmetic, float formatting and text concatenation.
+    let ratio = 3.5 / 2.0
+    print("ratio {ratio}")
+    let word = "join"
+    print("text {word}")
+    print(7 / 2)
+    print(!false)
+}

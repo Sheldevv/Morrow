@@ -1,18 +1,22 @@
 # 17 — Code examples
 
 Status: **illustrative**. Chapters 01–08 define the language; this chapter shows
-how it reads in practice. The reference implementation is the interpreter in
-`crates/morrow-interpreter`; it supports the core syntax and data system but not
-traits, monomorphised generic functions, `comptime`, `@derive`, regions, `spawn`,
-FFI or the package APIs below.
+how it reads in practice. All four execution models use the reference checker
+in `crates/morrow-semantics`; the interpreter is the semantic reference. The
+toolchain supports the core syntax and data system but not traits,
+monomorphised generic functions, `comptime`, `@derive`, regions, `spawn`, FFI or
+the package APIs below.
 
-**Classification.** A block marked **Current v0.2** is valid for the reference
+**Classification.** A block marked **Current v0.3** is valid for the reference
 toolchain in this repository. A block without that mark is an **illustrative
 design sketch** or an **API sketch**, not an executable example, even when parts
-of it are valid today. The 27 current executable programs are listed in
-[`examples/manifest.tsv`](../examples/manifest.tsv) and run by
-`python3 tools/check_examples.py`; this chapter does not claim that all of its
-blocks run.
+of it are valid today. The 29 current programs are in `examples/`; all 29 are
+listed in [`examples/manifest.tsv`](../examples/manifest.tsv); 28 run with
+expected output and `python3 tools/check_examples.py` checks them.
+`examples/models.morrow` is the shared-core conformance program.
+`examples/assets.morrow` is type-checked there and built with an embedded asset
+in the CLI tests. This
+chapter does not claim that all of its blocks run.
 
 All Morrow blocks are checked by `tools/check_spec.py` for forbidden constructs
 (`&mut`, `impl`, `async`/`await`, `Vec`, `String`, `::`, `pub struct`, semicolons)
@@ -24,8 +28,8 @@ Two conventions used throughout:
 - Views are created by the compiler at call boundaries, so no `&` appears at a
   call site. `f(x)` passes a read view if `f` takes `view T`, and a write view if it
   takes `mut T`.
-- Capabilities (`Fs`, `Net`, `Clock`, `Args`, `Dyn`) are `Copy` handles passed by
-  value. Copying a handle copies permission, not authority beyond its scope.
+- Capabilities (`Fs`, `Net`, `Clock`, `Args`, `Dyn`, `Assets`) are `Copy` handles
+  passed by value. Copying a handle copies permission, not authority beyond its scope.
 
 ---
 
@@ -37,7 +41,7 @@ Two conventions used throughout:
 
 ## 17.1 Hello, world
 
-**Current v0.2** (the same program as `examples/hello.morrow`).
+**Current v0.3** (the same program as `examples/hello.morrow`).
 
 ```morrow
 fn main() {
@@ -138,7 +142,7 @@ annotation. A closure that stored or returned `threshold` would need `move`.
 
 ## 17.5 Collections
 
-**Design sketch.** `Set`, `Deque` and `Map.update` are not in v0.2. `Map.keys()`
+**Design sketch.** `Set`, `Deque` and `Map.update` are not in 0.3. `Map.keys()`
 and `Map.entries()` are eager `List` results, so no `.collect()` is written.
 
 ```morrow
@@ -522,8 +526,8 @@ URL is checked against the grant, not against a global allow-list.
 
 ## 17.14 Async programming
 
-**Design sketch.** `scope`, `spawn`, `Task` and `withDeadline` are not in v0.2.
-Their collection step is eager in v0.2: `urls.map(...)` already returns a
+**Design sketch.** `scope`, `spawn`, `Task` and `withDeadline` are not in 0.3.
+Their collection step is eager in 0.3: `urls.map(...)` already returns a
 `List`, so no `.collect()` is written.
 
 There is no `async` or `await`: suspension is an inferred effect, and structured
@@ -821,7 +825,7 @@ exactly why arenas are fast.
 ## 17.20 Compile-time programming
 
 **Design sketch.** `comptime`, `@derive`, lazy range adapters and `.collect()`
-are not in v0.2; a range has no `filter` method there.
+are not in 0.3; a range has no `filter` method there.
 
 ```morrow
 comptime fn isPrime(n: Int) -> Bool {

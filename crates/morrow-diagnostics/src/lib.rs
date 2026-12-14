@@ -4,10 +4,13 @@
 //! renderer prints one line per diagnostic plus a source excerpt. The same
 //! renderer is used by `morrow check`, `morrow run` and `morrow test`.
 
+use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
 /// A half-open byte range in one source file.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub struct Span {
     pub start: usize,
     pub end: usize,

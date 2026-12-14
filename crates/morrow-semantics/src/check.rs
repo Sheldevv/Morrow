@@ -1905,14 +1905,11 @@ impl<'a> Checker<'a> {
 
     fn check_expr_inner(&mut self, expr: &Expr, expected: Option<&Ty>) -> Ty {
         match &expr.kind {
-            ExprKind::Int(value) => {
-                if matches!(expected, Some(Ty::Float)) {
-                    let _ = value;
-                    Ty::Float
-                } else {
-                    Ty::Int
-                }
-            }
+            // Morrow has no implicit numeric conversion, including for
+            // literals: an `Int` literal stays `Int` even where a `Float` is
+            // expected, and `expect` reports the mismatch. Otherwise the
+            // recorded type and the runtime value would disagree.
+            ExprKind::Int(_) => Ty::Int,
             ExprKind::Float(_) => Ty::Float,
             ExprKind::Bool(_) => Ty::Bool,
             ExprKind::Char(_) => Ty::Char,
@@ -2567,13 +2564,13 @@ impl<'a> Checker<'a> {
             }
             BinOp::Eq | BinOp::NotEq => {
                 let left_ty = self.check_expr(left, None);
-                let right_ty = self.check_expr(right, Some(&left_ty));
+                let right_ty = self.check_expr(right, None);
                 self.expect(&right_ty, &left_ty, right.span);
                 Ty::Bool
             }
             BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq => {
                 let left_ty = self.check_expr(left, None);
-                let right_ty = self.check_expr(right, Some(&left_ty));
+                let right_ty = self.check_expr(right, None);
                 self.expect(&right_ty, &left_ty, right.span);
                 if !left_ty.is_ordered() {
                     self.error("T030", format!("`{left_ty}` cannot be ordered"), span);
@@ -2582,7 +2579,7 @@ impl<'a> Checker<'a> {
             }
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                 let left_ty = self.check_expr(left, None);
-                let right_ty = self.check_expr(right, Some(&left_ty));
+                let right_ty = self.check_expr(right, None);
                 self.expect(&right_ty, &left_ty, right.span);
                 if !left_ty.is_numeric() {
                     self.error(
@@ -3476,6 +3473,20 @@ impl<'a> Checker<'a> {
                 self.one_arg(args, &Ty::Text, name, span);
                 Ty::Bool
             }
+            (Ty::Capability(cap), "exists") if cap == "Assets" => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::Bool
+            }
+            (Ty::Capability(cap), "readText") if cap == "Assets" => {
+                self.one_arg(args, &Ty::Text, name, span);
+                let mut errors = BTreeSet::new();
+                errors.insert("IOError".into());
+                Ty::result(Ty::Text, errors)
+            }
+            (Ty::Capability(cap), "entries") if cap == "Assets" => {
+                self.no_args(args, name, span);
+                Ty::list(Ty::Text)
+            }
             (Ty::Capability(cap), "len") if cap == "Args" => {
                 self.no_args(args, name, span);
                 Ty::Int
@@ -4360,6 +4371,18 @@ fn main() {
             "fn main() {\n    var items = [1]\n    for mut item in items { items.push(item) }\n}\n";
         let result = check_source(source);
         assert!(has_error(&result, "M030"), "{:?}", result.diagnostics);
+    }
+
+    #[test]
+    fn numeric_literals_do_not_adapt_to_float() {
+        for source in [
+            "fn main() {\n    let n: Float = 1\n    print(n)\n}\n",
+            "fn main() {\n    print(1.0 + 1)\n}\n",
+            "fn main() {\n    print(1.0 == 1)\n}\n",
+        ] {
+            let result = check_source(source);
+            assert!(has_error(&result, "T030"), "{:?}", result.diagnostics);
+        }
     }
 
     #[test]

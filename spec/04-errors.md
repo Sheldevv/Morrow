@@ -7,9 +7,18 @@ typed failure propagation and an explicit `Result` value.
 **Implementation status.** `enum` error types, `throws E`, `?`, `catch` (with or
 without a binding), `Result<T, E>`, function types with error sets,
 `requires`/`ensures` checks, `assert` and `distinct` types work in the reference
-interpreter. The `Error` trait, `context`, `From` adaptation, contracts under
-`morrow verify`, and the panic recovery model are design-only; they are marked
-below and in [IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md).
+interpreter and, identically, in the bytecode VM and fused executables. The
+native tier refuses `throws`, `catch`, `?` and error values with `N001`; it does
+not implement a second error model. The `Error` trait, `context`, `From`
+adaptation, contracts under `morrow verify`, and the panic recovery model are
+design-only; they are marked below and in
+[IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md).
+
+**One error model, four models.** A throwing call has its plain return type in
+every model that supports it; `Result<T, E>` is always explicit data. `?` on a
+`Result` unwraps it, `?` on a throwing call is a pass-through, and `catch`
+handles both. There is no model in which `?` manufactures a `Result` or `match`
+sees one.
 
 ## 4.1 The three kinds of "something went wrong"
 
@@ -75,7 +84,7 @@ fn import(path: view Text, fs: Fs) -> Library throws IOError, JsonError, SchemaE
 **E-3.** Every call to a throwing function must be handled. The callee's error
 set must be a subset of the caller's declared `throws` set, or the call must be
 inside a `catch`. Otherwise the checker reports `E022` and names the missing
-error. There is no implicit wrapping and no `From`/`Into` adaptation in v0.2: a
+error. There is no implicit wrapping and no `From`/`Into` adaptation in 0.3: a
 wider caller declares the callee's errors in its own list.
 
 ```morrow
@@ -190,7 +199,7 @@ beginner path simple.
 **E-12a.** `fn(..) -> T throws E` is a complete function type: the error set is
 part of it. A function value that can fail with fewer errors is usable where a
 wider error set is expected (`E1 ⊆ E2`); parameters and result types are
-invariant in v0.2. A closure has an empty error set. A function value with an
+invariant in 0.3. A closure has an empty error set. A function value with an
 empty set fits any function type with the same parameters and result.
 
 ```morrow
@@ -208,13 +217,13 @@ fn main() {
 ```
 
 Generic combinators over an error set (`fn retry<T, E>(..., f: fn() -> T throws E)`)
-are design-only in v0.2 because user generic functions are parsed but not
+are design-only in 0.3 because user generic functions are parsed but not
 monomorphised. The type model already carries the set, so the design needs no
 new mechanism. There is no "unknown exception" type and no erased error channel.
 
 ## 4.4 The `Error` trait
 
-Design-only in v0.2: the reference interpreter has no trait objects for errors
+Design-only in 0.3: the reference interpreter has no trait objects for errors
 and no `Error` conformance. The shape below is the target.
 
 ```morrow
@@ -250,7 +259,7 @@ Rules for library authors (checked by lints, reviewed by convention):
 **E-12.** `?` records nothing. There is no automatic stack trace on the error
 path, because that cost and that information should not be a surprise.
 
-Two tools add context when you ask (both design-only in v0.2):
+Two tools add context when you ask (both design-only in 0.3):
 
 ```morrow
 // A context frame: cheap (one small allocation) and part of the error chain.
@@ -292,7 +301,7 @@ unreachable("state machine has no transition for {state}")
 - **E-13.** Safe code cannot catch a panic. Only a task boundary, a `scope`
   boundary, or FFI boundary with the `Recover` capability can. Panics are not
   control flow, and the type system refuses to make them look like it. The
-  `Recover` capability and panic recovery are design-only in v0.2.
+  `Recover` capability and panic recovery are design-only in 0.3.
 - **E-14.** A panic message MUST be a static explanation of a broken invariant.
   The linter rejects `panic("error")` and `panic(e.toText())` as
   `panic-message-unhelpful`.
@@ -352,7 +361,7 @@ fn withdraw(self: mut Account, amount: Money) -> Money
   boundaries.
 - `morrow verify` statically discharges obligations it can prove with constant
   folding, interval analysis, and linear arithmetic; it reports every remaining
-  one as `runtime` or `assumed`. It is design-only in v0.2; the interpreter
+  one as `runtime` or `assumed`. It is design-only in 0.3; the interpreter
   checks contracts at run time. There is no SMT solver in v1; see
   [07 §7.7](07-effects.md#77-verification).
 - A `distinct` type's `requires` is a refinement: it is checked at every

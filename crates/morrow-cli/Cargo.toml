@@ -12,3 +12,6 @@ morrow-syntax.workspace = true
 morrow-semantics.workspace = true
 morrow-interpreter.workspace = true
 morrow-diagnostics.workspace = true
+morrow-bytecode.workspace = true
+morrow-vm.workspace = true
+morrow-native.workspace = true

@@ -118,6 +118,7 @@ struct Interpreter<'a> {
     stdout: String,
     stderr: String,
     args: Vec<String>,
+    assets: Vec<(String, Vec<u8>)>,
     steps: u64,
     depth: usize,
 }
@@ -128,7 +129,18 @@ const DEPTH_LIMIT: usize = 512;
 /// Run a checked program. The caller must have run `morrow_semantics::check`
 /// and must not call this function when there are errors.
 pub fn run(program: &Program, types: &HashMap<usize, Ty>, args: Vec<String>) -> RunResult {
-    let mut interpreter = Interpreter::new(program, types, args);
+    run_with_assets(program, types, args, Vec::new())
+}
+
+/// Run a checked program with embedded resources. The `Assets` capability can
+/// only read names that the build embedded; it never touches the filesystem.
+pub fn run_with_assets(
+    program: &Program,
+    types: &HashMap<usize, Ty>,
+    args: Vec<String>,
+    assets: Vec<(String, Vec<u8>)>,
+) -> RunResult {
+    let mut interpreter = Interpreter::new(program, types, args, assets);
     interpreter.run_main()
 }
 
@@ -143,7 +155,7 @@ pub fn run_tests(program: &Program, types: &HashMap<usize, Ty>) -> Vec<TestOutco
         let ItemKind::Function(function) = &item.kind else {
             continue;
         };
-        let mut interpreter = Interpreter::new(program, types, Vec::new());
+        let mut interpreter = Interpreter::new(program, types, Vec::new(), Vec::new());
         let write_backs = vec![None; function.params.len()];
         let result = interpreter.call_decl(function, Vec::new(), write_backs);
         let (passed, message) = match result {
@@ -161,7 +173,12 @@ pub fn run_tests(program: &Program, types: &HashMap<usize, Ty>) -> Vec<TestOutco
 }
 
 impl<'a> Interpreter<'a> {
-    fn new(program: &'a Program, types: &'a HashMap<usize, Ty>, args: Vec<String>) -> Self {
+    fn new(
+        program: &'a Program,
+        types: &'a HashMap<usize, Ty>,
+        args: Vec<String>,
+        assets: Vec<(String, Vec<u8>)>,
+    ) -> Self {
         let mut functions = HashMap::new();
         let mut methods = HashMap::new();
         let mut structs = HashMap::new();
@@ -204,6 +221,7 @@ impl<'a> Interpreter<'a> {
             stdout: String::new(),
             stderr: String::new(),
             args,
+            assets,
             steps: 0,
             depth: 0,
         }
@@ -251,7 +269,7 @@ impl<'a> Interpreter<'a> {
                 _ => String::new(),
             };
             match capability.as_str() {
-                "Fs" | "Args" | "Clock" | "Rng" | "Net" | "Dyn" | "Gpu" | "Process" => {
+                "Fs" | "Args" | "Clock" | "Rng" | "Net" | "Dyn" | "Gpu" | "Process" | "Assets" => {
                     values.push(Value::Capability(capability))
                 }
                 other => {
@@ -1567,6 +1585,34 @@ impl<'a> Interpreter<'a> {
             (Value::Capability(capability), "exists") if capability == "Fs" => {
                 let path = args.first().map(display_value).unwrap_or_default();
                 Some(Ok(Value::Bool(std::path::Path::new(&path).exists())))
+            }
+            (Value::Capability(capability), "exists") if capability == "Assets" => {
+                let name = args.first().map(display_value).unwrap_or_default();
+                Some(Ok(Value::Bool(self.asset(&name).is_some())))
+            }
+            (Value::Capability(capability), "readText") if capability == "Assets" => {
+                let name = args.first().map(display_value).unwrap_or_default();
+                Some(Ok(match self.asset(&name) {
+                    Some(bytes) => match String::from_utf8(bytes.to_vec()) {
+                        Ok(text) => ok_value(Value::Text(text)),
+                        Err(_) => err_value(io_error(&std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "asset is not valid UTF-8",
+                        ))),
+                    },
+                    None => err_value(io_error(&std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "no such embedded asset",
+                    ))),
+                }))
+            }
+            (Value::Capability(capability), "entries") if capability == "Assets" => {
+                Some(Ok(Value::List(
+                    self.assets
+                        .iter()
+                        .map(|(name, _)| Value::Text(name.clone()))
+                        .collect(),
+                )))
             }
             (Value::Capability(capability), "len") if capability == "Args" => {
                 Some(Ok(Value::Int(self.args.len() as i64)))
@@ -3562,6 +3608,15 @@ fn err_value(error: Value) -> Value {
         type_name: "Result".into(),
         variant: "Err".into(),
         fields: vec![("0".into(), error)],
+    }
+}
+
+impl<'a> Interpreter<'a> {
+    fn asset(&self, name: &str) -> Option<&[u8]> {
+        self.assets
+            .iter()
+            .find(|(candidate, _)| candidate == name)
+            .map(|(_, bytes)| bytes.as_slice())
     }
 }
 

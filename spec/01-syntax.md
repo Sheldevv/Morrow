@@ -8,7 +8,7 @@ spellings; new code uses `view T`, `T?` and `..`.
 
 [SYNTAX-REDESIGN.md](../SYNTAX-REDESIGN.md) holds the rationale for the change.
 [IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md) says which parts the
-reference compiler implements today. This chapter is normative for v0.2 and
+reference compiler implements today. This chapter is normative for 0.3 and
 marks design-only parts where they appear. The reference interpreter implements
 the brace form, records, maps, `view`/`mut`, `T?`, ranges, pipelines, `for mut`,
 `Result` and typed failure propagation. Traits, user generics, regions, modules,
@@ -136,7 +136,7 @@ Not in the language, by design: `class`, `interface`, `struct`, `record`,
 `async`, `await`, `yield`, `null`, `nil`, `try`, `finally`, `macro`, `impl`,
 `override`, `virtual`, `new`, `delete`, `goto`, `operator`, `template`.
 
-`is`, `spawn` and `shape` are **not** in v0.2. Use `match` instead of `is`; use
+`is`, `spawn` and `shape` are **not** in 0.3. Use `match` instead of `is`; use
 `type` for a named product instead of `shape`. `static` is reserved, but the
 reference parser reports it as unsupported rather than accepting a declaration
 it cannot check.
@@ -200,7 +200,7 @@ pub fn parsePort(text: view Text) -> Port throws ParseError {
   `self`; see §1.6.
 - Contracts (`requires`, `ensures`) come after `where` and before the body; see
   [04](04-errors.md#46-contracts). They run at the function boundary.
-- Generic parameters (`fn f<T>(...)`) are parsed but not monomorphised in v0.2
+- Generic parameters (`fn f<T>(...)`) are parsed but not monomorphised in 0.3
   (T090). The built-in `List`, `Map`, `Option` and `Result` are the generic types
   that work.
 
@@ -215,7 +215,7 @@ static VISITS: Atomic<u64> = Atomic(0)       // interior-mutable, synchronised
 ```
 
 `const` initialisers are evaluated at compile time and inlined. The `static`
-design below is **not implemented in v0.2**: the parser reports `static` as
+design below is **not implemented in 0.3**: the parser reports `static` as
 unsupported. A `static` is a single allocation with a fixed address; it MUST be
 either immutable or a synchronised interior-mutability type (`Atomic`, `Mutex`,
 `Once`). A mutable static without synchronisation is a compile error, and there
@@ -250,7 +250,7 @@ type Predicate<T> = fn(view T) -> Bool
   fields use lowerCamel, so the existing `type Counter = { value: Int }` keeps
   its product meaning.
 - `T[]` is the concise spelling of `List<T>`. `T[N]` is the concise spelling of
-  `[T; N]`; in v0.2, `N` is a non-negative integer literal. Suffixes bind left
+  `[T; N]`; in 0.3, `N` is a non-negative integer literal. Suffixes bind left
   to right: `Int?[]` is `List<Option<Int>>`, and `Int[]?` is
   `Option<List<Int>>`. `T` can be any type.
 - `{K: V}` in type position is the concise spelling of `Map<K, V>`. It is a map
@@ -320,7 +320,7 @@ pub trait Repository {
 
 Traits hold method signatures, default bodies, associated types and associated
 constants. They hold no fields. See [05](05-objects.md). Trait declarations and
-conformance are **parsed but rejected** in v0.2 with P0102; `dyn` produces
+conformance are **parsed but rejected** in 0.3 with P0102; `dyn` produces
 T091, and a generic function whose type parameters need runtime
 monomorphisation produces T090. Trait bodies above are design-only.
 
@@ -343,7 +343,7 @@ extend Circle : Shape {
 
 `extend T { }` adds inherent methods. It works on named types and, by structural
 method lookup, on a record whose fields match a declared type. `extend T : A, B
-{ }` declares trait conformance; it is **parsed but rejected** in v0.2 with
+{ }` declares trait conformance; it is **parsed but rejected** in 0.3 with
 P0102. Coherence is design-only: a conformance would be legal only if the trait
 or the type is local to the current package (the orphan rule), and it must live
 in the module that defines the type or the trait. Extensions on foreign types
@@ -461,7 +461,7 @@ shorthand, so `let name = "Ada"` makes `{ name, age: 36 }` equal to
 use `map { ... }` when the key is computed at run time. `{}`, `map {}` and `[]`
 are valid empty literals, but they need an expected type; the diagnostic is
 `cannot infer type` with a fix-it that adds the annotation. A record type cannot
-be written inline: `-> { x: Int }` is not v0.2 syntax.
+be written inline: `-> { x: Int }` is not 0.3 syntax.
 
 ### Calls, fields, methods
 
@@ -481,7 +481,7 @@ Shape.Circle(1.0)
   deprecation period ([20 §20.3](20-evolution.md#203-semver-for-a-language-with-effects)).
 - Default parameter values are allowed: `fn connect(host: Text, port: Int = 80)`.
 - Variadic parameters (`fn log(level: Level, parts: ...Text)`) are **parsed and
-  rejected** in v0.2 with T092. They are design-only.
+  rejected** in 0.3 with T092. They are design-only.
 - No overload sets. A name resolves to exactly one function. Named and positional
   arguments may be mixed; each name must match one parameter.
 
@@ -578,7 +578,7 @@ for i in 0..=10 { ... }
   accepted as a legacy spelling of `..` and the formatter rewrites it.
   Iterating a range of integers is the only C-style loop the language has.
 - Labels are written `'name:` and used as `break 'name` / `continue 'name`.
-- `loop` is implemented, but `break value` is **not** in v0.2; bind a `var` and
+- `loop` is implemented, but `break value` is **not** in 0.3; bind a `var` and
   assign it instead. The `loop` expression has type `Unit`.
 - `if let PATTERN = expr { }` is implemented. `while let` is design-only and is
   not accepted by the parser. There is no `unless`, no `elif`, no truthiness:
@@ -696,9 +696,9 @@ let page = http.get(url, net) catch (e) { retry(url)? }
 - `expr catch (binding) { ... }` catches a raised error from `expr` and also an
   `Err` value from a `Result` expression. The binding's type is the error set of
   `expr`; a single error binds that enum directly. There is no typed catch arm.
-  In v0.2 a multi-error binding is opaque for matching; use a single-error
+  In 0.3 a multi-error binding is opaque for matching; use a single-error
   function or match the error at the source.
-- There is **no** automatic `Into`/`From` conversion in v0.2. To widen an error,
+- There is **no** automatic `Into`/`From` conversion in 0.3. To widen an error,
   declare the wider set (`throws A, B`) and throw or return the wider value
   explicitly. Do not assume a wrapping conversion.
 - `catch` binds looser than `|>` and `??`, so `x() catch (e) { d } ?? fallback`

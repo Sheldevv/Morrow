@@ -3,6 +3,15 @@
 Status: **normative** for the component model and the GC rule; **design goal**
 for pause times, which cannot be measured before an implementation exists.
 
+**Implementation note (v0.3).** The reference toolchain has one runtime, shared
+by the interpreter, the VM and fused executables: owned values, eager copies,
+typed failure signals, no collector and no scheduler. Its safety rails are 50
+million evaluation steps, 512 nested calls and ten-million-element ranges.
+Native executables carry a small generated runtime for text, checked integers
+and printing, with process-lifetime text allocation and no GC. The component
+menu, profiles and collector design below remain targets; there is no
+`morrow build --profile` yet and no runtime component selection.
+
 ## 10.1 The runtime is a menu
 
 A Morrow program links only the runtime components its effects require. This is

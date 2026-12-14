@@ -1,10 +1,11 @@
 # 24 — Final evaluation
 
-Status: **design-time estimate**. The v0.2 reference interpreter exists for a
-subset of the language, but nothing here is a benchmark or a user study: the
-scores judge the target design, not the current interpreter. They are against the
-thirteen criteria in the brief, on a 1–5 scale, with the reasoning and the cost
-that produced them. A perfect score would be a red flag, so there are none.
+Status: **design-time estimate**. The v0.3 reference toolchain exists for a
+subset of the language and four execution models, but nothing here is a
+benchmark or a user study: the scores judge the target design, not the current
+implementation. They are against the thirteen criteria in the brief, on a 1–5
+scale, with the reasoning and the cost that produced them. A perfect score would
+be a red flag, so there are none.
 
 ## 24.1 Scorecard
 
@@ -171,7 +172,7 @@ compiler's queries, task-aware debugging, deterministic replay, profiling that
 understands allocations and regions, and diagnostics specified down to the
 rendered text.
 
-The reference CLI, checker, interpreter and diagnostics exist. The formatter,
+The reference CLI, checker, interpreter, bytecode VM, native C backend, fused builder and diagnostics exist. The formatter,
 linter, LSP, debugger, profiler and package manager do not. The score is 4, not
 5, because most of the surface is still design, and because the diagnostic
 quality bar (every error code with a rendered-text test, every fix-it
@@ -251,7 +252,7 @@ promise, not yet a track record.
 
 - **The borrow checker's long tail.** The first 90% of code is fine; the last 10%
   (graphs, caches, self-reference, callbacks that re-enter) needs the three
-  escapes and a chapter of teaching. The v0.2 checker has only parameter modes and
+  escapes and a chapter of teaching. The 0.3 checker has only parameter modes and
   direct-root alias checks; the real analysis is still a target.
 - **Proving the annotation-rate claim.** It is the central empirical bet
   ([00 §0.9](00-vision.md#09-what-would-make-this-design-wrong)) and only a prototype can settle it.

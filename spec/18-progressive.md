@@ -3,10 +3,10 @@
 This chapter is a design sketch of the central claim. The task is a word-frequency
 analyzer, written three times at the three proof levels of
 [00 §0.2](00-vision.md#02-the-thesis). The examples show how the levels are meant
-to relate. **They are not runnable in v0.2:** the reference interpreter implements
+to relate. **They are not runnable in 0.3:** the reference interpreter implements
 only the core language, and APIs such as `Map.update`, `entries`, `sortByDescending`,
 `MappedFile`, regions and `From` error conversion are design-only. Collections in
-v0.2 are eager, so `.collect()` and lazy iterators are not part of these current
+0.3 are eager, so `.collect()` and lazy iterators are not part of these current
 APIs. The runnable word counter is
 [`examples/wordcount.morrow`](../examples/wordcount.morrow).
 
@@ -138,7 +138,7 @@ fn main(fs: Fs) throws AnalyzeError {
 New at this level:
 
 - **An error enum with a source chain.** `?` widens `IOError` through `From`.
-  The caller sees a typed failure, not a stack trace. Design-only: v0.2 has no
+  The caller sees a typed failure, not a stack trace. Design-only: 0.3 has no
   `From` adaptation; a call must declare the callee's error in its `throws` set,
   or handle it with `catch`.
 - **Streaming.** `chunkBatches(maxInFlight: 8)` bounds the resident input to

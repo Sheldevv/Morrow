@@ -1,5 +1,80 @@
 # Changelog
 
+## 0.3.0 — 14 December 2026
+
+The execution-model release. One front end now feeds four ways to run and
+distribute a program: the interpreter, a native compiler, a versioned bytecode
+VM, and a fused VM-plus-image executable.
+
+### Added
+
+- **Bytecode image format 1.0** (`MBC1`). Magic, major/minor version, flags,
+  FNV-1a checksum and length header around a checked program, its expression
+  type table and embedded assets. The loader validates magic, version, size,
+  checksum, duplicate names and asset paths; a corrupt image is a clean error.
+- **Morrow VM** (`morrow vm IMAGE [ARGS...]`) and the `morrow-vm` crate. It
+  executes every runnable example with the same output as the interpreter.
+- **Native compiler** (`morrow build FILE`) in the new `morrow-native` crate.
+  It emits C11 and drives the system C compiler, producing a standalone
+  executable with no Morrow runtime. The direct tier covers `Int`, `Float`,
+  `Bool`, `Text`, functions, literal constants, bindings, assignment, checked
+  arithmetic, comparison, `if`, `while`, `loop`, range `for`, `break`,
+  `continue`, `return`, `print`, `eprintln`, `panic`, `assert` and
+  interpolation. Other constructs are refused with `N001`.
+- **Optimisation levels** `-O0`, `-O1`, `-O2`, `-O3`, `-Os`, `-Oz`, plus
+  `--release` (`-O2` unless a level is given), `--cc PATH` and `--emit-c PATH`.
+- **Target table and cross-compilation plumbing**: `x86_64`/`aarch64` Linux
+  (glibc and musl), Windows (MinGW-w64), macOS, `riscv64` Linux, and `host`;
+  `morrow target list` and `morrow target show NAME`.
+- **Fused executables** (`morrow build --fused`): the VM host with the image and
+  assets appended behind a checksummed footer. The output runs without Morrow
+  installed and passes its own arguments to the program.
+- **Embedded assets** and the read-only `Assets` capability (`exists`,
+  `readText`, `entries`), available to the interpreter, the VM and fused
+  executables through `--asset FILE` and `--assets DIR`.
+- `examples/models.morrow` (shared-core conformance program) and
+  `examples/assets.morrow`, with expected output for the former.
+- `spec/25-execution-models.md`, covering container layout, version policy,
+  native targets, fused layout, conformance and limits.
+- Differential tests: every runnable manifest program under the VM; all four
+  models on `models.morrow`; native `hello`, `fizzbuzz`, `functions` and
+  `models`; arguments in the interpreter, VM and fused executables; fused
+  assets; checksum rejection; optimisation levels and target reporting.
+
+### Changed
+
+- `morrow run FILE ARGS...` passes trailing arguments to the program without
+  requiring `--`. `--` is still accepted.
+- The workspace version is 0.3.0.
+- The image format uses `serde` and `bincode` (the only external crates); the
+  payload is fixed-width little-endian. Encoding is deterministic.
+- `IMPLEMENTATION_STATUS.md`, `ARCHITECTURE.md` and the README describe the four
+  models and remove the old "no native backend" claim.
+
+### Fixed
+
+- Interpolation spans inside a text literal were based at the literal's start,
+  so a parent and its first child shared a type-table key and the child could
+  lose its recorded type. Inline expressions now carry their true source offset.
+- The native float-to-text routine now matches the interpreter: shortest
+  round-trip digits, no exponent notation, and `.0` on whole values.
+- A bytecode or fused build cannot be produced from a program with errors, and
+  a native build writes no executable when it refuses a construct.
+- The checker no longer records an `Int` literal as `Float` in a `Float`
+  context. The interpreter kept the runtime `Int`, so `let x: Float = 1` and
+  `2.0 + 1` could pass checking and then panic or format differently under the
+  native backend. These are now `T030` errors in every model.
+- The native backend puts a range `for` index and its bounds in the loop's own
+  scope, so an outer binding with the same name is visible after the loop.
+- Native text literals keep embedded NUL bytes: generated code passes an
+  explicit byte length instead of using `strlen`.
+- A fused executable whose payload fails its checksum now reports that it is
+  corrupt and exits 1, instead of falling through to the compiler's help.
+- Bytecode images are deterministic because the expression type table is sorted,
+  and validation rejects a type-table offset past the source instead of using a
+  size heuristic.
+
+
 ## Unreleased
 
 ### Added

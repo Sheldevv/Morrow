@@ -1,0 +1,10 @@
+[package]
+name = "morrow-vm"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+morrow-bytecode.workspace = true
+morrow-syntax.workspace = true
+morrow-semantics.workspace = true
+morrow-interpreter.workspace = true

@@ -7,7 +7,7 @@ document says so and names the condition that would reverse it.
 The point of this chapter is not to defend the design. It is to make the design
 arguable by exposing where it could be wrong.
 
-**Implementation boundary.** The reference interpreter implements v0.2 of the
+**Implementation boundary.** The reference interpreter implements 0.3 of the
 syntax and data system: value semantics by eager copy, typed failure propagation,
 `Result`, `Option`, records, maps, `Json`, pipelines and `for mut`. Copy-on-write,
 regions, GC, tasks, effects, modules, traits, user generics and the native
@@ -74,7 +74,7 @@ write views because the linter asks for it on public functions over 16 bytes.
 
 **Current implementation.** Call-site view insertion is not built; parameters
 are passed by value and `mut T` parameters are copied in and written back. The
-v0.2 checker checks the declared modes and direct-root aliases only.
+0.3 checker checks the declared modes and direct-root aliases only.
 
 **Would reverse if** the annotation rate for application code exceeds 5%
 ([00 §0.9](00-vision.md#09-what-would-make-this-design-wrong)). Then parameter modes become inferred for
@@ -154,7 +154,7 @@ failure chooses `Result` and pays for it locally. The error path is a return, no
 unwinding.
 
 **Cost.** Two ideas to teach. `?` on a throwing call is redundant, because the
-call already propagates. Multi-error `catch` bindings are opaque in v0.2. There
+call already propagates. Multi-error `catch` bindings are opaque in 0.3. There
 is no `From`/`Into` adaptation: the callee's set must be a subset of the caller's
 set, or the call must be caught. A stored function value keeps its error set, so
 its type cannot silently widen.
@@ -300,7 +300,7 @@ The conversion is visible at the boundary and there is no runtime choice among
 types with the same shape. The cost is two rules to teach: structural records
 for literals, nominal identity only after a typed boundary.
 
-**Not in v0.2.** Inline record types in signatures (`fn f() -> { x: Int }`) and
+**Not in 0.3.** Inline record types in signatures (`fn f() -> { x: Int }`) and
 the named `shape` declaration are absent. Write the fields inline in a `type`
 declaration and use that name.
 

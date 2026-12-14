@@ -4,13 +4,16 @@ Status: **proposal**. Dates are estimates with stated assumptions, not promises.
 The honest framing: a general-purpose language with this scope is a decade-scale
 effort, and the plan says so.
 
-Current state (v0.2.0): a reference interpreter in Rust implements the redesigned
-syntax and data system: lexer, parser, checker, value-semantics interpreter and
-CLI; 27 current examples and 10 historical v0.1 examples run or type-check. It
-does not implement a native backend, copy-on-write, traits, monomorphised
-generics, modules, concurrency, FFI, regions or a full borrow checker. Several
-CLI commands are stubs. The phases below describe the planned full compiler and
-runtime; they are targets, not a description of the current repository.
+Current state (v0.3.0): one front end in Rust (lexer, parser, checker) feeds
+four execution models: a value-semantics interpreter, a versioned bytecode VM,
+a native C11 backend for a documented scalar core, and a fused VM-plus-image
+executable with embedded assets. 29 current programs and 10 historical v0.1
+examples run or type-check. What is still missing: copy-on-write, traits,
+monomorphised generics, modules, concurrency, FFI, regions, a full borrow
+checker, a collector, a fixed-width bytecode lowering and native code for
+aggregates. Several CLI commands are stubs. The phases below describe the planned
+full compiler and runtime; they are targets, not a description of the current
+repository.
 
 ## 23.1 Assumptions
 
@@ -48,7 +51,8 @@ Deliverables:
 - type checker with local inference, generics, traits, error sets;
 - MIR, borrow checker (NLL + conditional loans), drop elaboration;
 - extend the existing interpreter (the semantics reference) and add a Cranelift
-  dev backend;
+  dev backend behind the conformance suite; the C11 native tier and the bytecode
+  VM already exist in v0.3;
 - `core` and `alloc` usable; `profile system`; `morrow new/run/build/test/fmt`;
 - diagnostics for the 20 most common errors, each with a rendered-text test;
 - the three-level word-frequency benchmark ([18](18-progressive.md)) running at
@@ -60,8 +64,8 @@ Exit criteria:
   server, a CLI suite) compile and pass tests;
 - the borrow checker rejects < 5% of functions in that corpus
   ([00 §0.9](00-vision.md#09-what-would-make-this-design-wrong));
-- the interpreter and Cranelift produce identical results on the conformance
-  suite;
+- the interpreter, the VM, the fused executable and every native backend produce
+  identical results on the conformance suite;
 - no compiler crashes on the fuzz corpus.
 
 **Kill/pivot point.** If annotation rates or rejections miss the gates, redesign
@@ -206,7 +210,7 @@ in ten years. The gates exist so the rewrite happens on paper instead.
 
 ## 23.7 What "done" means for 1.0
 
-The v0.2 interpreter is a semantic reference, not a 1.0 implementation. "Done"
+The v0.3 interpreter is a semantic reference, not a 1.0 implementation. "Done"
 below is the release bar, not a claim about the current build.
 
 Not "all features". 1.0 means:

@@ -3,16 +3,18 @@
 Status: **normative** for the tier boundaries and the rules; **design sketch** for
 individual APIs, which are not frozen and are marked as such in `morrow doc`.
 
-**Implementation status (v0.2).** The reference interpreter implements a small
+**Implementation status (v0.3).** The reference toolchain implements a small
 but real subset of this chapter: `List`, `Map`, `Text`, `Option`, `Result`,
-`Json`, and the `Fs`, `Args` and `Clock` capabilities. Everything else below is a
+`Json`, and the `Fs`, `Args`, `Clock` and `Assets` capabilities. All four
+execution models share the same subset, except that the native tier covers only
+the scalar core and refuses the rest with `N001`. Everything else below is a
 design sketch. When this chapter and
 [IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md) disagree, the status file
 is correct for the reference implementation.
 
-Collections in v0.2 are **eager**. `List.map` and `List.filter` return a new
+Collections in 0.3 are **eager**. `List.map` and `List.filter` return a new
 `List` immediately. There is no `Iterator` adapter, no lazy collection pipeline
-and no `.collect()` in v0.2. `Iterator` and lazy adapters remain a design sketch
+and no `.collect()` in 0.3. `Iterator` and lazy adapters remain a design sketch
 for a later version, where they are needed for unbounded or streaming sources.
 `Map` indexing and `Map.get` return `Option`; a missing key is `.None`, not a
 panic. Map iteration through `sorted()` yields `(key, value)` tuples.
@@ -41,7 +43,7 @@ kernels, bootloaders, and freestanding embedded.
 |---|---|
 | `core.option` | `Option<T>`, `??`, combinators |
 | `core.result` | `Result<T, E>`, `?`, combinators |
-| `core.iter` | `Range`; `Iterator`/`IntoIterator` and lazy adapters are design-only, not in v0.2 |
+| `core.iter` | `Range`; `Iterator`/`IntoIterator` and lazy adapters are design-only, not in 0.3 |
 | `core.cmp` | `Eq`, `Ord`, `PartialOrd`, `Ordering` |
 | `core.hash` | `Hasher`, `Hash`, the default SipHash-1-3 |
 | `core.num` | integer/float traits, checked/wrapping/saturating ops, `NonZero` |
@@ -61,7 +63,7 @@ without a heap.
 
 | Module | Contents | Notes |
 |---|---|---|
-| `alloc.list` | `List<T>`; constructors `new`, `of`, `withCapacity`, `zeros`, `in(allocator)`; `push`, `pop`, `insert`, `remove`, `retain`, `len`, `view(range)`, `viewMut(range)`, `splitMut(n)`, `take(n) -> &[T]`, `sort`, `sorted`, `sortBy`, `sortByDescending`, `join`, `enumerate` | design; v0.2 has eager `map`/`filter` and no lazy adapters |
+| `alloc.list` | `List<T>`; constructors `new`, `of`, `withCapacity`, `zeros`, `in(allocator)`; `push`, `pop`, `insert`, `remove`, `retain`, `len`, `view(range)`, `viewMut(range)`, `splitMut(n)`, `take(n) -> &[T]`, `sort`, `sorted`, `sortBy`, `sortByDescending`, `join`, `enumerate` | design; 0.3 has eager `map`/`filter` and no lazy adapters |
 | `alloc.map` | `Map<K, V, H = DefaultHasher>`, `Set<T>`; `get`, `getOrInsert` (returns a write view), `update(key, default, f)`, `entries()` yielding `Entry { key: view K, value: view V }` | hash, insertion order unspecified outside determinism mode |
 | `alloc.sorted` | `SortedMap`, `SortedSet`, `BTree` | deterministic iteration |
 | `alloc.text` | owning `Text`, `TextBuilder` | UTF-8, no integer indexing |
@@ -128,9 +130,9 @@ Deliberately **not** in `std`:
 1. **No global state.** No global logger, no global allocator, no global RNG, no
    global config. Everything is a value.
 2. **Capabilities are parameters**, never looked up from a thread-local.
-3. **Collections are eager in v0.2.** `List.map` and `List.filter` return a new
+3. **Collections are eager in 0.3.** `List.map` and `List.filter` return a new
    `List` immediately. Iterator adapters, lazy pipelines and `.collect()` are a
-   future design, not a v0.2 API. `for` iterates a collection value.
+   future design, not a 0.3 API. `for` iterates a collection value.
 4. **Allocation is explicit.** A function that allocates says so in its effect
    set; `TextBuilder` exists where repeated concatenation would be quadratic.
 5. **Errors are typed and small.** `IOError` has a `kind` enum and a source, not a
@@ -145,7 +147,7 @@ Deliberately **not** in `std`:
 10. **Unsafe is quarantined.** Each module has one audit summary; `std` publishes
     its `unsafe` count per module in the docs.
 
-### Collections in v0.2
+### Collections in 0.3
 
 ```morrow
 fn main() {
@@ -164,9 +166,9 @@ fn main() {
 ```
 
 `map` and `filter` are ordinary eager methods. A later change that makes them
-lazy would be a breaking change and needs an edition, so v0.2 code can rely on
+lazy would be a breaking change and needs an edition, so 0.3 code can rely on
 the result being independent of later pushes to the source list. `.collect()`
-does not exist in v0.2.
+does not exist in 0.3.
 
 ## 14.6 JSON: the worked example
 
@@ -274,7 +276,7 @@ Encoding follows one rule set, and decoding is symmetric:
   service can add fields without breaking clients.
 - A wrong type, a missing required field, or invalid JSON returns
   `JsonError`; `?` propagates it and `catch` handles it.
-- Duplicate keys are **rejected** by the v0.2 parser and return a
+- Duplicate keys are **rejected** by the 0.3 parser and return a
   `JsonError`. The parser never silently keeps the first or the last value.
 - The reference interpreter has no depth limit yet; a later runtime will use a
   bounded depth and return an error, not crash. This is a documented limitation.

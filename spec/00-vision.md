@@ -256,7 +256,7 @@ Precision here saves thousands of words later.
 | **Policy** | What a region does at runtime: free at scope exit, reference-count, garbage-collect, never free (foreign). |
 | **Ownership** | The rule that each value has exactly one owner, which decides when the value dies. Copyable values opt out by copying. |
 | **Effect** | A fact about how code runs: allocates (`alloc`), may pause (`suspend`), may block a thread (`block`), may abort (`panic`), may break the type system's assumptions (`unsafe`). Inferred; part of the type. |
-| **Capability** | An unforgeable value that grants authority: `Fs`, `Net`, `Clock`, `Rng`, `Dyn`, `Gpu`. Part of the signature; enforced at run time. |
+| **Capability** | An unforgeable value that grants authority: `Fs`, `Net`, `Clock`, `Rng`, `Dyn`, `Gpu`, `Assets`. Part of the signature; enforced at run time. |
 | **Profile** | A build-wide contract on the runtime and allowed effects. |
 | **Proof level** | Inferred, checked, or ruled — how much the compiler must establish. |
 | **Edition** | A periodic, opt-in set of defaults and lint levels. Editions do not fork the language. |

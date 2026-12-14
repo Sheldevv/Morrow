@@ -10,6 +10,14 @@ values eagerly, which keeps the same value semantics at O(n) instead of O(1).
 `for item in items` binds immutable copies, and `for mut item in items` writes
 each element back; both are implemented. This chapter says so where it matters.
 
+**Implementation note (v0.3).** The four execution models do not change this
+picture. The interpreter and the VM copy eagerly. The native tier covers only
+scalar values and allocates text for the process lifetime; it has no collector
+and no views. No model implements GC, regions, `Rc`/`Shared` or a full borrow
+checker. Treat every sentence in this chapter marked "design" or "design target"
+as a goal, not a description of the toolchain; `IMPLEMENTATION_STATUS.md` is the
+authoritative matrix.
+
 ## 3.1 The single abstraction: regions
 
 Morrow has **one** memory abstraction. Every allocation belongs to a **region**.

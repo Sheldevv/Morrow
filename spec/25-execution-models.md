@@ -1,0 +1,281 @@
+# 25 — Execution models
+
+Status: **normative** for the bytecode container, compatibility rules and the
+observable semantics of the four models. Native coverage is marked as a
+**current implementation limit**, not as language design.
+
+Morrow programs are executed in four ways. All four share one front end and one
+semantic reference. Choosing a model changes how a program is delivered, not
+what it means.
+
+| # | Model | Best for | Distribution |
+|---|---|---|---|
+| 1 | Interpreter | development, scripting, learning, tests | source file |
+| 2 | Native | fast start, small binaries, systems work | machine-code executable |
+| 3 | Bytecode + VM | portable artifacts, tooling, embedded hosting | `.mbc` image |
+| 4 | Fused VM + image | one-file applications with assets | self-contained executable |
+
+## 25.1 One front end
+
+Every model parses and type-checks the same source with the same crates. No
+backend re-parses, re-resolves names or re-checks types. A program with an error
+never reaches any execution engine.
+
+**X-1.** Diagnostics are identical across models. A compile error from
+`morrow run`, `morrow build` or `morrow build --bytecode` MUST have the same
+code, span and message for the same source.
+
+**X-2.** The interpreter is the semantic reference. When another model differs,
+the difference is a bug in that model unless this chapter states a limit.
+
+**X-3.** Model-specific limits (native core coverage, file size, startup cost)
+MUST be reported as errors or documented, never hidden behind different
+behaviour.
+
+## 25.2 Interpreter
+
+`morrow run FILE [ARGS...]` evaluates the checked tree directly. It is the
+fastest edit–run loop and the engine used by `morrow test`, `morrow doc` and
+`morrow audit`. Arguments after the file are passed to `main(args: Args)`; `--`
+is optional and accepted for compatibility with older scripts.
+
+The interpreter copies values eagerly, writes `mut` parameters back to the
+caller's place, and enforces the shared runtime limits (50 million steps, 512
+nested calls, ten-million-element ranges).
+
+## 25.3 Bytecode images
+
+A bytecode image is the portable form of a checked program. The extension is
+`.mbc`.
+
+### Container
+
+```text
+offset  size  field
+0       8     magic "MORROWBC"
+8       2     major version, little endian
+10      2     minor version, little endian
+12      4     flags (bit 0: assets present)
+16      8     FNV-1a checksum of the payload
+24      8     payload length in bytes
+32      n     payload
+```
+
+The payload is a fixed-width little-endian encoding of:
+
+- the checked program (items, statements, expressions, patterns, spans);
+- the expression type table keyed by source offset;
+- the source display name and source length;
+- zero or more assets (name and bytes).
+
+**X-4.** A loader MUST reject a wrong magic, a truncated header or payload, a
+checksum mismatch, a payload above 256 MiB, more than 4096 assets, an asset
+above 64 MiB, and an asset name that is absolute, empty, contains `..` or
+contains a NUL byte. It MUST NOT panic on malformed input.
+
+**X-5.** Version policy: the major version MUST match the VM exactly. A minor
+version less than or equal to the VM's is accepted; a newer minor version is
+rejected. Changing the meaning of an existing field requires a major version.
+Adding an optional flag or an ignored trailing section requires a minor version.
+The payload is the encoded checked tree, not a fixed-width instruction set, so a
+change to the encoded node schema also requires a version bump. The container
+is stable; the node schema is versioned with it and is not a frozen ABI.
+
+**X-6.** Validation also rejects duplicate top-level function names and a type
+table entry whose offset lies past the end of the source. A module without `main` is valid (a test-only
+file), but running it reports the missing entry point like the interpreter.
+
+**X-7.** Images are deterministic: encoding the same checked program with the
+same display name and asset list produces byte-identical output. No timestamps
+or hash-map iteration order are encoded; the type table is sorted.
+
+### Structured bytecode
+
+In v0.3 the payload is a **structured** bytecode: one typed instruction tree per
+function. It is not fixed-width stack or register code. This is a deliberate
+implementation choice (D27): the VM and interpreter share one evaluator, so
+their semantics cannot drift while the language is young, and all language
+features (records, enums, closures, JSON, errors) run in the VM on day one.
+
+A future fixed-width lowering will keep this container and version policy. It
+must be verified before execution and must pass the same conformance suite.
+
+## 25.4 The Morrow VM
+
+`morrow vm IMAGE [ARGS...]` loads, validates and executes an image. It does not
+read source text, does not repeat type checking, and does not need the compiler's
+front end at run time.
+
+- The VM is a library (`morrow-vm`) and a CLI subcommand. Fused executables use
+  the same library.
+- Resource limits are the runtime's: 50 million evaluation steps, 512 nested
+  calls, ten-million-element ranges. These protect a host from a runaway
+  program; they are not part of the language.
+- The VM does not yet interpret hostile bytecode as a security boundary. It
+  validates structure and integrity, and capability rules still apply, but an
+  image is expected to come from a trusted build. See 25.8.
+
+## 25.5 Native compilation
+
+`morrow build FILE` produces a standalone executable with no Morrow runtime
+installed. The backend emits C11 and drives a C compiler; the compiler performs
+instruction selection, register allocation and optimisation.
+
+**Why C is acceptable here.** A C compiler exists for nearly every target, is
+well audited, and removes the need for an instruction selector per
+architecture. The trade is explicit: code quality and target availability follow
+the C toolchain, and the generated program depends on its ABI. The specification
+does not require LLVM or Cranelift; it requires semantics and honest reporting.
+The next backend (Cranelift) must meet the same conformance tests.
+
+### Targets
+
+A target is a declarative record: name, triple, architecture, operating system,
+and a note. `morrow target list` prints the table and whether a compiler is
+found. Targets in this version: `x86_64-linux-gnu`, `x86_64-linux-musl`,
+`aarch64-linux-gnu`, `aarch64-linux-musl`, `x86_64-windows-gnu`,
+`aarch64-windows-gnu`, `x86_64-macos`, `aarch64-macos`,
+`riscv64-linux-gnu`, and `host`.
+
+Compiler lookup order:
+
+1. `--cc PATH`;
+2. `MORROW_CC_<TARGET>` (for example `MORROW_CC_AARCH64_LINUX_GNU`);
+3. `<triple>-gcc`;
+4. `clang --target=<triple>`;
+5. `cc`, `gcc` or `clang` for the host.
+
+**X-8.** A missing cross compiler MUST fail with a message that names the target
+and the environment variable. It MUST NOT silently build for the host.
+
+### Optimisation
+
+`-O0`, `-O1`, `-O2`, `-O3`, `-Os`, `-Oz` map to the C compiler. The default is
+`-O0`; `--release` selects `-O2` unless a level is given. The chosen level is
+printed in the build summary.
+
+### Coverage and refusal
+
+The direct native tier covers `Int`, `Float`, `Bool`, `Text`, functions, literal
+constants, bindings, assignment, checked arithmetic, comparison, `if`, `while`,
+`loop`, range `for`, `break`, `continue`, `return`, `print`, `eprintln`,
+`panic`, `assert` and interpolation.
+
+Anything else is refused with `N001` and a pointer to `morrow build --fused`.
+Refusal is a correctness feature: compiling a collection with guessed semantics
+would violate X-3.
+
+**X-9.** In the covered core, observable behaviour MUST match the interpreter:
+checked overflow and division-by-zero panic with exit code 101, `print` writes
+the same bytes (including embedded NUL bytes), integer division truncates toward
+zero, and ranges are half-open or closed as written. The shared checker permits
+no implicit numeric conversion, and the native tier must not convert operands,
+arguments or annotated bindings on its own. Float text follows the interpreter's rule: a whole value
+is printed with one fixed decimal (the exact binary value), and any other value
+uses the shortest decimal that round-trips, expanded to plain notation without
+an exponent.
+
+**X-10.** The native runtime allocates text for the process lifetime. This is a
+documented memory policy for the current tier, not a language guarantee. A
+long-running native program should keep its text churn small until the region
+runtime lands.
+
+## 25.6 Fused executables
+
+`morrow build --fused FILE` writes the running VM host (`morrow`) plus the
+bytecode image and a footer:
+
+```text
+VM executable bytes
+payload bytes
+u64 payload length
+u64 FNV-1a checksum of the payload
+u64 base offset of the payload
+16-byte magic "MORROW-FUSED-1\0\0"
+```
+
+**X-11.** On startup, the host MUST check the footer magic and checksum. If both
+match, it MUST execute the payload and MUST pass its own command-line arguments
+to the program. If not, it MUST behave as the normal compiler CLI.
+
+**X-12.** The fused payload MUST be the same image and the same VM as model 3.
+A fused program and `morrow vm image.mbc` MUST produce identical output.
+
+**X-13.** `--asset FILE` and `--assets DIR` MUST embed resources into the image.
+The program reaches them only through the read-only `Assets` capability:
+`exists(name)`, `readText(name)` and `entries()`. Asset names are relative,
+normalised with `/`, and rejected if they escape their root. `Assets` has no
+filesystem access.
+
+**X-14.** The output is a normal executable: trailing data is ignored by ELF, PE
+and Mach-O loaders. The format is not a signature and does not resist tampering.
+macOS code signing must be applied after the payload is appended.
+
+Startup cost is the host's process start plus one footer check; the entire
+executable is not read unless a payload is present.
+
+## 25.7 Conformance
+
+**X-15.** Shared-core programs MUST produce byte-identical stdout under the
+interpreter, the VM, a fused executable and the native backend. The repository
+tests this with `examples/models.morrow` and differential tests for `hello`,
+`fizzbuzz`, `functions`, floats, checked arithmetic, loop shadowing and NUL
+text.
+
+**X-16.** Every runnable example MUST produce its recorded output under the VM.
+The test suite builds each image and compares exact stdout.
+
+**X-17.** Arguments are part of the contract: `morrow run file a b`,
+`morrow vm image a b` and a fused executable run as `app a b` MUST present the
+same `Args` values.
+
+Divergence is a release blocker for the affected model. Native refusal is not a
+divergence; it is a documented coverage boundary.
+
+## 25.8 Security and sandboxing
+
+- Capabilities are unchanged across models. `Fs`, `Args`, `Clock`, `Rng`, `Net`,
+  `Dyn`, `Gpu`, `Process` and `Assets` can only arrive through `main`.
+- `Assets` is read-only and cannot touch the host filesystem.
+- Bytecode images are integrity-checked with a checksum, not authenticated.
+  Treat an image like a binary: run images you built or trust.
+- The VM's step and depth limits reduce accidental damage, not a determined
+  attacker. A process sandbox is still the host's job; the design chapter 13
+  describes the intended capability policy.
+- A native executable has the operating system's full authority, exactly like a
+  C program. Capabilities are enforced by the compiler and standard library, not
+  by a kernel boundary.
+
+## 25.9 Command reference
+
+```bash
+# 1. Interpret
+morrow run app.morrow one two
+
+# 2. Native
+morrow build app.morrow -O2 -o app
+morrow build app.morrow --target aarch64-linux-gnu -Os -o app-arm
+morrow target list
+
+# 3. Bytecode + VM
+morrow build --bytecode app.morrow -o app.mbc
+morrow vm app.mbc one two
+
+# 4. Fused
+morrow build --fused app.morrow --assets assets -o app
+./app one two
+```
+
+Exit codes: `0` success, `1` compile/runtime failure, `2` usage error, `101` an
+uncaught panic (including a failed assertion or checked-arithmetic overflow),
+matching the interpreter.
+
+## 25.10 Roadmap
+
+1. Fixed-width bytecode lowering with a verifier, keeping the container.
+2. Cranelift native backend for the full scalar core, then aggregates.
+3. Expand the direct native tier to records, enums, lists and errors, driven by
+   conformance tests, never by shortcuts.
+4. Debug information mapping generated C and bytecode back to Morrow spans.
+5. Cross-toolchain CI for at least one non-host target per OS family.
+6. Signed fused images and an optional compressed payload.

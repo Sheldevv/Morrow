@@ -1,5 +1,6 @@
-# Current v0.2 executable examples. Fields: name<TAB>mode<TAB>args<TAB>expected output.
+# Current v0.3 executable examples. Fields: name<TAB>mode<TAB>args<TAB>expected output.
 # mode is run, test or check; args is "-" for none. Historical examples are not listed.
+assets	check	-	-
 args	run	alpha beta	examples/expected/args.out
 arrays	run	-	examples/expected/arrays.out
 closures	run	-	examples/expected/closures.out
@@ -15,6 +16,7 @@ iteration	run	-	examples/expected/iteration.out
 json-decode	run	-	examples/expected/json-decode.out
 json	run	-	examples/expected/json.out
 maps	run	-	examples/expected/maps.out
+models	run	-	examples/expected/models.out
 nested	run	-	examples/expected/nested.out
 nullable	run	-	examples/expected/nullable.out
 objects	run	-	examples/expected/objects.out

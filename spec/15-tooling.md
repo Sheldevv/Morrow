@@ -12,8 +12,12 @@ keep in sync.
 ```text
 morrow new <name> [--lib|--bin|--wasm|--plugin]
 morrow init
-morrow run [file|package] [-- args]
-morrow build [--release] [--target T] [--profile P]
+morrow run [file|package] [ARGS...]
+morrow build [FILE] [--release] [--target T] [-O0..-Oz] [--cc PATH]
+morrow build --bytecode [FILE] [-o IMAGE] [--asset F | --assets DIR]
+morrow build --fused [FILE] [-o APP] [--asset F | --assets DIR]
+morrow vm IMAGE [ARGS...]
+morrow target [list|show T]
 morrow check [--all-targets] [--abi]
 morrow test [--deterministic] [--seed N] [--all-targets] [--doc]
 morrow bench [--baseline file]
@@ -340,3 +344,24 @@ crashes.
   explicitly granted it.
 - No telemetry, ever, at any level, including crash reports: `morrow doctor
   --report` prints a file that the user chooses to send.
+
+## 15.13 Execution models in the CLI
+
+Implemented today: `new`, `init`, `run`, `build`, `vm`, `target`, `check`,
+`test`, `doc`, `audit` and `clean`. `fmt`, `lint`, `repl`, `add`, `remove` and
+`update` print that they are not implemented and exit 2.
+
+```bash
+morrow run app.morrow one two          # interpret, with program arguments
+morrow build app.morrow -O2 -o app     # native executable
+morrow build --bytecode app.morrow -o app.mbc
+morrow vm app.mbc one two              # portable image in the VM
+morrow build --fused app.morrow --assets assets -o app
+morrow target list                     # targets and compilers on this machine
+```
+
+`morrow build` exits 1 on a compile error or a native refusal (`N001`), 2 on a
+usage error, and 0 on success. A refused native build writes no output. A fused
+build embeds assets behind the same image format used by `--bytecode`; the
+`Assets` capability is read-only and cannot see the filesystem. See
+[25](25-execution-models.md) for the formats and limits.

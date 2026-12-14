@@ -1,7 +1,7 @@
 # 20 — Evolution, compatibility and governance
 
 Status: **normative** for editions, semver and ABI policy; the governance model is
-a proposal. The v0.2 reference interpreter is a single-file toolchain: it has no
+a proposal. The 0.3 reference interpreter is a single-file toolchain: it has no
 edition switch, package resolver or stable ABI yet. The policies here are the
 contract the implementation is being built against.
 

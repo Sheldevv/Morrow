@@ -4,10 +4,11 @@
 //! `==` on this enum, so `List<Int>` and `List<Text>` are different types even
 //! though both print with the same constructor name.
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Ty {
     Unit,
     Never,
@@ -233,7 +234,9 @@ impl fmt::Display for Ty {
 
 /// Capability names that the checker accepts. Membership is closed so a typo is
 /// a clear error rather than a new authority.
-pub const CAPABILITIES: [&str; 8] = ["Fs", "Net", "Clock", "Rng", "Args", "Dyn", "Gpu", "Process"];
+pub const CAPABILITIES: [&str; 9] = [
+    "Fs", "Net", "Clock", "Rng", "Args", "Dyn", "Gpu", "Process", "Assets",
+];
 
 pub fn capability(name: &str) -> Option<Ty> {
     if CAPABILITIES.contains(&name) {

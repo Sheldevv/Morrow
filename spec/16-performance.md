@@ -69,6 +69,9 @@ escape, and the escape is visible in source.
 
 ### Backend level
 
+- **Current native tier:** C11 through the system compiler, with `-O0` to `-Oz`.
+  It has no published benchmarks; the interpreter is the semantic reference, not
+  a performance target.
 - **Cranelift** for dev: fast codegen, checks on, no heavy optimisation. The goal
   is a 5–10× faster edit-build-run cycle than release.
 - **LLVM** for release: inlining, unrolling, vectorisation, GVN, LTO, PGO, BOLT.
