@@ -8,6 +8,7 @@ They describe what the toolchain does today.
 | [Getting started](getting-started.md) | build the compiler, run your first program, use the four execution models |
 | [Command reference](cli.md) | every implemented command, build options and exit codes |
 | [Libraries and packages](libraries.md) | Morrow libraries, C libraries, headers, docs and dependencies |
+| [Editor support](editors.md) | the language server, the VS Code extension and the Zed extension |
 | [Troubleshooting](troubleshooting.md) | common errors and what they mean |
 | [Example programs](../examples/README.md) | a guided index of every example |
 

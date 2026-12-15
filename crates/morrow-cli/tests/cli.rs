@@ -1253,3 +1253,107 @@ fn shipped_example_projects_package_and_document() {
     assert!(entries.contains("headers/morrowmath.h"), "{entries}");
     let _ = std::fs::remove_dir_all(directory);
 }
+
+#[test]
+fn language_server_serves_diagnostics_hover_and_completion() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::Stdio;
+
+    fn escape(text: &str) -> String {
+        text.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+    }
+
+    fn send(stdin: &mut impl Write, body: &str) {
+        write!(stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body).expect("write message");
+        stdin.flush().expect("flush message");
+    }
+
+    fn receive(reader: &mut impl BufRead) -> String {
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read header");
+            assert!(!line.is_empty(), "server closed the connection");
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("Content-Length:") {
+                length = value.trim().parse().expect("content length");
+            }
+        }
+        let mut body = vec![0u8; length];
+        reader.read_exact(&mut body).expect("read body");
+        String::from_utf8(body).expect("utf-8 body")
+    }
+
+    let mut child = morrow()
+        .arg("lsp")
+        .current_dir(repo_root())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start language server");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+
+    send(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#,
+    );
+    let initialized = receive(&mut stdout);
+    assert!(
+        initialized.contains("semanticTokensProvider"),
+        "{initialized}"
+    );
+    assert!(initialized.contains("inlayHintProvider"), "{initialized}");
+
+    let source = "fn main() {\n    let name = \"Ada\"\n    name.\n}\n";
+    send(
+        &mut stdin,
+        &format!(
+            r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"file:///lsp-test.morrow","languageId":"morrow","version":1,"text":"{}"}}}}}}"#,
+            escape(source)
+        ),
+    );
+    let diagnostics = receive(&mut stdout);
+    assert!(diagnostics.contains("publishDiagnostics"), "{diagnostics}");
+    assert!(diagnostics.contains("P0002"), "{diagnostics}");
+
+    send(
+        &mut stdin,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"textDocument/completion","params":{{"textDocument":{{"uri":"file:///lsp-test.morrow"}},"position":{{"line":2,"character":9}}}}}}"#
+        ),
+    );
+    let completion = receive(&mut stdout);
+    assert!(completion.contains("\"trim\""), "{completion}");
+    assert!(completion.contains("\"toUpper\""), "{completion}");
+
+    send(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":3,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file:///lsp-test.morrow"}}}"#,
+    );
+    let symbols = receive(&mut stdout);
+    assert!(symbols.contains("\"main\""), "{symbols}");
+
+    send(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":4,"method":"shutdown","params":null}"#,
+    );
+    let _ = receive(&mut stdout);
+    send(&mut stdin, r#"{"jsonrpc":"2.0","method":"exit"}"#);
+    let status = child.wait().expect("server exit");
+    assert!(status.success(), "language server exited with {status}");
+    let mut errors = String::new();
+    child
+        .stderr
+        .take()
+        .expect("stderr")
+        .read_to_string(&mut errors)
+        .expect("read stderr");
+    assert!(errors.is_empty(), "{errors}");
+}

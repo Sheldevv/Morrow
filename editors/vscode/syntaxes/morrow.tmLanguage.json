@@ -1,0 +1,683 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Morrow",
+  "scopeName": "source.morrow",
+  "fileTypes": [
+    "morrow"
+  ],
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#attributes"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#chars"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#labels"
+    },
+    {
+      "include": "#function-signature"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#builtin-functions"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#enum-members"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#function-calls"
+    },
+    {
+      "include": "#properties"
+    },
+    {
+      "include": "#variables"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#punctuation"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "match": "//!.*$",
+          "name": "comment.line.documentation.module.morrow"
+        },
+        {
+          "match": "///.*$",
+          "name": "comment.line.documentation.morrow"
+        },
+        {
+          "match": "//.*$",
+          "name": "comment.line.double-slash.morrow"
+        },
+        {
+          "begin": "/\\*\\*(?!/)",
+          "end": "\\*/",
+          "name": "comment.block.documentation.morrow",
+          "patterns": [
+            {
+              "match": "@[A-Za-z_][A-Za-z0-9_]*",
+              "name": "keyword.other.documentation.morrow"
+            },
+            {
+              "include": "#block-comment-nested"
+            }
+          ]
+        },
+        {
+          "begin": "/\\*",
+          "end": "\\*/",
+          "name": "comment.block.morrow",
+          "patterns": [
+            {
+              "include": "#block-comment-nested"
+            }
+          ]
+        }
+      ]
+    },
+    "block-comment-nested": {
+      "begin": "/\\*",
+      "end": "\\*/",
+      "name": "comment.block.morrow",
+      "patterns": [
+        {
+          "include": "#block-comment-nested"
+        }
+      ]
+    },
+    "attributes": {
+      "patterns": [
+        {
+          "match": "(@)([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.annotation.morrow"
+            },
+            "2": {
+              "name": "entity.name.function.decorator.morrow"
+            }
+          }
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "begin": "\"\"\"",
+          "end": "\"\"\"",
+          "name": "string.quoted.triple.morrow",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.morrow"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.morrow"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#string-escapes"
+            },
+            {
+              "include": "#interpolation"
+            }
+          ]
+        },
+        {
+          "begin": "r\"",
+          "end": "\"",
+          "name": "string.quoted.raw.morrow",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.morrow"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.morrow"
+            }
+          }
+        },
+        {
+          "begin": "b\"",
+          "end": "\"",
+          "name": "string.quoted.bytes.morrow",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.morrow"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.morrow"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#string-escapes"
+            }
+          ]
+        },
+        {
+          "begin": "\"",
+          "end": "\"",
+          "name": "string.quoted.double.morrow",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.morrow"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.morrow"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#string-escapes"
+            },
+            {
+              "include": "#interpolation"
+            }
+          ]
+        }
+      ]
+    },
+    "string-escapes": {
+      "patterns": [
+        {
+          "match": "\\\\(?:[\\\\\"'nrt0]|u\\{[0-9A-Fa-f]{1,6}\\}|x[0-9A-Fa-f]{2}|.)",
+          "name": "constant.character.escape.morrow"
+        }
+      ]
+    },
+    "interpolation": {
+      "begin": "\\{",
+      "end": "\\}",
+      "name": "meta.interpolation.morrow",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.interpolation.begin.morrow"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.interpolation.end.morrow"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#format-spec"
+        },
+        {
+          "include": "#interpolation"
+        },
+        {
+          "include": "#interpolation-expression"
+        }
+      ]
+    },
+    "format-spec": {
+      "patterns": [
+        {
+          "match": "(:)([<^>]?[+\\- ]?\\d*(?:\\.\\d+)?[dxXboeEfgGs?%])",
+          "captures": {
+            "1": {
+              "name": "punctuation.separator.format.morrow"
+            },
+            "2": {
+              "name": "constant.other.format-spec.morrow"
+            }
+          }
+        }
+      ]
+    },
+    "interpolation-expression": {
+      "patterns": [
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#chars"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#labels"
+        },
+        {
+          "include": "#builtin-functions"
+        },
+        {
+          "include": "#constants"
+        },
+        {
+          "include": "#enum-members"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#function-calls"
+        },
+        {
+          "include": "#member-access"
+        },
+        {
+          "include": "#variables"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "chars": {
+      "patterns": [
+        {
+          "match": "'(?:\\\\(?:u\\{[0-9A-Fa-f]{1,6}\\}|x[0-9A-Fa-f]{2}|.)|[^'\\\\])'",
+          "name": "string.quoted.single.char.morrow"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "match": "\\b0[xX][0-9A-Fa-f][0-9A-Fa-f_]*(?:i8|i16|i32|i64|i128|u8|u16|u32|u64|u128|isize|usize)?\\b",
+          "name": "constant.numeric.hex.morrow"
+        },
+        {
+          "match": "\\b0[bB][01][01_]*(?:i8|i16|i32|i64|i128|u8|u16|u32|u64|u128|isize|usize)?\\b",
+          "name": "constant.numeric.binary.morrow"
+        },
+        {
+          "match": "\\b0[oO][0-7][0-7_]*(?:i8|i16|i32|i64|i128|u8|u16|u32|u64|u128|isize|usize)?\\b",
+          "name": "constant.numeric.octal.morrow"
+        },
+        {
+          "match": "\\b\\d[\\d_]*\\.[\\d_]+(?:[eE][+-]?\\d+)?(?:f32|f64)?\\b",
+          "name": "constant.numeric.float.morrow"
+        },
+        {
+          "match": "\\b\\d[\\d_]*[eE][+-]?\\d+(?:f32|f64)?\\b",
+          "name": "constant.numeric.float.morrow"
+        },
+        {
+          "match": "\\b\\d[\\d_]*(?:i8|i16|i32|i64|i128|u8|u16|u32|u64|u128|isize|usize)?\\b",
+          "name": "constant.numeric.integer.morrow"
+        }
+      ]
+    },
+    "labels": {
+      "patterns": [
+        {
+          "match": "(')([A-Za-z_][A-Za-z0-9_]*)(?=\\s*:)",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.label.morrow"
+            },
+            "2": {
+              "name": "entity.name.label.morrow"
+            }
+          }
+        },
+        {
+          "match": "(')([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.label.morrow"
+            },
+            "2": {
+              "name": "entity.name.label.morrow"
+            }
+          }
+        }
+      ]
+    },
+    "function-signature": {
+      "begin": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(?:<[^<>]*>\\s*)?(?=\\()",
+      "end": "\\)",
+      "beginCaptures": {
+        "1": {
+          "name": "storage.type.function.morrow"
+        },
+        "2": {
+          "name": "entity.name.function.morrow"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.group.morrow"
+        }
+      },
+      "patterns": [
+        {
+          "match": "\\b([a-z_][A-Za-z0-9_]*)(?=\\s*:)",
+          "name": "variable.parameter.morrow"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "member-access": {
+      "patterns": [
+        {
+          "match": "(\\.)(\\s*)([a-z_][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.morrow"
+            },
+            "2": {
+              "name": "meta.whitespace.morrow"
+            },
+            "3": {
+              "name": "variable.other.property.morrow"
+            }
+          }
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.function.morrow"
+            },
+            "2": {
+              "name": "entity.name.function.morrow"
+            }
+          }
+        },
+        {
+          "match": "\\b(type|enum|trait)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.morrow"
+            },
+            "2": {
+              "name": "entity.name.type.morrow"
+            }
+          }
+        },
+        {
+          "match": "\\b(extend)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.morrow"
+            },
+            "2": {
+              "name": "entity.name.type.morrow"
+            }
+          }
+        },
+        {
+          "match": "\\b(const)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.morrow"
+            },
+            "2": {
+              "name": "constant.other.morrow"
+            }
+          }
+        },
+        {
+          "match": "\\b(use)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.morrow"
+            },
+            "2": {
+              "name": "entity.name.namespace.morrow"
+            }
+          }
+        },
+        {
+          "match": "\\b(as)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.morrow"
+            },
+            "2": {
+              "name": "entity.name.namespace.morrow"
+            }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "match": "\\b(?:pub|mut|view|distinct|dyn|comptime|unsafe|extern|static|pure|move|region|scope)\\b",
+          "name": "storage.modifier.morrow"
+        },
+        {
+          "match": "\\b(?:fn|type|enum|trait|extend|const|let|var)\\b",
+          "name": "storage.type.morrow"
+        },
+        {
+          "match": "\\b(?:if|else|match|for|while|loop|in|break|continue|return|throw|throws|catch|defer|where|requires|ensures|as|use)\\b",
+          "name": "keyword.control.morrow"
+        },
+        {
+          "match": "\\b(map)\\b(?=\\s*\\{)",
+          "name": "keyword.other.map.morrow"
+        },
+        {
+          "match": "\\b(?:true|false)\\b",
+          "name": "constant.language.boolean.morrow"
+        },
+        {
+          "match": "\\b(?:self|Self)\\b",
+          "name": "variable.language.morrow"
+        }
+      ]
+    },
+    "builtin-functions": {
+      "patterns": [
+        {
+          "match": "\\b(?:print|eprintln|panic|assert)\\b(?=\\s*\\()",
+          "name": "support.function.builtin.morrow"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "match": "\\b[A-Z][A-Z0-9_]{1,}\\b",
+          "name": "constant.other.morrow"
+        }
+      ]
+    },
+    "enum-members": {
+      "patterns": [
+        {
+          "match": "\\b([A-Z][A-Za-z0-9_]*)(\\.)([A-Z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "entity.name.type.morrow"
+            },
+            "2": {
+              "name": "punctuation.accessor.morrow"
+            },
+            "3": {
+              "name": "variable.other.enummember.morrow"
+            }
+          }
+        },
+        {
+          "match": "(\\.)([A-Z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.morrow"
+            },
+            "2": {
+              "name": "variable.other.enummember.morrow"
+            }
+          }
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "match": "\\b(?:Int|Float|Bool|Char|Text|Bytes|Unit|Never)\\b",
+          "name": "support.type.primitive.morrow"
+        },
+        {
+          "match": "\\b(?:List|Map|Option|Result|Json|Range)\\b",
+          "name": "support.type.builtin.morrow"
+        },
+        {
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b",
+          "name": "entity.name.type.morrow"
+        }
+      ]
+    },
+    "function-calls": {
+      "patterns": [
+        {
+          "match": "(\\.)(\\s*)([a-z_][A-Za-z0-9_]*)(?=\\s*(?:<[^<>]*>\\s*)?\\()",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.morrow"
+            },
+            "2": {
+              "name": "meta.whitespace.morrow"
+            },
+            "3": {
+              "name": "entity.name.function.morrow"
+            }
+          }
+        },
+        {
+          "match": "\\b([a-z_][A-Za-z0-9_]*)\\b(?=\\s*(?:<[^<>]*>\\s*)?\\()",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.morrow"
+            }
+          }
+        }
+      ]
+    },
+    "properties": {
+      "patterns": [
+        {
+          "match": "(\\.)(\\s*)([a-z_][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.morrow"
+            },
+            "2": {
+              "name": "meta.whitespace.morrow"
+            },
+            "3": {
+              "name": "variable.other.property.morrow"
+            }
+          }
+        },
+        {
+          "match": "\\b([a-z_][A-Za-z0-9_]*)(?=\\s*:(?!:))",
+          "captures": {
+            "1": {
+              "name": "variable.other.property.morrow"
+            }
+          }
+        }
+      ]
+    },
+    "variables": {
+      "patterns": [
+        {
+          "match": "\\b[a-z_][A-Za-z0-9_]*\\b",
+          "name": "variable.other.morrow"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "match": "\\|>|\\?\\?|=>|->|\\.\\.=|\\.\\.<|\\.\\.|==|!=|<=|>=|&&|\\|\\||<<=|>>=|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|<<|>>|=|<|>|\\+|-|\\*|/|%|&|\\||\\^|~|!|\\?",
+          "name": "keyword.operator.morrow"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "match": "[()\\[\\]{}]",
+          "name": "punctuation.section.group.morrow"
+        },
+        {
+          "match": ",",
+          "name": "punctuation.separator.comma.morrow"
+        },
+        {
+          "match": ";",
+          "name": "punctuation.terminator.statement.morrow"
+        },
+        {
+          "match": ":",
+          "name": "punctuation.separator.colon.morrow"
+        },
+        {
+          "match": "\\.",
+          "name": "punctuation.accessor.morrow"
+        }
+      ]
+    }
+  }
+}

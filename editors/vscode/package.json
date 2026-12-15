@@ -1,0 +1,209 @@
+{
+  "name": "morrow",
+  "displayName": "Morrow",
+  "description": "Morrow language support: syntax highlighting, language server, completion, hints and run commands.",
+  "version": "0.1.0",
+  "publisher": "morrow",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "keywords": [
+    "morrow",
+    "language-server",
+    "lsp"
+  ],
+  "main": "./src/extension.js",
+  "activationEvents": [
+    "onLanguage:morrow"
+  ],
+  "scripts": {
+    "validate": "node test/validate.js",
+    "package": "npx @vscode/vsce package"
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "morrow",
+        "aliases": [
+          "Morrow"
+        ],
+        "extensions": [
+          ".morrow"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "morrow",
+        "scopeName": "source.morrow",
+        "path": "./syntaxes/morrow.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "morrow",
+        "path": "./snippets/morrow.json"
+      }
+    ],
+    "configuration": {
+      "title": "Morrow",
+      "properties": {
+        "morrow.path": {
+          "type": "string",
+          "default": "morrow",
+          "scope": "resource",
+          "description": "Path to the morrow executable. It is used for `morrow lsp` and for the run, build, test and check commands."
+        },
+        "morrow.server.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Start the Morrow language server for diagnostics, completion, hover and hints."
+        },
+        "morrow.run.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "resource",
+          "description": "Extra arguments passed to `morrow run` when you use the Run button or shortcut."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "morrow.run",
+        "title": "Morrow: Run File",
+        "category": "Morrow",
+        "icon": "$(play)"
+      },
+      {
+        "command": "morrow.build",
+        "title": "Morrow: Build Native Executable",
+        "category": "Morrow",
+        "icon": "$(gear)"
+      },
+      {
+        "command": "morrow.buildFused",
+        "title": "Morrow: Build Fused Executable",
+        "category": "Morrow",
+        "icon": "$(package)"
+      },
+      {
+        "command": "morrow.test",
+        "title": "Morrow: Test File",
+        "category": "Morrow",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "morrow.check",
+        "title": "Morrow: Check File",
+        "category": "Morrow",
+        "icon": "$(check)"
+      },
+      {
+        "command": "morrow.restartServer",
+        "title": "Morrow: Restart Language Server",
+        "category": "Morrow",
+        "icon": "$(refresh)"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "morrow.run",
+        "key": "ctrl+f5",
+        "mac": "cmd+f5",
+        "when": "editorLangId == morrow"
+      },
+      {
+        "command": "morrow.build",
+        "key": "ctrl+shift+b",
+        "mac": "cmd+shift+b",
+        "when": "editorLangId == morrow"
+      },
+      {
+        "command": "morrow.test",
+        "key": "ctrl+alt+t",
+        "mac": "cmd+alt+t",
+        "when": "editorLangId == morrow"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "morrow.run",
+          "when": "resourceLangId == morrow",
+          "group": "navigation@10"
+        },
+        {
+          "command": "morrow.build",
+          "when": "resourceLangId == morrow",
+          "group": "navigation@11"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "morrow.run",
+          "when": "resourceLangId == morrow",
+          "group": "morrow@1"
+        },
+        {
+          "command": "morrow.build",
+          "when": "resourceLangId == morrow",
+          "group": "morrow@2"
+        },
+        {
+          "command": "morrow.check",
+          "when": "resourceLangId == morrow",
+          "group": "morrow@3"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "morrow.run",
+          "when": "editorLangId == morrow"
+        },
+        {
+          "command": "morrow.build",
+          "when": "editorLangId == morrow"
+        },
+        {
+          "command": "morrow.buildFused",
+          "when": "editorLangId == morrow"
+        },
+        {
+          "command": "morrow.test",
+          "when": "editorLangId == morrow"
+        },
+        {
+          "command": "morrow.check",
+          "when": "editorLangId == morrow"
+        },
+        {
+          "command": "morrow.restartServer"
+        }
+      ]
+    },
+    "taskDefinitions": [
+      {
+        "type": "morrow",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "One of: run, build, buildFused, test, check."
+          }
+        }
+      }
+    ]
+  }
+}

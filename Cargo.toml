@@ -9,6 +9,7 @@ members = [
     "crates/morrow-vm",
     "crates/morrow-native",
     "crates/morrow-package",
+    "crates/morrow-lsp",
     "crates/morrow-cli",
 ]
 
@@ -25,6 +26,7 @@ morrow-bytecode = { path = "crates/morrow-bytecode" }
 morrow-vm = { path = "crates/morrow-vm" }
 morrow-native = { path = "crates/morrow-native" }
 morrow-package = { path = "crates/morrow-package" }
+morrow-lsp = { path = "crates/morrow-lsp" }
 serde = { version = "1.0", features = ["derive"] }
 bincode = "1.3"
 

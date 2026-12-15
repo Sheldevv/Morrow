@@ -1,0 +1,43 @@
+[
+  {
+    "label": "Morrow: run current file",
+    "command": "morrow",
+    "args": ["run", "$ZED_FILE"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always",
+    "save": "current",
+    "tags": ["morrow-run"]
+  },
+  {
+    "label": "Morrow: build current file",
+    "command": "morrow",
+    "args": ["build", "$ZED_FILE"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always",
+    "save": "current"
+  },
+  {
+    "label": "Morrow: test current file",
+    "command": "morrow",
+    "args": ["test", "$ZED_FILE"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always",
+    "save": "current"
+  },
+  {
+    "label": "Morrow: check current file",
+    "command": "morrow",
+    "args": ["check", "$ZED_FILE"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always",
+    "save": "current"
+  }
+]

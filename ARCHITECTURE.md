@@ -62,7 +62,13 @@ libraries, and the VM still validates the same image bytes. See
 | `morrow-vm` | image loading, compatibility checks, execution |
 | `morrow-native` | target table, C emitter, C toolchain driver, optimisation levels |
 | `morrow-package` | `.mpk` container, manifests, dependency views, headers, docs |
+| `morrow-lsp` | JSON-RPC transport, document symbols, completion, hover, hints, semantic tokens |
 | `morrow-cli` | command dispatch, build modes, projects, packages, plugins, rendering |
+
+The language server is a second consumer of the syntax trees and the checker,
+not a second front end. It keeps one checked document in memory, publishes the
+checker's diagnostics, and answers editor requests from the same AST. `morrow
+lsp` is the process; `editors/vscode` and `editors/zed` are clients.
 
 ## One checked image, four models
 

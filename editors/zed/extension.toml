@@ -1,0 +1,22 @@
+id = "morrow"
+name = "Morrow"
+version = "0.1.0"
+schema_version = 1
+authors = ["Morrow contributors"]
+description = "Morrow language support: syntax highlighting with the Morrow tree-sitter grammar, outline, indentation, and the `morrow lsp` language server for diagnostics, completion, hover, signature help, inlay hints, and go-to-definition."
+repository = "https://github.com/Sheldevv/Morrow"
+
+[grammars.morrow]
+repository = "https://github.com/Sheldevv/Morrow"
+# Zed runs `git fetch --depth 1 origin <rev>` and `git checkout <rev>`.
+# `main` works today. Before publishing, replace it with the full SHA of a
+# commit on main that contains editors/zed/grammars/morrow/src/parser.c.
+rev = "main"
+path = "editors/zed/grammars/morrow"
+
+[language_servers.morrow-lsp]
+name = "Morrow Language Server"
+languages = ["Morrow"]
+
+[language_servers.morrow-lsp.language_ids]
+Morrow = "morrow"

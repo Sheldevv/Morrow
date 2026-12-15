@@ -16,3 +16,4 @@ morrow-bytecode.workspace = true
 morrow-vm.workspace = true
 morrow-native.workspace = true
 morrow-package.workspace = true
+morrow-lsp.workspace = true

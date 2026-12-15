@@ -159,6 +159,7 @@ dependencies = [
  "morrow-bytecode",
  "morrow-diagnostics",
  "morrow-interpreter",
+ "morrow-lsp",
  "morrow-native",
  "morrow-package",
  "morrow-semantics",
@@ -175,6 +176,15 @@ dependencies = [
 
 [[package]]
 name = "morrow-interpreter"
+version = "0.4.0"
+dependencies = [
+ "morrow-diagnostics",
+ "morrow-semantics",
+ "morrow-syntax",
+]
+
+[[package]]
+name = "morrow-lsp"
 version = "0.4.0"
 dependencies = [
  "morrow-diagnostics",

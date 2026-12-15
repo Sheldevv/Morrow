@@ -80,6 +80,13 @@ fn main() -> ExitCode {
         "run" => command_run(&arguments[1..]),
         "build" => command_build(&arguments[1..]),
         "vm" => command_vm(&arguments[1..]),
+        "lsp" => match morrow_lsp::run_stdio() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("morrow lsp: {error}");
+                ExitCode::from(1)
+            }
+        },
         "target" => command_target(&arguments[1..]),
         "check" => command_check(&arguments[1..]),
         "test" => command_test(&arguments[1..]),
@@ -100,7 +107,7 @@ fn main() -> ExitCode {
         "plugin" => ecosystem::command_plugin(&arguments[1..]),
         "fmt" | "lint" | "repl" => {
             eprintln!(
-                "morrow {command}: not implemented yet. This version implements new, init, run, build, vm, target, check, test, doc, audit, package, inspect, add, remove, install, update, publish, search and plugin."
+                "morrow {command}: not implemented yet. This version implements new, init, run, build, vm, lsp, target, check, test, doc, audit, package, inspect, add, remove, install, update, publish, search and plugin."
             );
             ExitCode::from(2)
         }
@@ -131,6 +138,7 @@ fn print_help() {
            build --bytecode [FILE]  build a portable .mbc image\n\
            build --fused [FILE]     fuse the VM and image into one executable\n\
            vm FILE|PKG [ARGS...]  run a bytecode image or package through the VM\n\
+           lsp             run the language server on stdin/stdout\n\
            target list      list native targets and available compilers\n\
            check [FILE]    parse and type-check only\n\
            test [FILE]     run every @test function\n\

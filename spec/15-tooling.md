@@ -98,6 +98,15 @@ second implementation of any rule.
 project after the first index (design target). This is the main reason for the
 query architecture and the "no global inference" rule.
 
+**Status in the reference toolchain (v0.4).** `morrow lsp` implements
+diagnostics, completion, hover, signature help, go-to-definition, document
+symbols, inlay hints and semantic tokens for one file. The compiler still
+compiles one file, so cross-package definition, references, indexing and
+incremental updates are design-only. Rename, code actions, format-on-save and
+the effect and capability parts of hover are not implemented; there is no
+formatter yet. The advertised table above remains the design target, not a claim
+about this release. See `IMPLEMENTATION_STATUS.md` and `docs/editors.md`.
+
 ## 15.4 What a good error looks like
 
 These renderings are normative for tone and structure. They are checked by tests

@@ -18,8 +18,14 @@ and what does not. Every claim about performance in the specification is a
 ## Guides
 
 Task guides are in [docs/](docs/README.md): getting started, the command
-reference, libraries and packages, and troubleshooting. Every example is
-indexed in [examples/README.md](examples/README.md).
+reference, libraries and packages, editor support, and troubleshooting. Every
+example is indexed in [examples/README.md](examples/README.md).
+
+Editors: `morrow lsp` is a language server with diagnostics, completion, hover,
+signature help, inlay hints and semantic tokens. Ready-made extensions live in
+[`editors/vscode`](editors/vscode/README.md) and
+[`editors/zed`](editors/zed/README.md); [docs/editors.md](docs/editors.md) has
+the setup steps and the limits.
 
 ## Run it now
 

@@ -43,6 +43,16 @@ management, generated API headers and a bounded plugin mechanism.
   and `docs/` holds getting-started, CLI, library and troubleshooting guides.
   `tools/check_spec.py` now also checks links in `docs/` and the example
   READMEs.
+- **Language server `morrow lsp`** (`morrow-lsp` crate): diagnostics,
+  completion, hover, signature help, go-to-definition, document symbols, inlay
+  hints and semantic tokens over stdio JSON-RPC. It uses the same lexer, parser
+  and checker as `morrow check` and checks one file at a time.
+- **Editor extensions**: `editors/vscode` is a dependency-free extension with a
+  TextMate grammar, language configuration, snippets, an LSP client, a run
+  button, commands, shortcuts and tasks. `editors/zed` is an extension with a
+  tree-sitter grammar that parses every example, highlighting, brackets,
+  indentation, outline and runnable queries, language tasks and the language
+  server. `docs/editors.md` documents both.
 
 ### Changed
 
@@ -64,7 +74,7 @@ management, generated API headers and a bounded plugin mechanism.
 
 - Hosted registry, network fetch, accounts, ownership, yanking.
 - Package signatures, provenance and transparency logs.
-- Compiler/LSP import of `.mh` headers; LSP, DAP and REPL.
+- Compiler import of `.mh` headers; DAP and REPL. The LSP covers one file.
 - C FFI and native-library binding generation; packaged C libraries are
   distribution artifacts only.
 - Package build scripts and OS sandboxing for plugins.

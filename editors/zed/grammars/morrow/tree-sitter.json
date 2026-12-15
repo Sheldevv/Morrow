@@ -1,0 +1,39 @@
+{
+  "$schema": "https://tree-sitter.github.io/tree-sitter/assets/schemas/config.schema.json",
+  "grammars": [
+    {
+      "name": "morrow",
+      "camelcase": "Morrow",
+      "title": "Morrow",
+      "scope": "source.morrow",
+      "file-types": ["morrow"],
+      "injection-regex": "^morrow$",
+      "class-name": "TreeSitterMorrow",
+      "highlights": "queries/highlights.scm",
+      "brackets": "queries/brackets.scm",
+      "indents": "queries/indents.scm",
+      "outline": "queries/outline.scm"
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT",
+    "description": "Tree-sitter grammar for the Morrow language",
+    "authors": [
+      {
+        "name": "Morrow contributors"
+      }
+    ],
+    "links": {
+      "repository": "https://github.com/Sheldevv/Morrow"
+    }
+  },
+  "bindings": {
+    "c": true,
+    "node": false,
+    "rust": false,
+    "python": false,
+    "go": false,
+    "swift": false
+  }
+}

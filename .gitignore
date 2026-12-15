@@ -3,3 +3,13 @@
 .DS_Store
 *.mpk
 /examples/c-library/native/
+
+# Editor extensions
+editors/vscode/node_modules/
+*.vsix
+editors/zed/extension.wasm
+
+# Tree-sitter build output (the generated parser is committed)
+editors/zed/grammars/morrow/build/
+editors/zed/grammars/morrow/*.o
+editors/zed/grammars/morrow/*.so

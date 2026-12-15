@@ -1,0 +1,15 @@
+[package]
+name = "morrow-zed"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+zed_extension_api = "0.7.0"
+
+# This crate is built by Zed for wasm32-wasip2. Keep it out of the Morrow
+# workspace so `cargo test --workspace` never tries to build it for the host.
+[workspace]

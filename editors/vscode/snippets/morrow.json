@@ -1,0 +1,226 @@
+{
+  "Function": {
+    "prefix": "fn",
+    "body": [
+      "fn ${1:name}(${2})${3: -> ${4:Unit}} {",
+      "    ${0}",
+      "}"
+    ],
+    "description": "A function declaration."
+  },
+  "Public function": {
+    "prefix": "pubfn",
+    "body": [
+      "/// ${1:Describe the function.}",
+      "pub fn ${2:name}(${3}) -> ${4:Unit} {",
+      "    ${0}",
+      "}"
+    ],
+    "description": "A documented public function."
+  },
+  "Main function": {
+    "prefix": "main",
+    "body": [
+      "fn main() {",
+      "    ${0}",
+      "}"
+    ],
+    "description": "The program entry point."
+  },
+  "Immutable binding": {
+    "prefix": "let",
+    "body": [
+      "let ${1:name} = ${0}"
+    ],
+    "description": "Bind a value that cannot be reassigned."
+  },
+  "Typed binding": {
+    "prefix": "lettype",
+    "body": [
+      "let ${1:name}: ${2:Int} = ${0}"
+    ],
+    "description": "Bind a value with an explicit type."
+  },
+  "Mutable binding": {
+    "prefix": "var",
+    "body": [
+      "var ${1:name}: ${2:Int} = ${0}"
+    ],
+    "description": "Bind a value that can be reassigned."
+  },
+  "If": {
+    "prefix": "if",
+    "body": [
+      "if ${1:condition} {",
+      "    ${2}",
+      "} else {",
+      "    ${0}",
+      "}"
+    ],
+    "description": "A conditional expression."
+  },
+  "If let": {
+    "prefix": "iflet",
+    "body": [
+      "if let ${1:pattern} = ${2:value} {",
+      "    ${0}",
+      "}"
+    ],
+    "description": "Match one pattern and run a block."
+  },
+  "Match": {
+    "prefix": "match",
+    "body": [
+      "match ${1:value} {",
+      "    .${2:Variant} => ${3}",
+      "    _ => ${0}",
+      "}"
+    ],
+    "description": "An exhaustive match expression."
+  },
+  "Match with payload": {
+    "prefix": "matchenum",
+    "body": [
+      "match ${1:value} {",
+      "    .${2:Some}(${3:value}) => ${4}",
+      "    .${5:None} => ${0}",
+      "}"
+    ],
+    "description": "Match an Option or an enum with payloads."
+  },
+  "For loop": {
+    "prefix": "for",
+    "body": [
+      "for ${1:item} in ${2:items} {",
+      "    ${0}",
+      "}"
+    ],
+    "description": "Iterate over a list, map, range or text."
+  },
+  "While loop": {
+    "prefix": "while",
+    "body": [
+      "while ${1:condition} {",
+      "    ${0}",
+      "}"
+    ],
+    "description": "A while loop."
+  },
+  "Loop": {
+    "prefix": "loop",
+    "body": [
+      "loop {",
+      "    ${0}",
+      "}"
+    ],
+    "description": "An unconditional loop."
+  },
+  "Record type": {
+    "prefix": "type",
+    "body": [
+      "type ${1:Name} = {",
+      "    ${2:field}: ${3:Text}",
+      "}"
+    ],
+    "description": "A nominal record type."
+  },
+  "Public record type": {
+    "prefix": "pubtype",
+    "body": [
+      "pub type ${1:Name} = {",
+      "    pub ${2:field}: ${3:Text}",
+      "}"
+    ],
+    "description": "A public nominal record type."
+  },
+  "Distinct type": {
+    "prefix": "distinct",
+    "body": [
+      "type ${1:Name} = distinct ${0:Int}"
+    ],
+    "description": "A zero-cost newtype with its own identity."
+  },
+  "Enum": {
+    "prefix": "enum",
+    "body": [
+      "enum ${1:Name} {",
+      "    ${2:Variant}",
+      "    ${3:Other}(${4:value}: ${5:Int})",
+      "}"
+    ],
+    "description": "An enum with unit and payload variants."
+  },
+  "Extension methods": {
+    "prefix": "extend",
+    "body": [
+      "extend ${1:Type} {",
+      "    fn ${2:name}(self: view ${1:Type}) -> ${3:Unit} {",
+      "        ${0}",
+      "    }",
+      "}"
+    ],
+    "description": "Add methods to an existing type."
+  },
+  "Trait": {
+    "prefix": "trait",
+    "body": [
+      "trait ${1:Name} {",
+      "    fn ${2:name}(self: view Self) -> ${3:Unit}",
+      "}"
+    ],
+    "description": "A trait declaration."
+  },
+  "Test": {
+    "prefix": "test",
+    "body": [
+      "@test",
+      "fn ${1:name}() {",
+      "    assert(${2:condition}, \"${3:message}\")",
+      "}"
+    ],
+    "description": "A test function run by `morrow test`."
+  },
+  "Defer": {
+    "prefix": "defer",
+    "body": [
+      "defer {",
+      "    ${0}",
+      "}"
+    ],
+    "description": "Run a block when the enclosing scope exits."
+  },
+  "Closure": {
+    "prefix": "closure",
+    "body": [
+      "|${1:value}| ${0}"
+    ],
+    "description": "A closure with one parameter."
+  },
+  "Pipeline": {
+    "prefix": "pipe",
+    "body": [
+      "${1:value}",
+      "    |> ${2:step}",
+      "    |> ${0}"
+    ],
+    "description": "Pass a value through a chain of calls."
+  },
+  "Throwing function": {
+    "prefix": "throws",
+    "body": [
+      "fn ${1:name}(${2}) -> ${3:Unit} throws ${4:Error} {",
+      "    ${0}",
+      "}"
+    ],
+    "description": "A function that can fail."
+  },
+  "Documentation comment": {
+    "prefix": "doc",
+    "body": [
+      "/// ${1:Summary.}",
+      "/// @param {${2:Int}} ${3:name} - ${4:Description.}",
+      "/// @returns {${5:Int}} ${6:Description.}"
+    ],
+    "description": "A documentation comment for the next declaration."
+  }
+}

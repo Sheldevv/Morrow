@@ -29,12 +29,15 @@ There is no second front end and no second error model.
 | Project kinds | `application`, `library`, `native-library`, `toolchain` in `[package] kind`; libraries check without `main` | Library and application package tests; `check_library` unit path |
 | Dependencies | Path and local-registry resolution, nested/extracted/hybrid, `morrow.lock`, cache in `.morrow/packages` | `package_dependencies_can_be_nested_or_extracted` (including hybrid), `update_refreshes_*`, `add_install_and_remove_*` |
 | Headers/docs | JSON `.mh` headers, public `extend` methods, JSDoc/`@doc` extraction, `D001` validation, `doc --json` and `--from-header` | `doc_emits_a_machine_readable_header_with_jsdoc`, `doc_reports_a_documented_type_mismatch`; package header tests |
+| Language server | `morrow lsp`: diagnostics, completion, hover, signature help, definition, document symbols, inlay hints and semantic tokens for one file | 21 crate tests; CLI test `language_server_serves_diagnostics_hover_and_completion`; `docs/editors.md` |
 | Plugins | External executables, API version check, explicit permission grants, no execution on install, help discovery | `plugin_install_does_not_execute_*`; 11 plugin unit tests |
 
-The hosted registry, package signatures, compiler import of `.mh` headers, LSP/DAP
-consumption, C FFI and package build scripts are **not implemented**. The
-`.mpk` package itself is real, but a packaged Morrow library cannot yet be
-imported by the compiler; it is a distribution artifact plus documentation.
+The hosted registry, package signatures, compiler import of `.mh` headers, DAP,
+C FFI and package build scripts are **not implemented**. The `.mpk` package
+itself is real, but a packaged Morrow library cannot yet be imported by the
+compiler; it is a distribution artifact plus documentation. The language server
+is implemented for one file: `morrow lsp` serves the same parser and checker as
+`morrow check`, and the VS Code and Zed extensions in `editors/` use it.
 
 ### Bytecode and the VM
 
@@ -166,7 +169,7 @@ New code should use the new spellings.
 | Source modules and package linking | One source file per program; `use std.*` is accepted and ignored. `.mpk` distribution and headers work, but compiled libraries cannot yet be imported by the checker. |
 | Hosted registry, accounts, yanking, network fetch | Not implemented; `publish`/`search` use an explicit local registry directory. |
 | Package signatures and provenance | Not implemented; the header reserves flags and integrity is SHA-256 only. |
-| LSP/DAP/REPL, header import, FFI | Not implemented; `doc --from-header` can render a header outside a compiler. |
+| DAP/REPL, header import, FFI | Not implemented; `doc --from-header` can render a header outside a compiler. The LSP is implemented for one file (`morrow lsp`); there is no debug adapter or REPL. |
 | `morrow fmt`, `lint`, `repl` | Not implemented; the CLI says so. `update` is implemented for local registries. |
 | Cross-compilation CI | Targets and compiler discovery exist; only the host target is built in this repository's tests. |
 
@@ -192,8 +195,10 @@ New code should use the new spellings.
   (`fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`).
 - The type table's start-offset collision is regression-tested implicitly by
   interpolation; the parser now shifts inline expression spans.
-- The workspace runs 156 tests: unit tests for each crate, package/plugin tests,
-  and end-to-end CLI tests that build and execute real artifacts.
+- The workspace runs 178 tests: unit tests for each crate, package/plugin tests,
+and end-to-end CLI tests that build and execute real artifacts. One of those
+tests starts `morrow lsp` and exchanges initialize, diagnostics, completion,
+document symbols and shutdown messages over stdio.
 
 ## How to check the claims
 
@@ -239,7 +244,13 @@ programs without running them.
 - `crates/morrow-vm` — image loading and execution.
 - `crates/morrow-native` — targets, C emitter, toolchain driver.
 - `crates/morrow-diagnostics` — codes, spans, rendering.
+- `crates/morrow-lsp` — the `morrow lsp` language server.
 - `crates/morrow-cli` — the `morrow` command.
+- `editors/vscode` — the VS Code extension (TextMate grammar, LSP client, run
+  commands).
+- `editors/zed` — the Zed extension, with a tree-sitter grammar in
+  `editors/zed/grammars/morrow`.
+- `docs/editors.md` — setup and limits for both extensions.
 
 `examples/` has 29 current programs, all listed in
 `examples/manifest.tsv`. 28 run with their expected output;
