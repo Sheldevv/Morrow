@@ -25,6 +25,10 @@ Zed compiles the Rust extension and the tree-sitter parser itself. It needs
 Rust (through rustup) and downloads its own wasi-sdk. If the language server
 does not start, open `zed: open log` and check that `morrow` is on `PATH`.
 
+Zed clones the grammar into `editors/zed/grammars/morrow/`. That directory is
+ignored and must not contain source files. If an earlier install attempt left
+a folder there, delete it and install again.
+
 ## Grammar source and the pin
 
 `extension.toml` loads the grammar from this repository:
@@ -33,11 +37,14 @@ does not start, open `zed: open log` and check that `morrow` is on `PATH`.
 [grammars.morrow]
 repository = "https://github.com/Sheldevv/Morrow"
 rev = "main"
-path = "editors/zed/grammars/morrow"
+path = "editors/tree-sitter-morrow"
 ```
 
-Zed clones that repository, fetches `rev`, checks it out, and compiles
-`editors/zed/grammars/morrow/src/parser.c`.
+Zed clones that repository into `editors/zed/grammars/morrow/`, fetches `rev`,
+checks it out, and compiles
+`editors/zed/grammars/morrow/editors/tree-sitter-morrow/src/parser.c`. The
+grammar lives at `editors/tree-sitter-morrow`, outside the extension, because
+Zed needs `editors/zed/grammars/morrow` for its own clone.
 
 `rev = "main"` is convenient while the grammar is new. **Before publishing**,
 replace it with the full SHA of a commit on `main` that contains the generated
@@ -53,26 +60,29 @@ local checkout that is a git repository with a commit:
 
 ```toml
 [grammars.morrow]
-repository = "file:///absolute/path/to/Morrow/editors/zed/grammars/morrow"
-rev = "<full SHA of a commit in that repository>"
+repository = "file:///absolute/path/to/Morrow"
+rev = "<full SHA of a local commit that contains editors/tree-sitter-morrow>"
+path = "editors/tree-sitter-morrow"
 ```
 
-Do not keep that local override in a commit.
+This clones the whole Morrow repository from disk. The commit must exist; an
+uncommitted grammar cannot be fetched. Do not keep this local override in a
+commit.
 
 ## Queries
 
 Zed loads `highlights.scm`, `brackets.scm`, `indents.scm`, `outline.scm`, and
 `runnables.scm` from the language directory (`languages/morrow/`), not from the
 grammar repository. The first four are copies of the grammar's queries in
-`grammars/morrow/queries/`. `runnables.scm` is maintained here. After changing
-the grammar queries, copy them across:
+`editors/tree-sitter-morrow/queries/`. `runnables.scm` is maintained here.
+After changing the grammar queries, copy them across:
 
 ```sh
 cd editors/zed
-cp grammars/morrow/queries/highlights.scm \
-   grammars/morrow/queries/brackets.scm \
-   grammars/morrow/queries/indents.scm \
-   grammars/morrow/queries/outline.scm \
+cp ../tree-sitter-morrow/queries/highlights.scm \
+   ../tree-sitter-morrow/queries/brackets.scm \
+   ../tree-sitter-morrow/queries/indents.scm \
+   ../tree-sitter-morrow/queries/outline.scm \
    languages/morrow/
 ```
 

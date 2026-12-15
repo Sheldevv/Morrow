@@ -23,7 +23,7 @@ Use tree-sitter CLI 0.24.7. Do not install Node packages in this folder.
 
 ```bash
 npm install --prefix /tmp/ts tree-sitter-cli@0.24.7
-cd editors/zed/grammars/morrow
+cd editors/tree-sitter-morrow
 /tmp/ts/node_modules/.bin/tree-sitter generate
 ```
 
@@ -33,19 +33,19 @@ warnings in the generated build are accepted and covered by parse tests.
 ## Test against the real programs
 
 Every current example must parse with zero `ERROR` and zero `MISSING` nodes.
-Five levels up from this folder is the repository root.
+Two levels up from this folder is the repository root.
 
 ```bash
-cd editors/zed/grammars/morrow
+cd editors/tree-sitter-morrow
 
 tree-sitter parse -q \
-  ../../../../examples/*.morrow \
-  ../../../../examples/morrow-library/src/lib.morrow
+  ../../examples/*.morrow \
+  ../../examples/morrow-library/src/lib.morrow
 
-tree-sitter query queries/highlights.scm ../../../../examples/enums.morrow
-tree-sitter query queries/brackets.scm ../../../../examples/types.morrow
-tree-sitter query queries/indents.scm ../../../../examples/pipelines.morrow
-tree-sitter query queries/outline.scm ../../../../examples/data.morrow
+tree-sitter query queries/highlights.scm ../../examples/enums.morrow
+tree-sitter query queries/brackets.scm ../../examples/types.morrow
+tree-sitter query queries/indents.scm ../../examples/pipelines.morrow
+tree-sitter query queries/outline.scm ../../examples/data.morrow
 ```
 
 `tree-sitter parse -q` exits non-zero when any file contains a syntax error, so

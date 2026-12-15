@@ -8,11 +8,14 @@ repository = "https://github.com/Sheldevv/Morrow"
 
 [grammars.morrow]
 repository = "https://github.com/Sheldevv/Morrow"
-# Zed runs `git fetch --depth 1 origin <rev>` and `git checkout <rev>`.
-# `main` works today. Before publishing, replace it with the full SHA of a
-# commit on main that contains editors/zed/grammars/morrow/src/parser.c.
+# Zed runs `git fetch --depth 1 origin <rev>`, checks it out into
+# `editors/zed/grammars/morrow/`, and compiles the grammar at `path` inside that
+# checkout. The grammar must not live inside `editors/zed/grammars/`, because
+# Zed clones into that directory.
+# `main` works after this layout is pushed. Before publishing, replace it with
+# the full SHA of a commit on main that contains the generated parser.
 rev = "main"
-path = "editors/zed/grammars/morrow"
+path = "editors/tree-sitter-morrow"
 
 [language_servers.morrow-lsp]
 name = "Morrow Language Server"

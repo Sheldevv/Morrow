@@ -106,7 +106,7 @@ extension also contributes a `morrow` task type for `run`, `build`,
 
 The extension is in [`editors/zed`](../editors/zed/README.md). Zed uses
 tree-sitter for highlighting; it does not read TextMate grammars. The grammar
-is in [`editors/zed/grammars/morrow`](../editors/zed/grammars/morrow/README.md)
+is in [`editors/tree-sitter-morrow`](../editors/tree-sitter-morrow/README.md)
 and parses every program in [`examples/`](../examples).
 
 ### Install as a development extension
@@ -127,24 +127,28 @@ needs Rust and downloads its own wasi-sdk.
 [grammars.morrow]
 repository = "https://github.com/Sheldevv/Morrow"
 rev = "main"
-path = "editors/zed/grammars/morrow"
+path = "editors/tree-sitter-morrow"
 ```
 
-Zed clones the repository, checks out `rev`, and compiles
-`editors/zed/grammars/morrow/src/parser.c`. `main` is convenient while the
-grammar is new. Before publishing, replace it with the full SHA of a commit
-that contains the generated parser, because Zed fetches with
-`--depth 1 origin <rev>`.
+Zed clones the repository into `editors/zed/grammars/morrow`, checks out `rev`,
+and compiles the grammar at `path` inside that clone. The grammar must stay
+outside `editors/zed/grammars/` because Zed uses that directory for its clone.
+`main` is convenient while the grammar is new. Before publishing, replace it
+with the full SHA of a commit that contains the generated parser, because Zed
+fetches with `--depth 1 origin <rev>`.
 
-If the grammar is not pushed yet, point the entry at a local git repository:
+If the grammar is not pushed yet, point the entry at the local repository and a
+local commit:
 
 ```toml
 [grammars.morrow]
-repository = "file:///absolute/path/to/Morrow/editors/zed/grammars/morrow"
-rev = "<full SHA of a commit in that repository>"
+repository = "file:///absolute/path/to/Morrow"
+rev = "<full SHA of a local commit that contains editors/tree-sitter-morrow>"
+path = "editors/tree-sitter-morrow"
 ```
 
-Do not keep that local override in a commit.
+The commit must exist; an uncommitted grammar cannot be fetched. Do not keep
+this local override in a commit.
 
 ### Queries
 
@@ -155,10 +159,10 @@ query change, copy them again:
 
 ```bash
 cd editors/zed
-cp grammars/morrow/queries/highlights.scm \
-   grammars/morrow/queries/brackets.scm \
-   grammars/morrow/queries/indents.scm \
-   grammars/morrow/queries/outline.scm \
+cp ../tree-sitter-morrow/queries/highlights.scm \
+   ../tree-sitter-morrow/queries/brackets.scm \
+   ../tree-sitter-morrow/queries/indents.scm \
+   ../tree-sitter-morrow/queries/outline.scm \
    languages/morrow/
 ```
 
@@ -212,10 +216,10 @@ cargo test -p morrow-cli --test cli language_server
 cd editors/vscode && node test/validate.js
 
 # The Zed grammar parses every example with no ERROR nodes.
-cd editors/zed/grammars/morrow
-tree-sitter parse -q ../../../../examples/*.morrow
-tree-sitter query queries/highlights.scm ../../../../examples/enums.morrow
-cd ../..
+cd editors/tree-sitter-morrow
+tree-sitter parse -q ../../examples/*.morrow
+tree-sitter query queries/highlights.scm ../../examples/enums.morrow
+cd ../zed
 cargo build --target wasm32-wasip2 --release
 ```
 

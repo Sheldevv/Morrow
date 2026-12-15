@@ -249,7 +249,7 @@ programs without running them.
 - `editors/vscode` — the VS Code extension (TextMate grammar, LSP client, run
   commands).
 - `editors/zed` — the Zed extension, with a tree-sitter grammar in
-  `editors/zed/grammars/morrow`.
+  `editors/tree-sitter-morrow`.
 - `docs/editors.md` — setup and limits for both extensions.
 
 `examples/` has 29 current programs, all listed in
