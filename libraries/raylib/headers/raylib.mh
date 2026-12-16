@@ -1,0 +1,193 @@
+{
+  "format": 1,
+  "package": {
+    "name": "@morrow/raylib",
+    "version": "0.1.0",
+    "kind": "native-library",
+    "private": false
+  },
+  "items": [
+    {
+      "name": "Camera2D",
+      "kind": "type",
+      "signature": "type Camera2D = { offset: Vector2, target: Vector2, rotation: Float, zoom: Float }",
+      "docs": {
+        "summary": "A 2D camera matching raylib's `Camera2D` layout.",
+        "params": {},
+        "throws": [],
+        "examples": [],
+        "see": [],
+        "internal": false
+      },
+      "deprecated": false
+    },
+    {
+      "name": "Color",
+      "kind": "type",
+      "signature": "type Color = { r: Int, g: Int, b: Int, a: Int }",
+      "docs": {
+        "summary": "An RGBA color matching raylib's `Color` channels (0 to 255 each).",
+        "params": {},
+        "throws": [],
+        "examples": [],
+        "see": [],
+        "internal": false
+      },
+      "deprecated": false
+    },
+    {
+      "name": "Key",
+      "kind": "enum",
+      "signature": "enum Key { Space, Escape, Enter, Backspace, Tab, Left, Right, Up, Down, A, B, C, D }",
+      "docs": {
+        "summary": "Basic raylib-style key codes. Values match raylib's keyboard constants where listed in `headers/raylib.h`.",
+        "params": {},
+        "throws": [],
+        "examples": [],
+        "see": [],
+        "internal": false
+      },
+      "deprecated": false
+    },
+    {
+      "name": "Rectangle",
+      "kind": "type",
+      "signature": "type Rectangle = { x: Float, y: Float, width: Float, height: Float }",
+      "docs": {
+        "summary": "An axis-aligned rectangle matching raylib's `Rectangle` layout.",
+        "params": {},
+        "throws": [],
+        "examples": [],
+        "see": [],
+        "internal": false
+      },
+      "deprecated": false
+    },
+    {
+      "name": "Vector2",
+      "kind": "type",
+      "signature": "type Vector2 = { x: Float, y: Float }",
+      "docs": {
+        "summary": "A 2D vector matching raylib's `Vector2` layout.",
+        "params": {},
+        "throws": [],
+        "examples": [],
+        "see": [],
+        "internal": false
+      },
+      "deprecated": false
+    },
+    {
+      "name": "camera2D",
+      "kind": "fn",
+      "signature": "fn camera2D(offset: Vector2, target: Vector2) -> Camera2D",
+      "docs": {
+        "summary": "Creates a 2D camera with rotation 0 and zoom 1.",
+        "params": {
+          "offset": {
+            "ty": "Vector2",
+            "text": "Screen offset."
+          },
+          "target": {
+            "ty": "Vector2",
+            "text": "World target point."
+          }
+        },
+        "returns": "{Camera2D} The new camera.",
+        "throws": [],
+        "examples": [],
+        "see": [],
+        "internal": false
+      },
+      "deprecated": false
+    },
+    {
+      "name": "color",
+      "kind": "fn",
+      "signature": "fn color(r: Int, g: Int, b: Int, a: Int) -> Color",
+      "docs": {
+        "summary": "Creates an RGBA color from 0 to 255 channel values.",
+        "params": {
+          "a": {
+            "ty": "Int",
+            "text": "Alpha channel."
+          },
+          "b": {
+            "ty": "Int",
+            "text": "Blue channel."
+          },
+          "g": {
+            "ty": "Int",
+            "text": "Green channel."
+          },
+          "r": {
+            "ty": "Int",
+            "text": "Red channel."
+          }
+        },
+        "returns": "{Color} The new color.",
+        "throws": [],
+        "examples": [],
+        "see": [],
+        "internal": false
+      },
+      "deprecated": false
+    },
+    {
+      "name": "rectangle",
+      "kind": "fn",
+      "signature": "fn rectangle(x: Float, y: Float, width: Float, height: Float) -> Rectangle",
+      "docs": {
+        "summary": "Creates a rectangle from its top-left corner and size.",
+        "params": {
+          "height": {
+            "ty": "Float",
+            "text": "Rectangle height."
+          },
+          "width": {
+            "ty": "Float",
+            "text": "Rectangle width."
+          },
+          "x": {
+            "ty": "Float",
+            "text": "Left coordinate."
+          },
+          "y": {
+            "ty": "Float",
+            "text": "Top coordinate."
+          }
+        },
+        "returns": "{Rectangle} The new rectangle.",
+        "throws": [],
+        "examples": [],
+        "see": [],
+        "internal": false
+      },
+      "deprecated": false
+    },
+    {
+      "name": "vector2",
+      "kind": "fn",
+      "signature": "fn vector2(x: Float, y: Float) -> Vector2",
+      "docs": {
+        "summary": "Creates a 2D vector.",
+        "params": {
+          "x": {
+            "ty": "Float",
+            "text": "Horizontal component."
+          },
+          "y": {
+            "ty": "Float",
+            "text": "Vertical component."
+          }
+        },
+        "returns": "{Vector2} The new vector.",
+        "throws": [],
+        "examples": [],
+        "see": [],
+        "internal": false
+      },
+      "deprecated": false
+    }
+  ]
+}

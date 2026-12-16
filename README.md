@@ -127,7 +127,9 @@ Morrow has a second portable format: `.mpk`, a versioned package with a
 manifest, indexed entries, SHA-256 hashes, per-entry compression and optional
 dependencies. It is a purpose-built container, not a renamed ZIP. Four package
 kinds share it: applications, Morrow libraries, Morrow C libraries and
-toolchains.
+toolchains. The first official libraries are in [`libraries/`](libraries/README.md):
+`@morrow/gfx`, `@morrow/gui` and `@morrow/raylib`, with `.mpk` files ready for
+upload in `dist/packages/`.
 
 ```bash
 morrow registry serve --website website   # API, packages and website on one address
@@ -173,7 +175,10 @@ also hosted at <https://morrow-mp0kh0.freebuff.site>. It includes documentation
 search with Stable and Development channels, generated API reference, package
 and toolchain pages, accounts and a dashboard, and a downloads page that reads
 GitHub Releases directly. CI and release automation are in
-`.github/workflows/`; the first published release is [v0.5.0](https://github.com/Sheldevv/Morrow/releases/tag/v0.5.0).
+`.github/workflows/`; the first published release is
+[v0.5.0](https://github.com/Sheldevv/Morrow/releases/tag/v0.5.0), and the latest
+is [v0.5.1](https://github.com/Sheldevv/Morrow/releases/tag/v0.5.1). Releases
+include CLI and VM archives, the VS Code `.vsix` and the Zed extension package.
 See [docs/ci-cd.md](docs/ci-cd.md).
 
 ## Syntax and data design

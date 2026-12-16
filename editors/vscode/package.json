@@ -2,9 +2,13 @@
   "name": "morrow",
   "displayName": "Morrow",
   "description": "Morrow language support: syntax highlighting, language server, completion, hints and run commands.",
-  "version": "0.1.0",
+  "version": "0.5.1",
   "publisher": "morrow",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Sheldevv/Morrow.git"
+  },
   "engines": {
     "vscode": "^1.75.0"
   },

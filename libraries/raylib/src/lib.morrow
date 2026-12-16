@@ -1,0 +1,172 @@
+// Planned Morrow-facing API for the bundled raylib 6.2 native library.
+//
+// This source is checked as a library and used to generate `headers/raylib.mh`
+// and `docs/raylib.md`. The C ABI lives in `headers/raylib.h` and the native
+// archives. The compiler has no FFI calls yet, so these declarations cover the
+// value types and geometry helpers; window, input, drawing and audio calls are
+// listed with the C header and will bind when FFI is implemented.
+
+/**
+ * A 2D vector matching raylib's `Vector2` layout.
+ */
+pub type Vector2 = { x: Float, y: Float }
+
+/**
+ * An RGBA color matching raylib's `Color` channels (0 to 255 each).
+ */
+pub type Color = { r: Int, g: Int, b: Int, a: Int }
+
+/**
+ * An axis-aligned rectangle matching raylib's `Rectangle` layout.
+ */
+pub type Rectangle = { x: Float, y: Float, width: Float, height: Float }
+
+/**
+ * A 2D camera matching raylib's `Camera2D` layout.
+ */
+pub type Camera2D = {
+    offset: Vector2,
+    target: Vector2,
+    rotation: Float,
+    zoom: Float
+}
+
+/**
+ * Basic raylib-style key codes. Values match raylib's keyboard constants where
+ * listed in `headers/raylib.h`.
+ */
+pub enum Key {
+    Space,
+    Escape,
+    Enter,
+    Backspace,
+    Tab,
+    Left,
+    Right,
+    Up,
+    Down,
+    A,
+    B,
+    C,
+    D
+}
+
+/**
+ * Creates a 2D vector.
+ * @param {Float} x - Horizontal component.
+ * @param {Float} y - Vertical component.
+ * @returns {Vector2} The new vector.
+ */
+pub fn vector2(x: Float, y: Float) -> Vector2 {
+    let result: Vector2 = { x: x, y: y }
+    return result
+}
+
+/**
+ * Creates an RGBA color from 0 to 255 channel values.
+ * @param {Int} r - Red channel.
+ * @param {Int} g - Green channel.
+ * @param {Int} b - Blue channel.
+ * @param {Int} a - Alpha channel.
+ * @returns {Color} The new color.
+ */
+pub fn color(r: Int, g: Int, b: Int, a: Int = 255) -> Color {
+    let result: Color = { r: r, g: g, b: b, a: a }
+    return result
+}
+
+/**
+ * Creates a rectangle from its top-left corner and size.
+ * @param {Float} x - Left coordinate.
+ * @param {Float} y - Top coordinate.
+ * @param {Float} width - Rectangle width.
+ * @param {Float} height - Rectangle height.
+ * @returns {Rectangle} The new rectangle.
+ */
+pub fn rectangle(x: Float, y: Float, width: Float, height: Float) -> Rectangle {
+    let result: Rectangle = { x: x, y: y, width: width, height: height }
+    return result
+}
+
+/**
+ * Creates a 2D camera with rotation 0 and zoom 1.
+ * @param {Vector2} offset - Screen offset.
+ * @param {Vector2} target - World target point.
+ * @returns {Camera2D} The new camera.
+ */
+pub fn camera2D(offset: Vector2, target: Vector2) -> Camera2D {
+    let result: Camera2D = {
+        offset: offset,
+        target: target,
+        rotation: 0.0,
+        zoom: 1.0
+    }
+    return result
+}
+
+extend Vector2 {
+    /**
+     * Adds another vector.
+     * @param {Vector2} other - Vector to add.
+     * @returns {Vector2} The component-wise sum.
+     */
+    pub fn add(self: view Vector2, other: Vector2) -> Vector2 {
+        return vector2(self.x + other.x, self.y + other.y)
+    }
+
+    /**
+     * Subtracts another vector.
+     * @param {Vector2} other - Vector to subtract.
+     * @returns {Vector2} The component-wise difference.
+     */
+    pub fn sub(self: view Vector2, other: Vector2) -> Vector2 {
+        return vector2(self.x - other.x, self.y - other.y)
+    }
+
+    /**
+     * Multiplies both components by a scalar.
+     * @param {Float} factor - Scalar factor.
+     * @returns {Vector2} The scaled vector.
+     */
+    pub fn scale(self: view Vector2, factor: Float) -> Vector2 {
+        return vector2(self.x * factor, self.y * factor)
+    }
+
+    /**
+     * Returns the dot product with another vector.
+     * @param {Vector2} other - Other vector.
+     * @returns {Float} The dot product.
+     */
+    pub fn dot(self: view Vector2, other: Vector2) -> Float {
+        return self.x * other.x + self.y * other.y
+    }
+}
+
+extend Rectangle {
+    /**
+     * Returns true when a point lies inside or on the edge of the rectangle.
+     * @param {Vector2} point - Point to test.
+     * @returns {Bool} Whether the point is inside.
+     */
+    pub fn contains(self: view Rectangle, point: Vector2) -> Bool {
+        return point.x >= self.x && point.x <= self.x + self.width && point.y >= self.y && point.y <= self.y + self.height
+    }
+}
+
+@test
+fn bindingHelpersWork() {
+    let a = vector2(1.0, 2.0)
+    let b = vector2(3.0, 4.0)
+    let sum = a.add(b)
+    assert(sum.x == 4.0 && sum.y == 6.0, "add")
+    assert(a.dot(b) == 11.0, "dot")
+    let scaled = a.scale(2.0)
+    assert(scaled.x == 2.0 && scaled.y == 4.0, "scale")
+    let area = rectangle(0.0, 0.0, 10.0, 10.0)
+    assert(area.contains(vector2(5.0, 5.0)), "contains")
+    let c = color(1, 2, 3, 4)
+    assert(c.r == 1 && c.a == 4, "color")
+    let cam = camera2D(a, b)
+    assert(cam.zoom == 1.0 && cam.rotation == 0.0, "camera")
+    assert(cam.target.x == 3.0, "camera target")
+}

@@ -1,0 +1,15 @@
+[package]
+name = "@morrow/raylib"
+version = "0.1.0"
+kind = "native-library"
+description = "Raylib 6.2 native libraries and headers for simple games and multimedia, with the planned Morrow binding surface."
+license = "MIT"
+authors = ["Morrow contributors"]
+keywords = ["raylib", "graphics", "gamedev", "audio", "native"]
+categories = ["graphics", "native"]
+homepage = "https://github.com/Sheldevv/Morrow/tree/main/libraries/raylib"
+repository = "https://github.com/Sheldevv/Morrow"
+documentation = "https://morrow.freebuff.site/#/docs/docs/libraries"
+private = false
+
+[dependencies]

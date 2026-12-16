@@ -1071,7 +1071,7 @@
         return;
       }
       const latest = releases.find((release) => !release.prerelease && !release.draft) || releases[0];
-      const assets = (latest.assets || []).filter((asset) => /^morrow-.*\.(tar\.gz|zip)$/.test(asset.name));
+      const assets = (latest.assets || []).filter((asset) => /^(morrow|morrowvm)-(linux|macos|windows)-(x86_64|aarch64)\.(tar\.gz|zip)$/.test(asset.name));
       target.innerHTML = `<div class="panel"><div class="row between">
         <div><h3 style="margin-bottom:0.2rem">Morrow ${esc(latest.tag_name)}</h3>
         <p class="muted small" style="margin:0">${assets.length} CLI archive${assets.length === 1 ? '' : 's'} · published ${esc(formatDate(Date.parse(latest.published_at) / 1000))}${latest.prerelease ? ' · pre-release' : ''}</p></div>
@@ -1765,6 +1765,9 @@ cargo build --release --workspace --bins
     const extension = target.platform === 'windows' ? 'zip' : 'tar.gz';
     const cliName = `morrow-${target.platform}-${target.arch}.${extension}`;
     const vmName = `morrowvm-${target.platform}-${target.arch}.${extension}`;
+    const version = release.tag_name.replace(/^v/, '');
+    const vscodeName = `morrow-vscode-${version}.vsix`;
+    const zedName = `morrow-zed-${version}.tar.gz`;
     const checksums = await loadReleaseChecksums(release);
     if (!isCurrent()) return;
 
@@ -1810,6 +1813,8 @@ cargo build --release --workspace --bins
         </div>
         ${assetCard('Morrow CLI', 'morrow, morrowvm and morrow-lsp with README and LICENSE', cliName)}
         ${assetCard('MorrowVM', 'standalone virtual machine for .mbc bytecode images', vmName)}
+        ${assetCard('Morrow for VS Code', 'VS Code extension package (.vsix)', vscodeName)}
+        ${assetCard('Morrow for Zed', 'Zed extension archive with source, manifest, extension and grammar', zedName)}
         ${otherAssets.length ? `<details style="margin-top:0.8rem"><summary class="muted small">Other release assets (${otherAssets.length})</summary><ul>${otherAssets.map((asset) => `<li><a href="${esc(asset.browser_download_url)}" rel="noopener">${esc(asset.name)}</a> <span class="muted small">${esc(formatBytes(asset.size))}</span></li>`).join('')}</ul></details>` : ''}
         <p class="muted small" style="margin-top:0.8rem">Support tiers: <span class="badge accent">Fully tested</span> means built and tested with the full suite in CI. <span class="badge blue">Compiled and smoke-tested</span> means built on a native runner and checked with CLI, VM and fused smoke tests. <span class="badge warn">Experimental</span> means built but not verified for release use. Unsupported platforms are not listed.</p>
       </div>

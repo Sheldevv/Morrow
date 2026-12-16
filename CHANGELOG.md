@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.5.1 — 16 December 2026
+
+The input/output and editor release. Morrow gains a full `std.io` with
+Python-style `input`, configurable leniency profiles, official package
+namespace shorthand, release artifacts for the VS Code and Zed extensions, and
+the first three official library packages.
 
 ### Added
 
@@ -58,11 +63,27 @@
   failure, panic propagation, VM/fused parity and native refusal) and package
   shorthand tests (`crates/morrow-cli/tests/namespace_shorthand.rs`, plus a
   qualified-package HTTP registry test).
+- **Editor packages in releases**: the release workflow now packages the VS
+  Code extension as `morrow-vscode-<version>.vsix` and the Zed extension as
+  `morrow-zed-<version>.tar.gz` with its manifest JSON, using the official
+  `zed-extension` packaging CLI. Both are published with the platform archives,
+  `SHA256SUMS` and `release-metadata.json`; the website downloads page lists
+  them. Both extensions are versioned `0.5.1`, and the Zed extension pins the
+  grammar to a full pushed commit SHA.
+- **Official library packages**: [`libraries/`](libraries/README.md) contains
+  `morrow-gfx` (`@morrow/gfx`), `morrow-gui` (`@morrow/gui`) and `raylib`
+  (`@morrow/raylib`). Packages are `library` for the two pure-Morrow libraries
+  and `native-library` for raylib 6.2 (real headers and native libraries for
+  Linux, macOS and Windows plus a planned Morrow header). Ready-to-upload `.mpk`
+  files are in `dist/packages/`. The compiler still cannot import packages or
+  call C; the guides state these limits.
 
 ### Fixed
 
 - Package manifest names are validated with the canonical package identity
   rules, and `[syntax]` is validated when a manifest is parsed.
+- Release metadata accepts the new IDE artifacts and checks that their
+  version matches the release version.
 
 ## 0.5.0 — 16 December 2026
 

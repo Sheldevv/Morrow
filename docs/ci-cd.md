@@ -57,7 +57,7 @@ browser test job; the website itself still has no npm build step.
 
 ## Release workflow: `release.yml`
 
-Triggered by a push of a tag that starts with `v` (for example `v0.5.0`), or by
+Triggered by a push of a tag that starts with `v` (for example `v0.5.1`), or by
 a push to `main` when `[workspace.package].version` has no matching tag yet. A
 normal push to `main` whose version tag already exists skips the build and
 release jobs.
@@ -91,8 +91,18 @@ release jobs.
    archive contains `morrowvm`, `README.md` and `LICENSE` in
    `morrowvm-<platform>-<arch>/`.
 
-3. **Release** (`release` job, only when `release=true`):
-   - Downloads all build artifacts into `dist/`.
+3. **Editor extensions** (`ides` job, only when `release=true`): runs on
+   `ubuntu-24.04` with Node 22 and Rust 1.100.1.
+   - Validates `editors/vscode` with `node test/validate.js` and packages the
+     extension with `npx --yes @vscode/vsce@4.1.1 package` as
+     `morrow-vscode-<version>.vsix`.
+   - Packages `editors/zed` with Zed's official `zed-extension` CLI (pinned
+     SHA) for `wasm32-wasip2` and grammar compilation, producing
+     `morrow-zed-<version>.tar.gz` and `morrow-zed-<version>.json`.
+   - Uploads both as the `dist-ides` workflow artifact.
+
+4. **Release** (`release` job, only when `release=true`):
+   - Downloads all build and editor artifacts into `dist/`.
    - Runs `python3 tools/check_release.py --tag TAG --write-notes
      release-notes.md` to extract the changelog section as release notes.
    - Runs `python3 tools/build_release_metadata.py --dist dist --tag TAG
@@ -100,14 +110,16 @@ release jobs.
      `dist/release-metadata.json`.
    - Publishes a GitHub Release with the prepared tag, the release notes and
      every file in `dist/` as an asset. When the release starts from a `main`
-     push, this step creates the `vX.Y.Z` tag at that commit.
+     push, this step creates the `vX.Y.Z` tag at that commit. The workflow
+   uploads the VS Code `.vsix` and Zed extension archive with the platform
+   archives, checksums and metadata.
 
 Support tiers in release metadata and on the website:
 
 | Tier | Meaning |
 |---|---|
 | `fully-tested` | Linux x86_64: full test suite and conformance checks passed, plus smoke tests |
-| `compiled-and-smoke-tested` | Built in CI; passed CLI, VM and fused smoke tests, or the architecture check for cross-compiled macOS aarch64 |
+| `compiled-and-smoke-tested` | Built in CI; passed CLI, VM and fused smoke tests, the architecture check for cross-compiled macOS aarch64, or editor extension validation and packaging |
 | `experimental` | Built but not verified for release use (no current artifact) |
 | Unsupported | No artifact built: Windows ARM64, FreeBSD, ARMv7, WebAssembly/WASI |
 
@@ -121,10 +133,10 @@ fails on unknown artifact names or an empty directory.
 ```json
 {
   "schema": "morrow-release-metadata-v1",
-  "version": "0.5.0",
-  "tag": "v0.5.0",
-  "generated_at": "2026-12-15T00:00:00Z",
-  "release_url": "https://github.com/Sheldevv/Morrow/releases/tag/v0.5.0",
+  "version": "0.5.1",
+  "tag": "v0.5.1",
+  "generated_at": "2026-12-16T00:00:00Z",
+  "release_url": "https://github.com/Sheldevv/Morrow/releases/tag/v0.5.1",
   "checksums_file": "SHA256SUMS",
   "artifacts": [
     {
@@ -138,7 +150,20 @@ fails on unknown artifact names or an empty directory.
       "size": 1234567,
       "tier": "fully-tested",
       "supported": true,
-      "url": "https://github.com/Sheldevv/Morrow/releases/download/v0.5.0/morrow-linux-x86_64.tar.gz"
+      "url": "https://github.com/Sheldevv/Morrow/releases/download/v0.5.1/morrow-linux-x86_64.tar.gz"
+    },
+    {
+      "name": "morrow-vscode-0.5.1.vsix",
+      "component": "vscode-extension",
+      "file": "morrow-vscode-0.5.1.vsix",
+      "format": "vsix",
+      "platform": "any",
+      "arch": "any",
+      "sha256": "...",
+      "size": 12345,
+      "tier": "compiled-and-smoke-tested",
+      "supported": true,
+      "url": "https://github.com/Sheldevv/Morrow/releases/download/v0.5.1/morrow-vscode-0.5.1.vsix"
     }
   ],
   "support_policy": {
@@ -149,7 +174,10 @@ fails on unknown artifact names or an empty directory.
 }
 ```
 
-`SHA256SUMS` lists `<sha256>  <filename>` for every archive.
+`SHA256SUMS` lists `<sha256>  <filename>` for every archive, including the
+VS Code `.vsix` and the Zed extension `.tar.gz`. Editor artifacts use
+`platform = "any"`, `arch = "any"`, and components `vscode-extension` and
+`zed-extension`. Their version must match the release version.
 
 ## Cutting a release
 
@@ -175,20 +203,24 @@ fails on unknown artifact names or an empty directory.
    ```
 
 5. Commit and push to `main`. If tag `vX.Y.Z` does not exist, the release
-   workflow runs the full tests and smoke tests, creates the missing tag and
-   publishes the GitHub Release. Pushing the tag `vX.Y.Z` directly also
-   triggers the release workflow.
+   workflow runs the full tests and smoke tests, packages the VS Code `.vsix`
+   and Zed extension, creates the missing tag and publishes the GitHub Release.
+   Pushing the tag `vX.Y.Z` directly also triggers the release workflow.
 6. The website downloads page reads the new release from the GitHub API
-   automatically; there is no download table to update.
+   automatically; it shows platform archives and both editor packages, so there
+   is no download table to update.
 
 ## Local checks
 
 The release scripts only need Python 3:
 
 ```bash
-python3 tools/check_release.py --tag v0.5.0 --notes
-python3 tools/build_release_metadata.py --dist dist --tag v0.5.0 --version 0.5.0
+python3 tools/check_release.py --tag v0.5.1 --notes
+python3 tools/build_release_metadata.py --dist dist --tag v0.5.1 --version 0.5.1
 ```
 
 `build_release_metadata.py` inspects the files in `--dist`; you can test it by
 placing any dummy files with valid artifact names in a temporary directory.
+For editor checks, run `cd editors/vscode && node test/validate.js`, and build
+the Zed extension for `wasm32-wasip2` with `cargo build --target
+wasm32-wasip2 --release`.

@@ -12,6 +12,21 @@ the toolchain, so every editor gets the same parser, checker and diagnostics.
 The extensions do not contain a second compiler. They start `morrow lsp`,
 forward LSP requests and render the results.
 
+## Release packages
+
+Every Morrow release publishes two editor artifacts with the platform archives
+and checksums:
+
+| IDE | Release artifact | Format |
+|---|---|---|
+| VS Code | `morrow-vscode-<version>.vsix` | Install with `code --install-extension` or **Extensions: Install from VSIX...** |
+| Zed | `morrow-zed-<version>.tar.gz` (+ `morrow-zed-<version>.json`) | Packaged extension archive from the official `zed-extension` CLI, for the Zed extension registry |
+
+Both extensions are versioned with the toolchain (`0.5.1` for this release).
+They still need the `morrow` CLI on `PATH` for the language server and
+commands. The Zed archive contains the compiled extension, grammar and
+language files; local development uses the source directory below.
+
 ## What the language server does
 
 `morrow lsp` speaks JSON-RPC over stdin and stdout. It checks one file at a
@@ -61,9 +76,12 @@ and keeps the TextMate highlighting when the binary is missing.
 
 ```bash
 cd editors/vscode
-npx @vscode/vsce package
-code --install-extension morrow-0.1.0.vsix
+npx @vscode/vsce@4.1.1 package --out ../../dist/morrow-vscode-0.5.1.vsix
+code --install-extension ../../dist/morrow-vscode-0.5.1.vsix
 ```
+
+You can also install `morrow-vscode-<version>.vsix` directly from a GitHub
+Release.
 
 ### Features
 
@@ -126,16 +144,17 @@ needs Rust and downloads its own wasi-sdk.
 ```toml
 [grammars.morrow]
 repository = "https://github.com/Sheldevv/Morrow"
-rev = "main"
+rev = "3c36bfaf9cc4338ed8c5ce010d8313621a029b99"
 path = "editors/tree-sitter-morrow"
 ```
 
 Zed clones the repository into `editors/zed/grammars/morrow`, checks out `rev`,
 and compiles the grammar at `path` inside that clone. The grammar must stay
 outside `editors/zed/grammars/` because Zed uses that directory for its clone.
-`main` is convenient while the grammar is new. Before publishing, replace it
-with the full SHA of a commit that contains the generated parser, because Zed
-fetches with `--depth 1 origin <rev>`.
+`rev` is pinned to the full SHA of a pushed commit that contains the generated
+parser, because Zed fetches with `--depth 1 origin <rev>`; branch names, tags
+and short SHAs can fail. After changing the grammar, update `rev` to the new
+full commit SHA.
 
 If the grammar is not pushed yet, point the entry at the local repository and a
 local commit:

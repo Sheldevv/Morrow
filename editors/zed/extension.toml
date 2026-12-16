@@ -1,6 +1,6 @@
 id = "morrow"
 name = "Morrow"
-version = "0.1.0"
+version = "0.5.1"
 schema_version = 1
 authors = ["Morrow contributors"]
 description = "Morrow language support: syntax highlighting with the Morrow tree-sitter grammar, outline, indentation, and the `morrow lsp` language server for diagnostics, completion, hover, signature help, inlay hints, and go-to-definition."
@@ -12,9 +12,10 @@ repository = "https://github.com/Sheldevv/Morrow"
 # `editors/zed/grammars/morrow/`, and compiles the grammar at `path` inside that
 # checkout. The grammar must not live inside `editors/zed/grammars/`, because
 # Zed clones into that directory.
-# `main` works after this layout is pushed. Before publishing, replace it with
-# the full SHA of a commit on main that contains the generated parser.
-rev = "main"
+# Pinned to the full SHA of a pushed main commit that contains the generated
+# parser. Zed fetches with `--depth 1`, so use a full commit SHA, not a branch
+# name, tag or short SHA.
+rev = "3c36bfaf9cc4338ed8c5ce010d8313621a029b99"
 path = "editors/tree-sitter-morrow"
 
 [language_servers.morrow-lsp]

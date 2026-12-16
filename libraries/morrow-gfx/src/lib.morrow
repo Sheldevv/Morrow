@@ -1,0 +1,879 @@
+// Official 2D graphics package: vec2 math, colors, rectangles, input state and
+// a small software frame buffer. It is pure Morrow and uses no host I/O.
+
+const TWO_PI: Float = 6.283185307179586
+
+/**
+ * A two-dimensional vector with `Float` components.
+ */
+pub type Vec2 = { x: Float, y: Float }
+
+/**
+ * An 8-bit RGBA color. Each channel is in the range 0 to 255.
+ */
+pub type Color = { r: Int, g: Int, b: Int, a: Int }
+
+/**
+ * An axis-aligned rectangle in floating-point coordinates.
+ */
+pub type Rect = { x: Float, y: Float, width: Float, height: Float }
+
+/**
+ * A key on a keyboard. Character keys carry the typed character.
+ */
+pub enum Key {
+    Space,
+    Left,
+    Right,
+    Up,
+    Down,
+    Escape,
+    Enter,
+    Tab,
+    Backspace,
+    Shift,
+    Character(ch: Char)
+}
+
+/**
+ * Keyboard and pointer state for one frame or one window.
+ */
+pub type Input = {
+    held: List<Key>,
+    mouseX: Float,
+    mouseY: Float,
+    mouseLeft: Bool,
+    mouseRight: Bool
+}
+
+/**
+ * A software frame buffer. `pixels` stores packed RGBA values in row-major
+ * order, `width` pixels per row.
+ */
+pub type Frame = {
+    width: Int,
+    height: Int,
+    pixels: List<Int>
+}
+
+/**
+ * Fixed-step timing state for a renderer.
+ */
+pub type Renderer = {
+    width: Int,
+    height: Int,
+    fps: Int,
+    elapsedFrames: Int
+}
+
+fn clampByte(value: Int) -> Int {
+    if value < 0 {
+        return 0
+    }
+    if value > 255 {
+        return 255
+    }
+    return value
+}
+
+fn absFloat(value: Float) -> Float {
+    if value < 0.0 {
+        return -value
+    }
+    return value
+}
+
+fn sqrtFloat(value: Float) -> Float {
+    if value <= 0.0 {
+        return 0.0
+    }
+    var guess = value
+    if guess > 1.0 {
+        guess = value / 2.0
+    } else {
+        guess = 1.0
+    }
+    var iteration = 0
+    while iteration < 24 {
+        guess = 0.5 * (guess + value / guess)
+        iteration += 1
+    }
+    return guess
+}
+
+fn absInt(value: Int) -> Int {
+    if value < 0 {
+        return -value
+    }
+    return value
+}
+
+/**
+ * Creates a vector from two components.
+ * @param {Float} x - Horizontal component.
+ * @param {Float} y - Vertical component.
+ * @returns {Vec2} The new vector.
+ */
+pub fn vec2(x: Float, y: Float) -> Vec2 {
+    return Vec2 { x: x, y: y }
+}
+
+/**
+ * Returns the zero vector `(0.0, 0.0)`.
+ * @returns {Vec2} The zero vector.
+ */
+pub fn origin() -> Vec2 {
+    return Vec2 { x: 0.0, y: 0.0 }
+}
+
+/**
+ * Creates an RGBA color, clamping each channel to 0..255.
+ * @param {Int} r - Red channel.
+ * @param {Int} g - Green channel.
+ * @param {Int} b - Blue channel.
+ * @param {Int} a - Alpha channel.
+ * @returns {Color} The new color.
+ */
+pub fn rgba(r: Int, g: Int, b: Int, a: Int) -> Color {
+    let result: Color = {
+        r: clampByte(r),
+        g: clampByte(g),
+        b: clampByte(b),
+        a: clampByte(a)
+    }
+    return result
+}
+
+/**
+ * Creates an opaque RGB color (alpha 255), clamping each channel to 0..255.
+ * @param {Int} r - Red channel.
+ * @param {Int} g - Green channel.
+ * @param {Int} b - Blue channel.
+ * @returns {Color} The new color.
+ */
+pub fn rgb(r: Int, g: Int, b: Int) -> Color {
+    return rgba(r, g, b, 255)
+}
+
+/**
+ * Creates an opaque gray color where all channels equal `level`.
+ * @param {Int} level - Gray level from 0 to 255.
+ * @returns {Color} The new color.
+ */
+pub fn gray(level: Int) -> Color {
+    let v = clampByte(level)
+    return rgba(v, v, v, 255)
+}
+
+/**
+ * Returns opaque black.
+ * @returns {Color} Black.
+ */
+pub fn black() -> Color {
+    return rgba(0, 0, 0, 255)
+}
+
+/**
+ * Returns opaque white.
+ * @returns {Color} White.
+ */
+pub fn white() -> Color {
+    return rgba(255, 255, 255, 255)
+}
+
+/**
+ * Returns transparent black.
+ * @returns {Color} Transparent.
+ */
+pub fn transparent() -> Color {
+    return rgba(0, 0, 0, 0)
+}
+
+/**
+ * Returns opaque red.
+ * @returns {Color} Red.
+ */
+pub fn red() -> Color {
+    return rgba(255, 0, 0, 255)
+}
+
+/**
+ * Returns opaque green.
+ * @returns {Color} Green.
+ */
+pub fn green() -> Color {
+    return rgba(0, 255, 0, 255)
+}
+
+/**
+ * Returns opaque blue.
+ * @returns {Color} Blue.
+ */
+pub fn blue() -> Color {
+    return rgba(0, 0, 255, 255)
+}
+
+/**
+ * Returns opaque yellow.
+ * @returns {Color} Yellow.
+ */
+pub fn yellow() -> Color {
+    return rgba(255, 255, 0, 255)
+}
+
+/**
+ * Creates a rectangle from its top-left corner and size.
+ * @param {Float} x - Left coordinate.
+ * @param {Float} y - Top coordinate.
+ * @param {Float} width - Rectangle width.
+ * @param {Float} height - Rectangle height.
+ * @returns {Rect} The new rectangle.
+ */
+pub fn rect(x: Float, y: Float, width: Float, height: Float) -> Rect {
+    return Rect { x: x, y: y, width: width, height: height }
+}
+
+/**
+ * Creates keyboard and pointer state with no held keys.
+ * @returns {Input} Empty input state.
+ */
+pub fn inputState() -> Input {
+    let result: Input = {
+        held: List.new(),
+        mouseX: 0.0,
+        mouseY: 0.0,
+        mouseLeft: false,
+        mouseRight: false
+    }
+    return result
+}
+
+/**
+ * Creates a new software frame filled with `background`.
+ * Negative or zero dimensions create an empty frame.
+ * @param {Int} width - Frame width in pixels.
+ * @param {Int} height - Frame height in pixels.
+ * @param {Color} background - Initial pixel color.
+ * @returns {Frame} The new frame.
+ */
+pub fn frame(width: Int, height: Int, background: Color) -> Frame {
+    let w = if width > 0 { width } else { 0 }
+    let h = if height > 0 { height } else { 0 }
+    var pixels: List<Int> = List.new()
+    let packed = background.toInt()
+    var index = 0
+    let total = w * h
+    while index < total {
+        pixels.push(packed)
+        index += 1
+    }
+    return Frame { width: w, height: h, pixels: pixels }
+}
+
+/**
+ * Creates fixed-step renderer state.
+ * @param {Int} width - Target frame width in pixels.
+ * @param {Int} height - Target frame height in pixels.
+ * @param {Int} fps - Target frames per second; values below 1 become 1.
+ * @returns {Renderer} The new renderer state.
+ */
+pub fn renderer(width: Int, height: Int, fps: Int) -> Renderer {
+    let safeFps = if fps > 0 { fps } else { 1 }
+    let result: Renderer = {
+        width: width,
+        height: height,
+        fps: safeFps,
+        elapsedFrames: 0
+    }
+    return result
+}
+
+extend Vec2 {
+    /**
+     * Adds another vector component-wise.
+     * @param {Vec2} other - Vector to add.
+     * @returns {Vec2} The sum.
+     */
+    pub fn add(self: view Vec2, other: Vec2) -> Vec2 {
+        return Vec2 { x: self.x + other.x, y: self.y + other.y }
+    }
+
+    /**
+     * Subtracts another vector component-wise.
+     * @param {Vec2} other - Vector to subtract.
+     * @returns {Vec2} The difference.
+     */
+    pub fn sub(self: view Vec2, other: Vec2) -> Vec2 {
+        return Vec2 { x: self.x - other.x, y: self.y - other.y }
+    }
+
+    /**
+     * Multiplies both components by a scalar.
+     * @param {Float} factor - Scalar factor.
+     * @returns {Vec2} The scaled vector.
+     */
+    pub fn scale(self: view Vec2, factor: Float) -> Vec2 {
+        return Vec2 { x: self.x * factor, y: self.y * factor }
+    }
+
+    /**
+     * Multiplies two vectors component-wise.
+     * @param {Vec2} other - Other vector.
+     * @returns {Vec2} The component-wise product.
+     */
+    pub fn mul(self: view Vec2, other: Vec2) -> Vec2 {
+        return Vec2 { x: self.x * other.x, y: self.y * other.y }
+    }
+
+    /**
+     * Returns the dot product with another vector.
+     * @param {Vec2} other - Other vector.
+     * @returns {Float} The dot product.
+     */
+    pub fn dot(self: view Vec2, other: Vec2) -> Float {
+        return self.x * other.x + self.y * other.y
+    }
+
+    /**
+     * Returns the squared length of the vector.
+     * @returns {Float} `x * x + y * y`.
+     */
+    pub fn lengthSquared(self: view Vec2) -> Float {
+        return self.x * self.x + self.y * self.y
+    }
+
+    /**
+     * Returns the Euclidean length of the vector.
+     * @returns {Float} The vector length.
+     */
+    pub fn length(self: view Vec2) -> Float {
+        return sqrtFloat(self.lengthSquared())
+    }
+
+    /**
+     * Returns a unit vector in the same direction, or the zero vector when the
+     * length is zero.
+     * @returns {Vec2} The normalized vector.
+     */
+    pub fn normalized(self: view Vec2) -> Vec2 {
+        let length = self.length()
+        if length == 0.0 {
+            return origin()
+        }
+        return self.scale(1.0 / length)
+    }
+
+    /**
+     * Linearly interpolates to another vector.
+     * @param {Vec2} other - Target vector.
+     * @param {Float} t - Interpolation amount (0.0 is self, 1.0 is other).
+     * @returns {Vec2} The interpolated vector.
+     */
+    pub fn lerp(self: view Vec2, other: Vec2, t: Float) -> Vec2 {
+        let result: Vec2 = {
+            x: self.x + (other.x - self.x) * t,
+            y: self.y + (other.y - self.y) * t
+        }
+        return result
+    }
+
+    /**
+     * Returns the distance to another vector.
+     * @param {Vec2} other - Other vector.
+     * @returns {Float} The distance.
+     */
+    pub fn distance(self: view Vec2, other: Vec2) -> Float {
+        return self.sub(other).length()
+    }
+}
+
+extend Color {
+    /**
+     * Packs the color into one integer `r * 16777216 + g * 65536 + b * 256 + a`.
+     * @returns {Int} The packed RGBA value.
+     */
+    pub fn toInt(self: view Color) -> Int {
+        return (self.r * 16777216) + (self.g * 65536) + (self.b * 256) + self.a
+    }
+
+    /**
+     * Returns a copy with a new alpha channel.
+     * @param {Int} alpha - New alpha from 0 to 255.
+     * @returns {Color} The updated color.
+     */
+    pub fn withAlpha(self: view Color, alpha: Int) -> Color {
+        return rgba(self.r, self.g, self.b, alpha)
+    }
+
+    /**
+     * Returns true when the alpha channel is 255.
+     * @returns {Bool} Whether the color is opaque.
+     */
+    pub fn isOpaque(self: view Color) -> Bool {
+        return self.a == 255
+    }
+}
+
+extend Rect {
+    /**
+     * Returns the center point of the rectangle.
+     * @returns {Vec2} The center point.
+     */
+    pub fn center(self: view Rect) -> Vec2 {
+        let result: Vec2 = {
+            x: self.x + self.width / 2.0,
+            y: self.y + self.height / 2.0
+        }
+        return result
+    }
+
+    /**
+     * Returns true when a point lies inside or on the edge of the rectangle.
+     * @param {Vec2} point - Point to test.
+     * @returns {Bool} Whether the point is inside.
+     */
+    pub fn contains(self: view Rect, point: Vec2) -> Bool {
+        return point.x >= self.x && point.x <= self.x + self.width && point.y >= self.y && point.y <= self.y + self.height
+    }
+
+    /**
+     * Returns true when two rectangles overlap or touch.
+     * @param {Rect} other - Other rectangle.
+     * @returns {Bool} Whether the rectangles intersect.
+     */
+    pub fn intersects(self: view Rect, other: Rect) -> Bool {
+        return self.x <= other.x + other.width && other.x <= self.x + self.width && self.y <= other.y + other.height && other.y <= self.y + self.height
+    }
+}
+
+extend Input {
+    /**
+     * Marks a key as held. Pressing a held key again has no effect.
+     * @param {Key} key - Key to press.
+     */
+    pub fn press(self: mut Input, key: Key) {
+        if !self.held.contains(key) {
+            self.held.push(key)
+        }
+    }
+
+    /**
+     * Releases a held key.
+     * @param {Key} key - Key to release.
+     */
+    pub fn release(self: mut Input, key: Key) {
+        var remaining: List<Key> = List.new()
+        for heldKey in self.held {
+            if heldKey != key {
+                remaining.push(heldKey)
+            }
+        }
+        self.held = remaining
+    }
+
+    /**
+     * Returns true when a key is currently held.
+     * @param {Key} key - Key to test.
+     * @returns {Bool} Whether the key is held.
+     */
+    pub fn isDown(self: view Input, key: Key) -> Bool {
+        return self.held.contains(key)
+    }
+
+    /**
+     * Returns a directional vector from four held keys: `x` is right minus
+     * left and `y` is down minus up. Each component is -1.0, 0.0 or 1.0.
+     * @param {Key} left - Key that moves left.
+     * @param {Key} right - Key that moves right.
+     * @param {Key} up - Key that moves up.
+     * @param {Key} down - Key that moves down.
+     * @returns {Vec2} The horizontal and vertical axis values.
+     */
+    pub fn axis(self: view Input, left: Key, right: Key, up: Key, down: Key) -> Vec2 {
+        var x = 0.0
+        var y = 0.0
+        if self.isDown(left) {
+            x -= 1.0
+        }
+        if self.isDown(right) {
+            x += 1.0
+        }
+        if self.isDown(up) {
+            y -= 1.0
+        }
+        if self.isDown(down) {
+            y += 1.0
+        }
+        return Vec2 { x: x, y: y }
+    }
+}
+
+fn setPixelIn(pixels: mut List<Int>, width: Int, height: Int, x: Int, y: Int, color: Color) {
+    if x >= 0 && y >= 0 && x < width && y < height {
+        pixels[y * width + x] = color.toInt()
+    }
+}
+
+fn fillRectIn(pixels: mut List<Int>, width: Int, height: Int, area: Rect, color: Color) {
+    var x0 = area.x as Int
+    var y0 = area.y as Int
+    var x1 = (area.x + area.width) as Int
+    var y1 = (area.y + area.height) as Int
+    if x0 < 0 {
+        x0 = 0
+    }
+    if y0 < 0 {
+        y0 = 0
+    }
+    if x1 > width {
+        x1 = width
+    }
+    if y1 > height {
+        y1 = height
+    }
+    let packed = color.toInt()
+    var y = y0
+    while y < y1 {
+        var x = x0
+        while x < x1 {
+            if x >= 0 && y >= 0 && x < width && y < height {
+                pixels[y * width + x] = packed
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+fn lineIn(pixels: mut List<Int>, width: Int, height: Int, from: Vec2, to: Vec2, color: Color) {
+    var x0 = from.x as Int
+    var y0 = from.y as Int
+    let x1 = to.x as Int
+    let y1 = to.y as Int
+    let dx = absInt(x1 - x0)
+    let sx = if x0 < x1 { 1 } else { -1 }
+    let dy = -absInt(y1 - y0)
+    let sy = if y0 < y1 { 1 } else { -1 }
+    let packed = color.toInt()
+    var error = dx + dy
+    var running = true
+    while running {
+        if x0 >= 0 && y0 >= 0 && x0 < width && y0 < height {
+            pixels[y0 * width + x0] = packed
+        }
+        if x0 == x1 && y0 == y1 {
+            running = false
+        } else {
+            let doubled = 2 * error
+            if doubled >= dy {
+                error += dy
+                x0 += sx
+            }
+            if doubled <= dx {
+                error += dx
+                y0 += sy
+            }
+        }
+    }
+}
+
+extend Frame {
+    /**
+     * Fills every pixel with a color.
+     * @param {Color} color - Fill color.
+     */
+    pub fn clear(self: mut Frame, color: Color) {
+        let packed = color.toInt()
+        var index = 0
+        while index < self.pixels.len() {
+            self.pixels[index] = packed
+            index += 1
+        }
+    }
+
+    /**
+     * Returns true when a pixel coordinate is inside the frame.
+     * @param {Int} x - Pixel column.
+     * @param {Int} y - Pixel row.
+     * @returns {Bool} Whether the coordinate is in bounds.
+     */
+    pub fn inBounds(self: view Frame, x: Int, y: Int) -> Bool {
+        return x >= 0 && y >= 0 && x < self.width && y < self.height
+    }
+
+    /**
+     * Writes one pixel. Out-of-bounds writes are ignored.
+     * @param {Int} x - Pixel column.
+     * @param {Int} y - Pixel row.
+     * @param {Color} color - Pixel color.
+     */
+    pub fn setPixel(self: mut Frame, x: Int, y: Int, color: Color) {
+        let width = self.width
+        let height = self.height
+        setPixelIn(self.pixels, width, height, x, y, color)
+    }
+
+    /**
+     * Reads one pixel, or `.None` when the coordinate is outside the frame.
+     * @param {Int} x - Pixel column.
+     * @param {Int} y - Pixel row.
+     * @returns {Color?} The pixel color when present.
+     */
+    pub fn pixel(self: view Frame, x: Int, y: Int) -> Color? {
+        if !self.inBounds(x, y) {
+            return .None
+        }
+        let packed = self.pixels[y * self.width + x]
+        let r = (packed / 16777216) % 256
+        let g = (packed / 65536) % 256
+        let b = (packed / 256) % 256
+        let a = packed % 256
+        let result: Color = { r: r, g: g, b: b, a: a }
+        return .Some(result)
+    }
+
+    /**
+     * Fills a rectangle, clipping it to the frame.
+     * @param {Rect} area - Rectangle in pixel coordinates.
+     * @param {Color} color - Fill color.
+     */
+    pub fn fillRect(self: mut Frame, area: Rect, color: Color) {
+        let width = self.width
+        let height = self.height
+        fillRectIn(self.pixels, width, height, area, color)
+    }
+
+    /**
+     * Fills a rectangle from a position and size in floating-point pixels.
+     * @param {Vec2} position - Top-left corner.
+     * @param {Vec2} size - Width and height.
+     * @param {Color} color - Fill color.
+     */
+    pub fn rect(self: mut Frame, position: Vec2, size: Vec2, color: Color) {
+        let area: Rect = {
+            x: position.x,
+            y: position.y,
+            width: size.x,
+            height: size.y
+        }
+        let width = self.width
+        let height = self.height
+        fillRectIn(self.pixels, width, height, area, color)
+    }
+
+    /**
+     * Draws a straight line with Bresenham's algorithm.
+     * @param {Vec2} from - Start point.
+     * @param {Vec2} to - End point.
+     * @param {Color} color - Line color.
+     */
+    pub fn line(self: mut Frame, from: Vec2, to: Vec2, color: Color) {
+        let width = self.width
+        let height = self.height
+        lineIn(self.pixels, width, height, from, to, color)
+    }
+
+    /**
+     * Draws a filled circle centered on a point.
+     * @param {Vec2} center - Circle center.
+     * @param {Float} radius - Circle radius in pixels.
+     * @param {Color} color - Fill color.
+     */
+    pub fn circle(self: mut Frame, center: Vec2, radius: Float, color: Color) {
+        if radius < 0.0 {
+            return
+        }
+        let r = radius as Int
+        let cx = center.x as Int
+        let cy = center.y as Int
+        let limit = r * r
+        let width = self.width
+        let height = self.height
+        var y = -r
+        while y <= r {
+            var x = -r
+            while x <= r {
+                if x * x + y * y <= limit {
+                    setPixelIn(self.pixels, width, height, cx + x, cy + y, color)
+                }
+                x += 1
+            }
+            y += 1
+        }
+    }
+
+    /**
+     * Draws a circle outline by filling the band between `radius - thickness`
+     * and `radius`.
+     * @param {Vec2} center - Circle center.
+     * @param {Float} radius - Outer radius in pixels.
+     * @param {Float} thickness - Outline thickness in pixels.
+     * @param {Color} color - Outline color.
+     */
+    pub fn circleOutline(self: mut Frame, center: Vec2, radius: Float, thickness: Float, color: Color) {
+        if radius < 0.0 || thickness <= 0.0 {
+            return
+        }
+        let outer = radius as Int
+        let inner = if radius - thickness > 0.0 { (radius - thickness) as Int } else { 0 }
+        let cx = center.x as Int
+        let cy = center.y as Int
+        let outerLimit = outer * outer
+        let innerLimit = inner * inner
+        let width = self.width
+        let height = self.height
+        var y = -outer
+        while y <= outer {
+            var x = -outer
+            while x <= outer {
+                let distanceSquared = x * x + y * y
+                if distanceSquared <= outerLimit && distanceSquared >= innerLimit {
+                    setPixelIn(self.pixels, width, height, cx + x, cy + y, color)
+                }
+                x += 1
+            }
+            y += 1
+        }
+    }
+
+    /**
+     * Draws the outline of a triangle with three lines.
+     * @param {Vec2} a - First corner.
+     * @param {Vec2} b - Second corner.
+     * @param {Vec2} c - Third corner.
+     * @param {Color} color - Outline color.
+     */
+    pub fn triangle(self: mut Frame, a: Vec2, b: Vec2, c: Vec2, color: Color) {
+        let width = self.width
+        let height = self.height
+        lineIn(self.pixels, width, height, a, b, color)
+        lineIn(self.pixels, width, height, b, c, color)
+        lineIn(self.pixels, width, height, c, a, color)
+    }
+}
+
+extend Renderer {
+    /**
+     * Returns the fixed time step in seconds.
+     * @returns {Float} `1.0 / fps`.
+     */
+    pub fn deltaSeconds(self: view Renderer) -> Float {
+        return 1.0 / (self.fps as Float)
+    }
+
+    /**
+     * Advances the frame counter by one.
+     */
+    pub fn advance(self: mut Renderer) {
+        self.elapsedFrames += 1
+    }
+
+    /**
+     * Creates an empty frame with this renderer's dimensions.
+     * @param {Color} background - Initial pixel color.
+     * @returns {Frame} A new frame.
+     */
+    pub fn newFrame(self: view Renderer, background: Color) -> Frame {
+        return frame(self.width, self.height, background)
+    }
+}
+
+/**
+ * Returns the value of `2 * pi`. Useful for angles in radians.
+ * @returns {Float} Two pi.
+ */
+pub fn tau() -> Float {
+    return TWO_PI
+}
+
+@test
+fn vectorMathWorks() {
+    let a = vec2(3.0, 4.0)
+    let b = vec2(1.0, 2.0)
+    let sum = a.add(b)
+    assert(sum.x == 4.0 && sum.y == 6.0, "add")
+    let diff = a.sub(b)
+    assert(diff.x == 2.0 && diff.y == 2.0, "sub")
+    assert(a.dot(b) == 11.0, "dot")
+    assert(a.lengthSquared() == 25.0, "lengthSquared")
+    assert(absFloat(a.length() - 5.0) < 0.000001, "length")
+    let unit = a.normalized()
+    assert(absFloat(unit.length() - 1.0) < 0.000001, "normalized")
+    let half = vec2(0.0, 0.0).lerp(a, 0.5)
+    assert(half.x == 1.5 && half.y == 2.0, "lerp")
+    assert(absFloat(a.distance(b) - sqrtFloat(8.0)) < 0.000001, "distance")
+}
+
+@test
+fn colorsAndRectsWork() {
+    let c = rgba(300, -4, 128, 200)
+    assert(c.r == 255 && c.g == 0 && c.b == 128 && c.a == 200, "clamp")
+    assert(c.toInt() == 4278223048, "pack")
+    assert(black().toInt() == 255, "black")
+    assert(white().toInt() == 4294967295, "white")
+    assert(red().isOpaque(), "opaque")
+    assert(!c.withAlpha(0).isOpaque(), "alpha")
+    assert(gray(10).r == 10 && gray(10).g == 10 && gray(10).b == 10, "gray")
+    let area = rect(10.0, 20.0, 30.0, 40.0)
+    assert(area.contains(vec2(25.0, 30.0)), "contains")
+    assert(!area.contains(vec2(5.0, 30.0)), "outside")
+    assert(area.intersects(rect(20.0, 30.0, 5.0, 5.0)), "intersects")
+    assert(!area.intersects(rect(100.0, 100.0, 5.0, 5.0)), "apart")
+    let middle = area.center()
+    assert(middle.x == 25.0 && middle.y == 40.0, "center")
+}
+
+@test
+fn inputWorks() {
+    var state = inputState()
+    assert(!state.isDown(.Space), "starts up")
+    state.press(.Space)
+    state.press(.Space)
+    state.press(.Right)
+    assert(state.held.len() == 2, "no duplicate")
+    assert(state.isDown(.Space), "down")
+    let axis = state.axis(.Left, .Right, .Up, .Down)
+    assert(axis.x == 1.0 && axis.y == 0.0, "axis")
+    state.press(.Left)
+    assert(state.axis(.Left, .Right, .Up, .Down).x == 0.0, "cancels")
+    state.release(.Left)
+    assert(!state.isDown(.Left), "released")
+}
+
+@test
+fn softwareFrameDrawsPixels() {
+    var canvas = frame(4, 4, black())
+    assert(canvas.pixel(0, 0).unwrapOr(black()).toInt() == black().toInt(), "background")
+    canvas.clear(blue())
+    assert(canvas.pixel(3, 3).unwrapOr(black()).toInt() == blue().toInt(), "clear")
+    canvas.setPixel(1, 1, red())
+    assert(canvas.pixel(1, 1).unwrapOr(black()).toInt() == red().toInt(), "setPixel")
+    canvas.setPixel(10, 10, green())
+    assert(canvas.pixel(10, 10).isNone(), "out of bounds")
+    canvas.rect(vec2(0.0, 0.0), vec2(2.0, 2.0), green())
+    assert(canvas.pixel(1, 0).unwrapOr(black()).toInt() == green().toInt(), "rect")
+    canvas.line(vec2(0.0, 3.0), vec2(3.0, 3.0), yellow())
+    assert(canvas.pixel(2, 3).unwrapOr(black()).toInt() == yellow().toInt(), "line")
+    var target = frame(5, 5, black())
+    target.circle(vec2(2.0, 2.0), 1.0, red())
+    assert(target.pixel(2, 2).unwrapOr(black()).toInt() == red().toInt(), "circle center")
+    assert(target.pixel(1, 2).unwrapOr(black()).toInt() == red().toInt(), "circle edge")
+    assert(target.pixel(0, 2).unwrapOr(black()).toInt() == black().toInt(), "circle outside")
+    target.circleOutline(vec2(2.0, 2.0), 2.0, 1.0, white())
+    assert(target.pixel(0, 2).unwrapOr(black()).toInt() == white().toInt(), "outline")
+    target.triangle(vec2(0.0, 0.0), vec2(2.0, 0.0), vec2(1.0, 2.0), green())
+    assert(target.pixel(1, 0).unwrapOr(black()).toInt() == green().toInt(), "triangle")
+}
+
+@test
+fn rendererTimingWorks() {
+    var clock = renderer(4, 3, 50)
+    assert(absFloat(clock.deltaSeconds() - 0.02) < 0.000001, "delta")
+    clock.advance()
+    clock.advance()
+    assert(clock.elapsedFrames == 2, "frames")
+    let f = clock.newFrame(black())
+    assert(f.width == 4 && f.height == 3 && f.pixels.len() == 12, "frame")
+    let fallback = renderer(1, 1, 0)
+    assert(fallback.fps == 1, "fps minimum")
+}

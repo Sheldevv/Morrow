@@ -5,6 +5,8 @@ Scans a directory of built archives named like the published downloads:
 
     morrow-<platform>-<arch>.(tar.gz|zip)
     morrowvm-<platform>-<arch>.(tar.gz|zip)
+    morrow-vscode-<version>.vsix
+    morrow-zed-<version>.tar.gz
 
 and writes:
 
@@ -30,6 +32,9 @@ ROOT = Path(__file__).resolve().parent.parent
 NAME_PATTERN = re.compile(
     r"^(morrow|morrowvm)-(linux|macos|windows)-(x86_64|aarch64)\.(tar\.gz|zip)$"
 )
+IDE_PATTERN = re.compile(
+    r"^morrow-(vscode|zed)-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.(vsix|tar\.gz)$"
+)
 TIERS = {
     ("linux", "x86_64"): "fully-tested",
     ("linux", "aarch64"): "compiled-and-smoke-tested",
@@ -37,7 +42,7 @@ TIERS = {
     ("macos", "aarch64"): "compiled-and-smoke-tested",
     ("windows", "x86_64"): "compiled-and-smoke-tested",
 }
-ARCHIVE_EXTENSIONS = (".tar.gz", ".zip")
+ARCHIVE_EXTENSIONS = (".tar.gz", ".zip", ".vsix")
 
 
 def sha256_file(path: Path) -> str:
@@ -88,26 +93,50 @@ def main() -> int:
     problems = []
     for path in files:
         match = NAME_PATTERN.match(path.name)
-        if not match:
-            problems.append(f"unexpected artifact name `{path.name}`")
+        if match:
+            component, platform, arch, extension = match.groups()
+            tier = TIERS.get((platform, arch), "experimental")
+            artifacts.append(
+                {
+                    "name": path.name,
+                    "component": "morrow-cli" if component == "morrow" else "morrowvm",
+                    "file": path.name,
+                    "format": "tar.gz" if extension == "tar.gz" else "zip",
+                    "platform": platform,
+                    "arch": arch,
+                    "sha256": sha256_file(path),
+                    "size": path.stat().st_size,
+                    "tier": tier,
+                    "supported": tier != "experimental",
+                    "url": f"{arguments.base_url.rstrip('/')}/{path.name}" if arguments.base_url else "",
+                }
+            )
             continue
-        component, platform, arch, extension = match.groups()
-        tier = TIERS.get((platform, arch), "experimental")
-        artifacts.append(
-            {
-                "name": path.name,
-                "component": "morrow-cli" if component == "morrow" else "morrowvm",
-                "file": path.name,
-                "format": "tar.gz" if extension == "tar.gz" else "zip",
-                "platform": platform,
-                "arch": arch,
-                "sha256": sha256_file(path),
-                "size": path.stat().st_size,
-                "tier": tier,
-                "supported": tier != "experimental",
-                "url": f"{arguments.base_url.rstrip('/')}/{path.name}" if arguments.base_url else "",
-            }
-        )
+        ide_match = IDE_PATTERN.match(path.name)
+        if ide_match:
+            editor, ide_version, extension = ide_match.groups()
+            if ide_version != version:
+                problems.append(
+                    f"IDE artifact `{path.name}` has version `{ide_version}`, expected `{version}`"
+                )
+                continue
+            artifacts.append(
+                {
+                    "name": path.name,
+                    "component": "vscode-extension" if editor == "vscode" else "zed-extension",
+                    "file": path.name,
+                    "format": "vsix" if extension == "vsix" else "tar.gz",
+                    "platform": "any",
+                    "arch": "any",
+                    "sha256": sha256_file(path),
+                    "size": path.stat().st_size,
+                    "tier": "compiled-and-smoke-tested",
+                    "supported": True,
+                    "url": f"{arguments.base_url.rstrip('/')}/{path.name}" if arguments.base_url else "",
+                }
+            )
+            continue
+        problems.append(f"unexpected artifact name `{path.name}`")
     if problems:
         for problem in problems:
             print(f"build_release_metadata: {problem}", file=sys.stderr)

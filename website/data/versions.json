@@ -1,18 +1,18 @@
 {
   "schema": "morrow-docs-versions-v1",
-  "current": "0.5.0",
-  "stable_version": "0.5.0",
+  "current": "0.5.1",
+  "stable_version": "0.5.1",
   "channels": [
     {
       "id": "stable",
-      "label": "Stable 0.5.0",
-      "version": "0.5.0",
+      "label": "Stable 0.5.1",
+      "version": "0.5.1",
       "docs": "data/docs-stable.json"
     },
     {
       "id": "dev",
-      "label": "Development 0.5.0",
-      "version": "0.5.0",
+      "label": "Development 0.5.1",
+      "version": "0.5.1",
       "docs": "data/docs.json"
     }
   ]

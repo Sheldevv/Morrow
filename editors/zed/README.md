@@ -15,6 +15,14 @@ grammar provides highlighting, brackets, indentation, and the outline.
 - A current Zed. The extension uses `schema_version = 1` and
   `zed_extension_api = "0.7.0"`, and Zed compiles it for `wasm32-wasip2`.
 
+## Install from a release or the extension registry
+
+Every Morrow release publishes `morrow-zed-<version>.tar.gz` and
+`morrow-zed-<version>.json`. These are the packaged extension archive and
+manifest produced by Zed's official `zed-extension` CLI for the Zed extension
+registry. They contain the compiled extension, the compiled grammar, the
+language configuration and the queries. The archive requires version `0.5.1`.
+
 ## Install as a dev extension
 
 1. In Zed, run `zed: install dev extension` and select this directory
@@ -36,7 +44,7 @@ a folder there, delete it and install again.
 ```toml
 [grammars.morrow]
 repository = "https://github.com/Sheldevv/Morrow"
-rev = "main"
+rev = "3c36bfaf9cc4338ed8c5ce010d8313621a029b99"
 path = "editors/tree-sitter-morrow"
 ```
 
@@ -46,14 +54,26 @@ checks it out, and compiles
 grammar lives at `editors/tree-sitter-morrow`, outside the extension, because
 Zed needs `editors/zed/grammars/morrow` for its own clone.
 
-`rev = "main"` is convenient while the grammar is new. **Before publishing**,
-replace it with the full SHA of a commit on `main` that contains the generated
-parser. Zed does `git fetch --depth 1 origin <rev>`, so `main` is a moving
-target and a tag or short SHA can fail.
+`rev` is pinned to the full SHA of a pushed commit on `main` that contains the
+generated parser. Zed does `git fetch --depth 1 origin <rev>`, so a branch
+name, tag or short SHA can fail. After changing the grammar or parser, update
+`rev` to the new full commit SHA.
 
 ```sh
-git rev-parse HEAD   # after the commit that adds src/parser.c
+git rev-parse HEAD   # after pushing a commit that contains src/parser.c
 ```
+
+## Package an extension archive
+
+The release workflow uses Zed's `zed-extension` CLI and writes
+`morrow-zed-<version>.tar.gz` and `.json`. To run it locally:
+
+```sh
+zed-extension --source-dir editors/zed --output-dir dist/zed --scratch-dir /tmp/zed-scratch
+```
+
+The pinned grammar commit must already be pushed. The archive is for the Zed
+extension registry; use the dev extension flow above for local iteration.
 
 If the grammar is not pushed yet, or you are changing it, point the entry at a
 local checkout that is a git repository with a commit:

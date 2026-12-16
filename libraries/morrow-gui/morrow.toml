@@ -1,0 +1,15 @@
+[package]
+name = "@morrow/gui"
+version = "0.1.0"
+kind = "library"
+description = "Immediate-mode GUI building blocks: elements, layout boxes, hit testing and text field updates."
+license = "MIT"
+authors = ["Morrow contributors"]
+keywords = ["gui", "ui", "layout", "widgets", "immediate-mode"]
+categories = ["gui"]
+homepage = "https://github.com/Sheldevv/Morrow/tree/main/libraries/morrow-gui"
+repository = "https://github.com/Sheldevv/Morrow"
+documentation = "https://morrow.freebuff.site/#/docs/docs/libraries"
+private = false
+
+[dependencies]

@@ -35,6 +35,19 @@ Support levels mean:
 The download page on the Morrow website reads this list from the GitHub
 Releases API and shows the tier, checksum and release notes for each archive.
 
+### Editor extensions
+
+Every release also publishes:
+
+| IDE | Archive | Install |
+|---|---|---|
+| VS Code | `morrow-vscode-<version>.vsix` | Download it, then run `code --install-extension morrow-vscode-<version>.vsix` or use **Extensions: Install from VSIX...** |
+| Zed | `morrow-zed-<version>.tar.gz` and `morrow-zed-<version>.json` | Packaged Zed extension archive for the Zed extension registry; for local work use `zed: install dev extension` on `editors/zed` |
+
+The extensions contain syntax support and an LSP client or launcher. They need
+`morrow` on `PATH` for `morrow lsp` and the run/build/test/check commands. See
+[editors.md](editors.md) for details.
+
 ### Verify and install
 
 Download the archive for your platform, then check its SHA-256 against the
@@ -60,7 +73,9 @@ morrowvm --version
 
 `release-metadata.json` uses the schema `morrow-release-metadata-v1` and lists
 each artifact with its component, platform, architecture, SHA-256, size, tier
-and download URL.
+and download URL. Platform artifacts use components `morrow-cli` and
+`morrowvm`; editor artifacts use `vscode-extension` and `zed-extension` with
+platform and architecture `any`.
 
 ## Build from source
 

@@ -1,0 +1,15 @@
+[package]
+name = "@morrow/gfx"
+version = "0.1.0"
+kind = "library"
+description = "2D vector math, colors, input state and a software frame model for games and graphics."
+license = "MIT"
+authors = ["Morrow contributors"]
+keywords = ["graphics", "gfx", "game", "2d", "rendering"]
+categories = ["graphics"]
+homepage = "https://github.com/Sheldevv/Morrow/tree/main/libraries/morrow-gfx"
+repository = "https://github.com/Sheldevv/Morrow"
+documentation = "https://morrow.freebuff.site/#/docs/docs/libraries"
+private = false
+
+[dependencies]

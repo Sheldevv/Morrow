@@ -12,6 +12,30 @@ Morrow has four project kinds in `morrow.toml`:
 The full format is in [spec/26](../spec/26-ecosystem.md). For dependency,
 lockfile, signature and publishing details see [packages.md](packages.md).
 
+## Official libraries
+
+Three official packages live in [`libraries/`](../libraries/README.md). They are
+built for manual upload to the `@morrow` namespace:
+
+| Project | Package name | Kind | Ready-to-upload package |
+|---|---|---|---|
+| [`morrow-gfx`](../libraries/morrow-gfx/README.md) | `@morrow/gfx` | `library` | `dist/packages/morrow-gfx-0.1.0.mpk` |
+| [`morrow-gui`](../libraries/morrow-gui/README.md) | `@morrow/gui` | `library` | `dist/packages/morrow-gui-0.1.0.mpk` |
+| [`raylib`](../libraries/raylib/README.md) | `@morrow/raylib` | `native-library` | `dist/packages/raylib-0.1.0.mpk` |
+
+`morrow-gfx` provides vector, color, input and software frame types plus a
+software pixel canvas. `morrow-gui` provides an element tree, deterministic
+layout, hit testing and functional text-field updates. Both are pure Morrow;
+`morrow package libraries/morrow-gfx -o dist/packages/morrow-gfx-0.1.0.mpk`
+builds them with checked bytecode, headers and docs. `raylib` bundles the real
+raylib 6.2 headers and native libraries for Linux, macOS and Windows with a
+generated Morrow binding header and docs.
+
+The reference compiler cannot import library packages yet, and Morrow cannot
+call C yet. `morrow-gfx` and `morrow-gui` do not have native window or GPU
+backends. These packages are complete distribution artifacts for the registry;
+their README files state the same limits.
+
 ## A Morrow library
 
 A library has no `main`. The compiler checks every declaration and body as

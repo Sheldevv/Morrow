@@ -1,0 +1,672 @@
+// Official GUI building blocks: a small element tree, deterministic layout,
+// hit testing and functional text-field updates. It is pure Morrow and uses
+// no host I/O.
+
+/**
+ * A user-interface element. Containers hold children; leaves carry text or an
+ * editable value.
+ */
+pub enum Element {
+    Label(text: Text),
+    Button(label: Text, enabled: Bool),
+    TextField(value: Text, placeholder: Text),
+    Column(spacing: Float, children: List<Element>),
+    Row(spacing: Float, children: List<Element>)
+}
+
+/**
+ * Sizing values used by the layout pass.
+ */
+pub type Theme = {
+    padding: Float,
+    spacing: Float,
+    labelHeight: Float,
+    buttonHeight: Float,
+    fieldHeight: Float
+}
+
+/**
+ * One positioned box produced by the layout pass. `path` identifies the node
+ * in the tree (`0` is the root, `0.1` is the second child of the root).
+ */
+pub type LayoutBox = {
+    path: Text,
+    kind: Text,
+    label: Text,
+    value: Text,
+    enabled: Bool,
+    x: Float,
+    y: Float,
+    width: Float,
+    height: Float
+}
+
+/**
+ * The result of laying out an element tree: flat boxes plus the total size.
+ */
+pub type Layout = {
+    width: Float,
+    height: Float,
+    boxes: List<LayoutBox>
+}
+
+/**
+ * Creates a label element.
+ * @param {Text} text - Label text.
+ * @returns {Element} A label element.
+ */
+pub fn label(text: Text) -> Element {
+    return Element.Label(text)
+}
+
+/**
+ * Creates an enabled button element.
+ * @param {Text} text - Button label.
+ * @returns {Element} A button element.
+ */
+pub fn button(text: Text) -> Element {
+    return Element.Button(text, true)
+}
+
+/**
+ * Creates a button element with an explicit enabled state.
+ * @param {Text} text - Button label.
+ * @param {Bool} enabled - Whether the button accepts clicks.
+ * @returns {Element} A button element.
+ */
+pub fn buttonEnabled(text: Text, enabled: Bool) -> Element {
+    return Element.Button(text, enabled)
+}
+
+/**
+ * Creates a text field element.
+ * @param {Text} value - Current text value.
+ * @param {Text} placeholder - Hint shown when the value is empty.
+ * @returns {Element} A text field element.
+ */
+pub fn textField(value: Text, placeholder: Text) -> Element {
+    return Element.TextField(value, placeholder)
+}
+
+/**
+ * Creates a vertical container.
+ * @param {Float} spacing - Distance between children.
+ * @param {List<Element>} children - Child elements from top to bottom.
+ * @returns {Element} A column element.
+ */
+pub fn column(spacing: Float, children: List<Element>) -> Element {
+    return Element.Column(spacing, children)
+}
+
+/**
+ * Creates a horizontal container. Children share the available width equally.
+ * @param {Float} spacing - Distance between children.
+ * @param {List<Element>} children - Child elements from left to right.
+ * @returns {Element} A row element.
+ */
+pub fn row(spacing: Float, children: List<Element>) -> Element {
+    return Element.Row(spacing, children)
+}
+
+/**
+ * Returns the default theme with padding 8, spacing 4 and fixed leaf heights.
+ * @returns {Theme} The default theme.
+ */
+pub fn defaultTheme() -> Theme {
+    let theme: Theme = {
+        padding: 8.0,
+        spacing: 4.0,
+        labelHeight: 20.0,
+        buttonHeight: 32.0,
+        fieldHeight: 28.0
+    }
+    return theme
+}
+
+fn safeWidth(width: Float) -> Float {
+    if width > 0.0 {
+        return width
+    }
+    return 0.0
+}
+
+fn safeSpacing(spacing: Float) -> Float {
+    if spacing > 0.0 {
+        return spacing
+    }
+    return 0.0
+}
+
+fn kindOf(element: view Element) -> Text {
+    return match element {
+        .Label(text) => "label"
+        .Button(label, enabled) => "button"
+        .TextField(value, placeholder) => "textField"
+        .Column(spacing, children) => "column"
+        .Row(spacing, children) => "row"
+    }
+}
+
+fn labelOf(element: view Element) -> Text {
+    return match element {
+        .Label(text) => text
+        .Button(label, enabled) => label
+        .TextField(value, placeholder) => placeholder
+        .Column(spacing, children) => ""
+        .Row(spacing, children) => ""
+    }
+}
+
+fn valueOf(element: view Element) -> Text {
+    return match element {
+        .Label(text) => ""
+        .Button(label, enabled) => ""
+        .TextField(value, placeholder) => value
+        .Column(spacing, children) => ""
+        .Row(spacing, children) => ""
+    }
+}
+
+fn enabledOf(element: view Element) -> Bool {
+    return match element {
+        .Label(text) => true
+        .Button(label, enabled) => enabled
+        .TextField(value, placeholder) => true
+        .Column(spacing, children) => true
+        .Row(spacing, children) => true
+    }
+}
+
+fn leafHeight(element: view Element, theme: Theme) -> Float {
+    return match element {
+        .Label(text) => theme.labelHeight
+        .Button(label, enabled) => theme.buttonHeight
+        .TextField(value, placeholder) => theme.fieldHeight
+        .Column(spacing, children) => 0.0
+        .Row(spacing, children) => 0.0
+    }
+}
+
+fn maxFloat(a: Float, b: Float) -> Float {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+/**
+ * Measures the height of an element for a given available width.
+ * @param {view Element} element - Element to measure.
+ * @param {Float} width - Available width.
+ * @param {Theme} theme - Sizing theme.
+ * @returns {Float} The measured height.
+ */
+pub fn measureHeight(element: view Element, width: Float, theme: Theme) -> Float {
+    let available = safeWidth(width)
+    return match element {
+        .Label(text) => theme.labelHeight
+        .Button(label, enabled) => theme.buttonHeight
+        .TextField(value, placeholder) => theme.fieldHeight
+        .Column(spacing, children) => {
+            if children.len() == 0 {
+                0.0
+            } else {
+                let gap = safeSpacing(spacing)
+                var total = 0.0
+                var index = 0
+                while index < children.len() {
+                    total += measureHeight(children[index], available, theme)
+                    if index + 1 < children.len() {
+                        total += gap
+                    }
+                    index += 1
+                }
+                total
+            }
+        }
+        .Row(spacing, children) => {
+            if children.len() == 0 {
+                0.0
+            } else {
+                let gap = safeSpacing(spacing)
+                let childWidth = (available - gap * ((children.len() - 1) as Float)) / (children.len() as Float)
+                let share = safeWidth(childWidth)
+                var tallest = 0.0
+                var index = 0
+                while index < children.len() {
+                    tallest = maxFloat(tallest, measureHeight(children[index], share, theme))
+                    index += 1
+                }
+                tallest
+            }
+        }
+    }
+}
+
+fn boxFor(
+    element: view Element,
+    path: Text,
+    x: Float,
+    y: Float,
+    width: Float,
+    height: Float
+) -> LayoutBox {
+    let box: LayoutBox = {
+        path: path,
+        kind: kindOf(element),
+        label: labelOf(element),
+        value: valueOf(element),
+        enabled: enabledOf(element),
+        x: x,
+        y: y,
+        width: width,
+        height: height
+    }
+    return box
+}
+
+fn appendBoxes(target: mut List<LayoutBox>, source: List<LayoutBox>) {
+    var index = 0
+    while index < source.len() {
+        target.push(source[index])
+        index += 1
+    }
+}
+
+fn layoutOf(
+    element: view Element,
+    path: Text,
+    x: Float,
+    y: Float,
+    width: Float,
+    theme: Theme
+) -> List<LayoutBox> {
+    let available = safeWidth(width)
+    let height = measureHeight(element, available, theme)
+    var boxes: List<LayoutBox> = List.new()
+    boxes.push(boxFor(element, path, x, y, available, height))
+    return match element {
+        .Label(text) => boxes
+        .Button(label, enabled) => boxes
+        .TextField(value, placeholder) => boxes
+        .Column(spacing, children) => {
+            let gap = safeSpacing(spacing)
+            var offset = y
+            var index = 0
+            while index < children.len() {
+                let childPath = "{path}.{index}"
+                let childBoxes = layoutOf(children[index], childPath, x, offset, available, theme)
+                appendBoxes(boxes, childBoxes)
+                offset += measureHeight(children[index], available, theme) + gap
+                index += 1
+            }
+            boxes
+        }
+        .Row(spacing, children) => {
+            let gap = safeSpacing(spacing)
+            var offset = x
+            var share = 0.0
+            if children.len() > 0 {
+                share = safeWidth((available - gap * ((children.len() - 1) as Float)) / (children.len() as Float))
+            }
+            var index = 0
+            while index < children.len() {
+                let childPath = "{path}.{index}"
+                let childBoxes = layoutOf(children[index], childPath, offset, y, share, theme)
+                appendBoxes(boxes, childBoxes)
+                offset += share + gap
+                index += 1
+            }
+            boxes
+        }
+    }
+}
+
+/**
+ * Lays out an element tree in a vertical flow starting at the origin.
+ * @param {view Element} element - Root element.
+ * @param {Float} width - Available width.
+ * @param {Theme} theme - Sizing theme.
+ * @returns {Layout} The flat layout with total size and boxes.
+ */
+pub fn layout(element: view Element, width: Float, theme: Theme) -> Layout {
+    let available = safeWidth(width)
+    let boxes = layoutOf(element, "0", 0.0, 0.0, available, theme)
+    let height = measureHeight(element, available, theme)
+    let result: Layout = {
+        width: available,
+        height: height,
+        boxes: boxes
+    }
+    return result
+}
+
+extend Element {
+    /**
+     * Counts this element and all descendants.
+     * @returns {Int} Number of nodes in the tree.
+     */
+    pub fn count(self: view Element) -> Int {
+        return match self {
+            .Label(text) => 1
+            .Button(label, enabled) => 1
+            .TextField(value, placeholder) => 1
+            .Column(spacing, children) => {
+                var total = 1
+                for child in children {
+                    total += child.count()
+                }
+                total
+            }
+            .Row(spacing, children) => {
+                var total = 1
+                for child in children {
+                    total += child.count()
+                }
+                total
+            }
+        }
+    }
+
+    /**
+     * Collects the labels of all buttons in this subtree, in tree order.
+     * @returns {List<Text>} Button labels.
+     */
+    pub fn buttons(self: view Element) -> List<Text> {
+        return match self {
+            .Label(text) => List.new()
+            .Button(label, enabled) => {
+                var found: List<Text> = List.new()
+                found.push(label)
+                found
+            }
+            .TextField(value, placeholder) => List.new()
+            .Column(spacing, children) => {
+                var found: List<Text> = List.new()
+                for child in children {
+                    for label in child.buttons() {
+                        found.push(label)
+                    }
+                }
+                found
+            }
+            .Row(spacing, children) => {
+                var found: List<Text> = List.new()
+                for child in children {
+                    for label in child.buttons() {
+                        found.push(label)
+                    }
+                }
+                found
+            }
+        }
+    }
+
+    /**
+     * Collects the text values of all text fields in this subtree, in tree
+     * order.
+     * @returns {List<Text>} Current text field values.
+     */
+    pub fn fields(self: view Element) -> List<Text> {
+        return match self {
+            .Label(text) => List.new()
+            .Button(label, enabled) => List.new()
+            .TextField(value, placeholder) => {
+                var found: List<Text> = List.new()
+                found.push(value)
+                found
+            }
+            .Column(spacing, children) => {
+                var found: List<Text> = List.new()
+                for child in children {
+                    for value in child.fields() {
+                        found.push(value)
+                    }
+                }
+                found
+            }
+            .Row(spacing, children) => {
+                var found: List<Text> = List.new()
+                for child in children {
+                    for value in child.fields() {
+                        found.push(value)
+                    }
+                }
+                found
+            }
+        }
+    }
+}
+
+extend LayoutBox {
+    /**
+     * Returns true when a point lies inside this box, including its edges.
+     * @param {Float} x - Horizontal coordinate.
+     * @param {Float} y - Vertical coordinate.
+     * @returns {Bool} Whether the point is inside.
+     */
+    pub fn contains(self: view LayoutBox, x: Float, y: Float) -> Bool {
+        return x >= self.x && x <= self.x + self.width && y >= self.y && y <= self.y + self.height
+    }
+}
+
+/**
+ * Returns the deepest layout box at a point, or `.None` when no box matches.
+ * @param {Layout} layout - Result of `layout`.
+ * @param {Float} x - Horizontal coordinate.
+ * @param {Float} y - Vertical coordinate.
+ * @returns {LayoutBox?} The hit box when present.
+ */
+pub fn hitTest(layout: Layout, x: Float, y: Float) -> LayoutBox? {
+    var bestIndex = -1
+    var bestDepth = 0
+    var index = 0
+    while index < layout.boxes.len() {
+        let box = layout.boxes[index]
+        if box.contains(x, y) {
+            let depth = box.path.len()
+            if bestIndex < 0 || depth >= bestDepth {
+                bestIndex = index
+                bestDepth = depth
+            }
+        }
+        index += 1
+    }
+    if bestIndex < 0 {
+        return .None
+    }
+    return .Some(layout.boxes[bestIndex])
+}
+
+/**
+ * Returns the label of the enabled button at a point, or `.None`.
+ * @param {Layout} layout - Result of `layout`.
+ * @param {Float} x - Horizontal coordinate.
+ * @param {Float} y - Vertical coordinate.
+ * @returns {Text?} The button label when present.
+ */
+pub fn buttonAt(layout: Layout, x: Float, y: Float) -> Text? {
+    let hit = hitTest(layout, x, y)
+    return match hit {
+        .None => .None
+        .Some(box) => {
+            if box.kind == "button" && box.enabled {
+                .Some(box.label)
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+/**
+ * Returns the path of the text field at a point, or `.None`.
+ * @param {Layout} layout - Result of `layout`.
+ * @param {Float} x - Horizontal coordinate.
+ * @param {Float} y - Vertical coordinate.
+ * @returns {Text?} The text field path when present.
+ */
+pub fn fieldAt(layout: Layout, x: Float, y: Float) -> Text? {
+    let hit = hitTest(layout, x, y)
+    return match hit {
+        .None => .None
+        .Some(box) => {
+            if box.kind == "textField" {
+                .Some(box.path)
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+fn updateAt(element: view Element, currentPath: Text, targetPath: Text, value: Text) -> Element {
+    return match element {
+        .Label(text) => Element.Label(text)
+        .Button(label, enabled) => Element.Button(label, enabled)
+        .TextField(current, placeholder) => {
+            if currentPath == targetPath {
+                Element.TextField(value, placeholder)
+            } else {
+                Element.TextField(current, placeholder)
+            }
+        }
+        .Column(spacing, children) => {
+            if currentPath == targetPath {
+                Element.Column(spacing, children)
+            } else {
+                var updated: List<Element> = List.new()
+                var index = 0
+                while index < children.len() {
+                    let childPath = "{currentPath}.{index}"
+                    updated.push(updateAt(children[index], childPath, targetPath, value))
+                    index += 1
+                }
+                Element.Column(spacing, updated)
+            }
+        }
+        .Row(spacing, children) => {
+            if currentPath == targetPath {
+                Element.Row(spacing, children)
+            } else {
+                var updated: List<Element> = List.new()
+                var index = 0
+                while index < children.len() {
+                    let childPath = "{currentPath}.{index}"
+                    updated.push(updateAt(children[index], childPath, targetPath, value))
+                    index += 1
+                }
+                Element.Row(spacing, updated)
+            }
+        }
+    }
+}
+
+/**
+ * Returns a copy of the element tree with the text field at `path` set to
+ * `value`. Other nodes and an unknown path leave the tree unchanged.
+ * @param {view Element} element - Root element.
+ * @param {Text} path - Layout path of the text field, for example `0.1`.
+ * @param {Text} value - New text value.
+ * @returns {Element} The updated element tree.
+ */
+pub fn withFieldValue(element: view Element, path: Text, value: Text) -> Element {
+    return updateAt(element, "0", path, value)
+}
+
+@test
+fn constructorsAndCountWork() {
+    let ui = column(6.0, [
+        label("Title"),
+        textField("", "Name"),
+        row(4.0, [
+            button("OK"),
+            buttonEnabled("Cancel", false)
+        ])
+    ])
+    assert(ui.count() == 6, "count")
+    let labels = ui.buttons()
+    assert(labels.len() == 2, "buttons")
+    assert(labels[0] == "OK" && labels[1] == "Cancel", "button labels")
+    let fieldValues = ui.fields()
+    assert(fieldValues.len() == 1 && fieldValues[0] == "", "fields")
+    assert(label("only").count() == 1, "leaf")
+    assert(textField("abc", "hint").fields()[0] == "abc", "field value")
+}
+
+@test
+fn layoutPlacesBoxes() {
+    let theme = defaultTheme()
+    let ui = column(6.0, [
+        label("Title"),
+        textField("", "Name"),
+        row(4.0, [
+            button("OK"),
+            buttonEnabled("Cancel", false)
+        ])
+    ])
+    let view = layout(ui, 200.0, theme)
+    assert(view.width == 200.0, "width")
+    assert(view.height == 92.0, "height")
+    assert(view.boxes.len() == 6, "boxes")
+    let root = view.boxes[0]
+    assert(root.path == "0" && root.kind == "column" && root.height == 92.0, "root")
+    let title = view.boxes[1]
+    assert(title.path == "0.0" && title.kind == "label" && title.y == 0.0 && title.height == 20.0, "title")
+    let field = view.boxes[2]
+    assert(field.path == "0.1" && field.kind == "textField" && field.y == 26.0 && field.height == 28.0, "field")
+    let line = view.boxes[3]
+    assert(line.path == "0.2" && line.kind == "row" && line.y == 60.0 && line.height == 32.0, "row")
+    let first = view.boxes[4]
+    assert(first.path == "0.2.0" && first.x == 0.0 && first.width == 98.0, "first button")
+    let second = view.boxes[5]
+    assert(second.path == "0.2.1" && second.x == 102.0 && second.width == 98.0, "second button")
+    assert(second.enabled == false, "disabled")
+}
+
+@test
+fn hitTestingFindsDeepestTarget() {
+    let theme = defaultTheme()
+    let ui = column(6.0, [
+        label("Title"),
+        textField("Ada", "Name"),
+        row(4.0, [
+            button("OK"),
+            buttonEnabled("Cancel", false)
+        ])
+    ])
+    let view = layout(ui, 200.0, theme)
+    assert(buttonAt(view, 10.0, 10.0).isNone(), "label is not a button")
+    let titleHit = hitTest(view, 10.0, 10.0)
+    let titleBox = titleHit.unwrapOr(view.boxes[0])
+    assert(titleBox.path == "0.0", "deepest label")
+    let enabledLabel: Text? = buttonAt(view, 10.0, 70.0)
+    assert(enabledLabel.unwrapOr("") == "OK", "enabled button")
+    assert(buttonAt(view, 150.0, 70.0).isNone(), "disabled button")
+    let fieldPath: Text? = fieldAt(view, 10.0, 30.0)
+    assert(fieldPath.unwrapOr("") == "0.1", "text field")
+    assert(fieldAt(view, 10.0, 70.0).isNone(), "button is not a field")
+    assert(hitTest(view, 500.0, 500.0).isNone(), "outside")
+}
+
+@test
+fn fieldUpdatesAreFunctional() {
+    let theme = defaultTheme()
+    let ui = column(6.0, [
+        label("Title"),
+        textField("", "Name"),
+        row(4.0, [
+            button("OK"),
+            buttonEnabled("Cancel", false)
+        ])
+    ])
+    let updated = withFieldValue(ui, "0.1", "Ada")
+    assert(ui.fields()[0] == "", "original unchanged")
+    assert(updated.fields()[0] == "Ada", "updated value")
+    let view = layout(updated, 200.0, theme)
+    assert(view.boxes[2].value == "Ada", "layout carries value")
+    let unchanged = withFieldValue(updated, "9.9", "nobody")
+    assert(unchanged.fields()[0] == "Ada", "unknown path ignored")
+    let disabled = withFieldValue(updated, "0.2.0", "not a field")
+    assert(disabled.fields()[0] == "Ada", "button path ignored")
+}

@@ -32,11 +32,22 @@ one warning and leaves the commands available.
 
 There are no npm dependencies and no build step.
 
+## Install from a release
+
+Every Morrow release publishes `morrow-vscode-<version>.vsix`. Download it and
+install it with:
+
+```bash
+code --install-extension morrow-vscode-0.5.1.vsix
+```
+
+Or open **Extensions: Install from VSIX...** in VS Code.
+
 ## Package the extension
 
 ```bash
-npx @vscode/vsce package
-code --install-extension morrow-0.1.0.vsix
+npx @vscode/vsce@4.1.1 package --out ../../dist/morrow-vscode-0.5.1.vsix
+code --install-extension ../../dist/morrow-vscode-0.5.1.vsix
 ```
 
 ## Settings
