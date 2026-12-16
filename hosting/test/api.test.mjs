@@ -291,6 +291,24 @@ test('Morrow website and hosted registry API', async (t) => {
     assert.equal((await call(`/api/v1/packages?q=demo_${run}&limit=0`)).data.packages.length, 0);
     assert.equal((await call(`/api/v1/packages?q=nomatchxyz`)).data.total, 0);
 
+    const qualifiedName = `@morrow/qualified_${run}`;
+    const qualifiedArchive = buildMPK({
+      manifest: makeManifest({ name: qualifiedName, version: '0.1.0', kind: 'library', description: 'Qualified test package' }),
+      entries: { 'README.md': '# Qualified\n' },
+    });
+    const qualifiedPublished = await call('/api/v1/packages', { method: 'POST', token: state.aliceToken, raw: qualifiedArchive });
+    assert.equal(qualifiedPublished.status, 201);
+    assert.equal(qualifiedPublished.data.name, qualifiedName);
+    state.qualifiedName = qualifiedName;
+    const qualifiedDetail = await call(`/api/v1/packages/${encodeURIComponent(qualifiedName)}`);
+    assert.equal(qualifiedDetail.status, 200);
+    assert.equal(qualifiedDetail.data.name, qualifiedName);
+    assert.equal(qualifiedDetail.data.readme, '# Qualified\n');
+    const qualifiedDownload = await call(`/api/v1/packages/${encodeURIComponent(qualifiedName)}/download`);
+    assert.equal(qualifiedDownload.status, 200);
+    assert.equal(Buffer.compare(qualifiedDownload.buffer, qualifiedArchive), 0);
+    assert.equal((await call(`/api/v1/packages?q=${encodeURIComponent(qualifiedName)}`)).data.packages.some((pkg) => pkg.name === qualifiedName), true);
+
     const detail = await call(`/api/v1/packages/${demoName}`);
     assert.equal(detail.status, 200);
     assert.equal(detail.data.name, demoName);
@@ -693,14 +711,14 @@ command = "bin/run.sh"
     assert.equal(me.data.user.username, alice);
     assert.equal(me.data.user.display_name, 'Alice Example');
     assert.ok(me.data.user.organizations.includes(state.orgName));
-    assert.deepEqual(me.data.packages.map((pkg) => pkg.name).sort(), [demoName, secretName, toolName].sort());
+    assert.deepEqual(me.data.packages.map((pkg) => pkg.name).sort(), [demoName, secretName, state.qualifiedName, toolName].sort());
     assert.ok(me.data.reports.some((item) => item.id === state.reportId && item.resolved === true));
     assert.ok(me.data.tokens.length >= 2);
     assert.ok(me.data.tokens.every((token) => token.label && token.id && token.created_at));
 
     const profile = await call(`/api/v1/users/${alice}`);
     assert.equal(profile.status, 200);
-    assert.deepEqual(profile.data.packages.map((pkg) => pkg.name).sort(), [demoName, toolName].sort());
+    assert.deepEqual(profile.data.packages.map((pkg) => pkg.name).sort(), [demoName, state.qualifiedName, toolName].sort());
     assert.equal(profile.data.packages.some((pkg) => pkg.name === secretName), false);
     assert.ok(profile.data.organization_details.some((org) => org.name === state.orgName));
 

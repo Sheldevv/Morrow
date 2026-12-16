@@ -134,6 +134,12 @@ test('package manifest validation rejects bad names, kinds and paths', () => {
   }
   validateRelativePath('docs/demo.md');
   validateRelativePath('a/b-c_d.txt');
+  for (const bad of ['@morrow', '@morrow/', '@/gfx', '@morrow/gfx/more', '@morrow/..', '@morrow/a b', '@mor row/gfx', '@morrow/@gfx']) {
+    assert.throws(() => parseManifest(plain(parseToml(makeManifest({ name: bad })))), /package name/);
+  }
+  for (const good of ['@morrow/gfx', '@morrow/gui', '@morrow/raylib', '@acme/a-b_c.d']) {
+    assert.equal(parseManifest(plain(parseToml(makeManifest({ name: good })))).package.name, good);
+  }
 });
 
 test('reader accepts a real archive and signature produced by the Morrow CLI', async () => {

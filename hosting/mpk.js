@@ -40,11 +40,21 @@ function has(object, key) {
   return object !== null && object !== undefined && Object.prototype.hasOwnProperty.call(object, key);
 }
 
+function validNameSegment(segment) {
+  return segment !== '.' && segment !== '..' && /^[A-Za-z0-9._-]+$/.test(segment);
+}
+
 export function validatePackageName(name) {
   if (typeof name !== 'string') fail('package name must be a string');
   if (name.length === 0 || name.length > 128) fail('package name must be 1 to 128 characters');
-  if (name === '.' || name === '..') fail('package name cannot be `.` or `..`');
-  if (!/^[A-Za-z0-9._-]+$/.test(name)) {
+  if (name.startsWith('@')) {
+    const parts = name.slice(1).split('/');
+    if (parts.length !== 2 || !validNameSegment(parts[0]) || !validNameSegment(parts[1])) {
+      fail(`package name \`${name}\` is not a valid \`@publisher/name\` identifier`);
+    }
+    return;
+  }
+  if (!validNameSegment(name)) {
     fail(`package name \`${name}\` may contain only letters, digits, \`-\`, \`_\` and \`.\``);
   }
 }
