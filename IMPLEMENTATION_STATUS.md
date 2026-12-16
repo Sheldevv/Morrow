@@ -12,7 +12,7 @@ Parsing alone is not support.
 
 | Model | Command | Status | Evidence |
 |---|---|---|---|
-| Interpreter | `morrow run FILE [ARGS...]` | Implemented for the current language | 54 current programs; `cargo test --workspace` |
+| Interpreter | `morrow run FILE [ARGS...]` | Implemented for the current language | 57 current programs; `cargo test --workspace` |
 | Bytecode + VM | `morrow build --bytecode` then `morrow vm IMAGE\|PKG [ARGS...]` | Implemented; format `MBC1`, version 1.0; packages are verified and run from `bytecode/main.mbc` | Every runnable manifest program produces the same exact output as the interpreter (`bytecode_vm_matches_the_interpreter_for_every_manifest_program`); `package_command_builds_*` runs an archive through the VM |
 | Native compiler | `morrow build FILE` | Implemented for a documented core; the rest is refused | `hello`, `fizzbuzz`, `functions`, `models` compare exactly with the interpreter; direct tests in `morrow-native` |
 | Fused VM + image | `morrow build --fused FILE` | Implemented, with embedded assets and program arguments | `all_four_execution_models_print_the_same_output`, `fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`, `fused_executable_embeds_assets` |
@@ -64,8 +64,10 @@ concurrency and a fixed-width bytecode lowering are not implemented.
 
 ### Runnable chapter 17 examples and Learn
 
-- All 23 sections of `spec/17-examples.md` are complete runnable programs in
-  `examples/spec17-01-hello.morrow` … `examples/spec17-23-application.morrow`.
+- All 26 sections of `spec/17-examples.md` are complete runnable programs in
+  `examples/spec17-01-hello.morrow` … `examples/spec17-26-isolation.morrow`,
+  including three leniency examples (`spec17-24` to `spec17-26`).
+  Specification chapter [27](spec/27-leniency.md) documents leniency in depth.
   They are listed in `examples/manifest.tsv` and checked with exact output by
   `python3 tools/check_examples.py`. The chapter keeps each section's teaching
   topic with the current language and states what is still future design

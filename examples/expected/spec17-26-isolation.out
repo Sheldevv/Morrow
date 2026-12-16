@@ -1,0 +1,7 @@
+attempt 1 failed: Missing(config)
+loaded config on attempt 2: 42
+final: 42
+fallback: -1
+caught: Missing(direct)
+caught value: -1
+2.0

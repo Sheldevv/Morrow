@@ -4,6 +4,17 @@
 
 ### Added
 
+- New specification chapter **[27 — Configurable leniency](spec/27-leniency.md)**
+  covering the design, five profiles, independent rule switches, scope and
+  precedence, project `[syntax]` configuration, cast and dynamic `Json`
+  conversions, `isolate` error boundaries, diagnostics, guarantees, execution
+  model compatibility, guidance and implementation limits.
+- Three runnable chapter 17 examples for leniency:
+  `examples/spec17-24-leniency.morrow` (profiles and conversions),
+  `examples/spec17-25-dynamic.morrow` (dynamic JSON values) and
+  `examples/spec17-26-isolation.morrow` (`isolate`, retries, `catch`), with
+  expected outputs and manifest entries. Chapter 17 now has 26 runnable
+  programs and 57 examples in total.
 - Every section of the code examples chapter (`spec/17-examples.md`) now has a
   complete runnable program in `examples/spec17-01-hello.morrow` through
   `examples/spec17-23-application.morrow`. All 23 files are in

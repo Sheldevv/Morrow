@@ -493,3 +493,4 @@ inserted silently at runtime):
 - **L-6.** Attribute validation is `T095` for an invalid profile/argument and
   `T096` for a misplaced qualified attribute; misplaced `@file:` is `P0016`.
   `isolate` and error isolation are specified in [04 §4.10](04-errors.md#410-leniency-and-fault-isolation).
+  [27](27-leniency.md) explains the whole feature in depth.

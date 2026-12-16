@@ -63,7 +63,7 @@ cargo build
 | [assets.morrow](assets.morrow) | embedded assets in a fused build |
 
 ## Chapter 17 examples
-These 23 programs match the sections of [the code examples chapter](../spec/17-examples.md). Every one runs with the current toolchain; the section text says what is still future design.
+These 26 programs match the sections of [the code examples chapter](../spec/17-examples.md). Every one runs with the current toolchain; the section text says what is still future design.
 | Example | Shows |
 |---|---|
 | [spec17-01-hello.morrow](spec17-01-hello.morrow) | Hello, world and `print` |
@@ -89,6 +89,9 @@ These 23 programs match the sections of [the code examples chapter](../spec/17-e
 | [spec17-21-plugin.morrow](spec17-21-plugin.morrow) | plugin metadata and a filtered text operation |
 | [spec17-22-systems.morrow](spec17-22-systems.morrow) | a UART register model and byte iteration |
 | [spec17-23-application.morrow](spec17-23-application.morrow) | a task store with files, JSON, errors and tests |
+| [spec17-24-leniency.morrow](spec17-24-leniency.morrow) | leniency profiles, scopes and documented cast conversions |
+| [spec17-25-dynamic.morrow](spec17-25-dynamic.morrow) | dynamic `Json` conversions and the checked `Json.decode` boundary |
+| [spec17-26-isolation.morrow](spec17-26-isolation.morrow) | `isolate`, retries, fallbacks and independent error isolation |
 
 ## Projects
 

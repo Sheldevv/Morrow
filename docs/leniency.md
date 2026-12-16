@@ -383,6 +383,7 @@ fn convenient(score: Int, max: Int) -> Float {
 
 ## Related documentation
 
+- [Language specification: configurable leniency in depth](../spec/27-leniency.md)
 - [Language specification: syntax and attributes](../spec/01-syntax.md)
 - [Language specification: types and conversions](../spec/02-types.md)
 - [Language specification: errors and isolation](../spec/04-errors.md)

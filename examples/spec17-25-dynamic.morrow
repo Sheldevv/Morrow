@@ -1,0 +1,41 @@
+// 17.25 Dynamic JSON conversions under the `dynamic` profile.
+type Server = {
+    host: Text
+    port: Int
+    tls: Bool
+}
+
+@leniency("dynamic")
+fn main() {
+    let raw: Json = 41
+    let count: Int = raw
+    print(count + 1)
+
+    let text: Json = "morrow"
+    let label: Text = text
+    print(label)
+
+    let encoded: Json = Server { host: "localhost", port: 8080, tls: true }
+    let server: Server = encoded
+    print("{server.host}:{server.port} tls={server.tls}")
+
+    let list: Json = [1, 2, 3]
+    let numbers: List<Int> = list
+    print(numbers.len())
+
+    let optText: Json = "value"
+    let maybe: Option<Text> = optText
+    print(maybe.unwrapOr("none"))
+
+    // `Json.decode<T>` remains the checked boundary for expected failures.
+    let decoded = Json.decode<Server>("\{ \"host\": \"example.com\", \"port\": 443, \"tls\": true \}") catch (e) {
+        print("decode failed")
+        return
+    }
+    print("{decoded.host} uses {decoded.port}")
+
+    @leniency("strict") {
+        let plain = 7
+        print(plain)
+    }
+}

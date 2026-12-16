@@ -1,5 +1,5 @@
 # 17 — Code examples
-Status: **current and runnable**. Every program in this chapter is a complete program that compiles and runs with the current toolchain. Each section below contains the exact source in `examples/spec17-XX-*.morrow`; all 23 files are listed in [`examples/manifest.tsv`](../examples/manifest.tsv) and checked for exact output by `python3 tools/check_examples.py` (54 current examples in total). The interpreter, bytecode VM and WebAssembly playground test cover the runnable set; the native C backend still accepts only its documented core subset.
+Status: **current and runnable**. Every program in this chapter is a complete program that compiles and runs with the current toolchain. Each section below contains the exact source in `examples/spec17-XX-*.morrow`; all 26 files are listed in [`examples/manifest.tsv`](../examples/manifest.tsv) and checked for exact output by `python3 tools/check_examples.py` (57 current examples in total). The interpreter, bytecode VM and WebAssembly playground test cover the runnable set; the native C backend still accepts only its documented core subset.
 Some language designs described in other chapters are not implemented yet: user-defined traits, user-written generic types and functions, `@derive`, `Box`, `Set`, `Deque`, `comptime`, FFI, structured concurrency, parallel tasks, the plugin ABI, raw pointers and memory-mapped I/O. Each section below states what is missing and how the runnable program teaches the same idea with today’s language. Chapters 01–16 remain the normative description of the current core and the design of later features.
 Two conventions used throughout:
 - Views are created by the compiler at call boundaries, so no `&` appears at a call site. `f(x)` passes a read view if `f` takes `view T`, and a write view if it takes `mut T`.
@@ -1016,12 +1016,169 @@ fn completeMissingTaskReturnsFalse() {
 }
 ```
 **What runs today, and what is still future design.** This uses current capabilities and types: `Fs`, `Json`, typed error enums, `throws`, `catch`, records and `extend` methods. `Clock`, `Args`, `@derive(Json)` and automatic error conversion are not used because they are not implemented; the program writes and reloads a JSON task file.
+## 17.24 Leniency profiles
+This program shows file, function, block and statement profiles and the documented cast conversions. Source: [`examples/spec17-24-leniency.morrow`](../examples/spec17-24-leniency.morrow).
+```morrow
+// 17.24 Leniency profiles, scopes and documented conversions.
+@file:leniency("slight")
+
+const LIMIT: Float = 10
+
+@leniency("strict")
+fn exactRatio(total: Int, count: Int) -> Float {
+    return (total as Float) / (count as Float)
+}
+
+@leniency("lenient")
+fn describe(score: Int) -> Text {
+    let grade: Text = 'A'
+    let bonus: Option<Int> = 5
+    return "{grade}: {score + bonus.unwrapOr(0)}"
+}
+
+fn main() {
+    // Both operands are Int, so `/` divides as integers before the result
+    // widens to Float.
+    let integerRatio: Float = 5 / 2
+    print(integerRatio)
+
+    // Mixed arithmetic widens the Int operand before the operation.
+    let mixed: Float = 1 + 2.5
+    print(mixed)
+    print(1.0 == 1)
+    print(LIMIT)
+
+    print(exactRatio(5, 2))
+    print(describe(90))
+
+    @leniency("lenient") {
+        let letter: Text = 'B'
+        print(letter)
+    }
+
+    // The block is closed, so the file-level `slight` profile applies again.
+    let widened: Float = 7
+    print(widened)
+
+    @leniency("lenient")
+    let wrapped: Option<Int> = 8
+    print(wrapped.unwrapOr(0))
+}
+```
+**What runs today, and what is still future design.** All five profiles, rule overrides, project `[syntax]` settings and item, block and statement attributes are implemented. Leniency never changes integer division: `5 / 2` stays `2`, then widens to `2.0`. The native direct backend refuses non-strict leniency with `N001`; use the interpreter, bytecode VM, fused build or WebAssembly. Chapter [27](27-leniency.md) covers the full feature in depth.
+## 17.25 Dynamic JSON conversions
+This program shows runtime-checked conversions between `Json` and static types. Source: [`examples/spec17-25-dynamic.morrow`](../examples/spec17-25-dynamic.morrow).
+```morrow
+// 17.25 Dynamic JSON conversions under the `dynamic` profile.
+type Server = {
+    host: Text
+    port: Int
+    tls: Bool
+}
+
+@leniency("dynamic")
+fn main() {
+    let raw: Json = 41
+    let count: Int = raw
+    print(count + 1)
+
+    let text: Json = "morrow"
+    let label: Text = text
+    print(label)
+
+    let encoded: Json = Server { host: "localhost", port: 8080, tls: true }
+    let server: Server = encoded
+    print("{server.host}:{server.port} tls={server.tls}")
+
+    let list: Json = [1, 2, 3]
+    let numbers: List<Int> = list
+    print(numbers.len())
+
+    let optText: Json = "value"
+    let maybe: Option<Text> = optText
+    print(maybe.unwrapOr("none"))
+
+    // `Json.decode<T>` remains the checked boundary for expected failures.
+    let decoded = Json.decode<Server>("\\{ \"host\": \"example.com\", \"port\": 443, \"tls\": true \\}") catch (e) {
+        print("decode failed")
+        return
+    }
+    print("{decoded.host} uses {decoded.port}")
+
+    @leniency("strict") {
+        let plain = 7
+        print(plain)
+    }
+}
+```
+**What runs today, and what is still future design.** `dynamic` enables runtime-checked encoding to `Json` and decoding from `Json` for supported static types. A shape or type mismatch stops execution with a panic, not a default value; `Json.decode<T>` stays the checked API that returns `Result`. Dynamic values add no method lookup, dynamic dispatch or narrowing.
+## 17.26 Error isolation
+This program shows `isolate`, a retry loop and a fallback. Source: [`examples/spec17-26-isolation.morrow`](../examples/spec17-26-isolation.morrow).
+```morrow
+// 17.26 Fault isolation with `isolate`, retries and explicit handling.
+enum LoadError {
+    Missing(name: Text)
+    Corrupt(name: Text, reason: Text)
+}
+
+fn load(name: Text, attempts: Int) -> Int throws LoadError {
+    if attempts < 2 {
+        throw LoadError.Missing(name)
+    }
+    if name.isEmpty() {
+        throw LoadError.Corrupt(name, "empty name")
+    }
+    return 40 + attempts
+}
+
+// Enable only error isolation here; casts remain strict in this function.
+@recoverable_errors("isolated")
+fn recover(name: Text, limit: Int) -> Int {
+    var attempt = 0
+    while attempt < limit {
+        attempt += 1
+        let result = isolate(|| load(name, attempt))
+        match result {
+            .Ok(value) => {
+                print("loaded {name} on attempt {attempt}: {value}")
+                return value
+            }
+            .Err(error) => {
+                print("attempt {attempt} failed: {error}")
+            }
+        }
+    }
+    print("giving up on {name}")
+    return 0
+}
+
+@leniency("fault-tolerant")
+fn main() {
+    let value = recover("config", 3)
+    print("final: {value}")
+
+    let fallback = isolate(|| load("missing", 0)).unwrapOr(-1)
+    print("fallback: {fallback}")
+
+    // `catch` still handles a declared error directly.
+    let caught = load("direct", 0) catch (error) {
+        print("caught: {error}")
+        -1
+    }
+    print("caught value: {caught}")
+
+    // `fault-tolerant` includes lenient casts; both operands are Int here.
+    let ratio: Float = 5 / 2
+    print(ratio)
+}
+```
+**What runs today, and what is still future design.** `isolate` returns a `Result` for declared errors and never catches panics, failed assertions, arithmetic failures or bounds failures. `fault-tolerant` enables lenient casts plus isolation; `@recoverable_errors("isolated")` enables isolation alone. Error isolation does not suspend, restart or skip unrelated work automatically, so the example writes its own retry loop.
 ---
-## 17.24 Example index
+## 17.27 Example index
 | # | Example | Runnable file | Main constructs | Still future design |
 |---|---|---|---|---|
 | 1 | Hello | spec17-01-hello.morrow | `fn`, `print` | — |
-| 2 | Variables | spec17-02-variables.morrow | `let`, `var`, `const`, tuples, destructuring, interpolation | leniency profiles |
+| 2 | Variables | spec17-02-variables.morrow | `let`, `var`, `const`, tuples, destructuring, interpolation | — |
 | 3 | Functions | spec17-03-functions.morrow | expression body, defaults, `view` | contracts (`requires`), variadics |
 | 4 | Closures | spec17-04-closures.morrow | capture, `sortedBy`, `filter`, `map` | stored owning closures |
 | 5 | Collections | spec17-05-collections.morrow | `Map`, `List`, `??`, sorted iteration | `Set`, `Deque`, `Map.update` |
@@ -1043,3 +1200,6 @@ fn completeMissingTaskReturnsFalse() {
 | 21 | Plugins | spec17-21-plugin.morrow | metadata record, size limit, redaction | `Dyn`, plugin ABI, policy limits |
 | 22 | Systems | spec17-22-systems.morrow | register model, polling, `Text.bytes` | volatile MMIO, `Ptr`, `@export`, no-runtime |
 | 23 | Application | spec17-23-application.morrow | `Fs`, `Json`, error enum, records, methods, tests | `Clock`, `Args`, `@derive`, auto `From` |
+| 24 | Leniency profiles | spec17-24-leniency.morrow | `@file`, function, block and statement leniency profiles, casts | native direct backend support |
+| 25 | Dynamic JSON | spec17-25-dynamic.morrow | `dynamic` profile, `Json` encode/decode conversions | checked non-panicking conversion form |
+| 26 | Error isolation | spec17-26-isolation.morrow | `isolate`, retries, `recoverable_errors`, `catch` | isolation beyond declared errors |

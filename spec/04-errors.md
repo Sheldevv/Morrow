@@ -475,4 +475,5 @@ Calling `isolate` under the explicit policy is `E023`.
 - **E-22.** Leniency never relaxes error-set checking of `throws` outside an
   isolation boundary, never weakens `catch`'s rule that it does not catch
   panics, and never changes the error value representation. The guide with
-  examples is [`docs/leniency.md`](../docs/leniency.md).
+  examples is [`docs/leniency.md`](../docs/leniency.md); [27](27-leniency.md)
+  covers the whole feature in depth.

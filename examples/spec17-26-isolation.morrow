@@ -1,0 +1,56 @@
+// 17.26 Fault isolation with `isolate`, retries and explicit handling.
+enum LoadError {
+    Missing(name: Text)
+    Corrupt(name: Text, reason: Text)
+}
+
+fn load(name: Text, attempts: Int) -> Int throws LoadError {
+    if attempts < 2 {
+        throw LoadError.Missing(name)
+    }
+    if name.isEmpty() {
+        throw LoadError.Corrupt(name, "empty name")
+    }
+    return 40 + attempts
+}
+
+// Enable only error isolation here; casts remain strict in this function.
+@recoverable_errors("isolated")
+fn recover(name: Text, limit: Int) -> Int {
+    var attempt = 0
+    while attempt < limit {
+        attempt += 1
+        let result = isolate(|| load(name, attempt))
+        match result {
+            .Ok(value) => {
+                print("loaded {name} on attempt {attempt}: {value}")
+                return value
+            }
+            .Err(error) => {
+                print("attempt {attempt} failed: {error}")
+            }
+        }
+    }
+    print("giving up on {name}")
+    return 0
+}
+
+@leniency("fault-tolerant")
+fn main() {
+    let value = recover("config", 3)
+    print("final: {value}")
+
+    let fallback = isolate(|| load("missing", 0)).unwrapOr(-1)
+    print("fallback: {fallback}")
+
+    // `catch` still handles a declared error directly.
+    let caught = load("direct", 0) catch (error) {
+        print("caught: {error}")
+        -1
+    }
+    print("caught value: {caught}")
+
+    // `fault-tolerant` includes lenient casts; both operands are Int here.
+    let ratio: Float = 5 / 2
+    print(ratio)
+}

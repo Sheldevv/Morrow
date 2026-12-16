@@ -326,6 +326,7 @@ byte-conversion APIs in this snippet are likewise design-only; see
 | 24 | [Evaluation](spec/24-evaluation.md) | Honest scores against the thirteen criteria |
 | 25 | [Execution models](spec/25-execution-models.md) | Interpreter, native, bytecode VM, fused images, conformance |
 | 26 | [Ecosystem](spec/26-ecosystem.md) | Packages, headers, dependencies, plugins, trust |
+| 27 | [Configurable leniency](spec/27-leniency.md) | Profiles, scopes, conversions, dynamic JSON values, isolation, guarantees |
 
 ---
 
