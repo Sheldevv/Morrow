@@ -7,7 +7,9 @@ are required. Workflows live in `.github/workflows/`.
 
 Runs on every push to `main` and on every pull request.
 
-**Tests and conformance (Linux)** runs on `ubuntu-24.04`:
+**Tests and conformance (Linux)** runs on `ubuntu-24.04` with Rust 1.100.1
+(the version pinned in `rust-toolchain.toml`, so the WebAssembly output is
+reproducible):
 
 1. `cargo fmt --all -- --check`
 2. `cargo build --workspace --locked`
@@ -24,10 +26,11 @@ Runs on every push to `main` and on every pull request.
    Worker helpers and every manifest example through the WebAssembly
    interpreter and bytecode VM, plus native C generation.
 
-**Browser tests (Playwright)** runs on `ubuntu-24.04`:
+**Browser tests (Playwright)** runs on `ubuntu-24.04` in the
+`mcr.microsoft.com/playwright:v1.66.0-noble` container, which provides Chromium
+and its system libraries without an `apt` step:
 
 - `npm ci`
-- `npx playwright install --with-deps chromium`
 - `npm run test:browser` — `tests/browser/playground.spec.js` starts the static
   test server in `tests/browser/server.mjs`, loads the real website, Monaco
   Editor and `morrow.wasm`, and checks worker execution, the three engines,
@@ -42,7 +45,7 @@ Runs on every push to `main` and on every pull request.
   `MORROW_TEST_BASE=http://127.0.0.1:8788 node --test hosting/test/api.test.mjs`
   and stops the local Worker.
 
-**Build** runs on `ubuntu-24.04`, `macos-15` and `windows-latest`:
+**Build** runs on `ubuntu-24.04`, `macos-15-intel` and `windows-latest`:
 
 - `cargo build --workspace --locked`
 - Smoke test the built `morrow` and `morrowvm`: run a program with the
@@ -71,12 +74,17 @@ release jobs.
    | `ubuntu-24.04` | linux | x86_64 | `morrow-linux-x86_64.tar.gz`, `morrowvm-linux-x86_64.tar.gz` | Full `cargo test --workspace`, spec and example checks, then smoke tests |
    | `ubuntu-24.04-arm` | linux | aarch64 | `morrow-linux-aarch64.tar.gz`, `morrowvm-linux-aarch64.tar.gz` | Smoke tests |
    | `macos-15-intel` | macos | x86_64 | `morrow-macos-x86_64.tar.gz`, `morrowvm-macos-x86_64.tar.gz` | Smoke tests |
-   | `macos-15` | macos | aarch64 | `morrow-macos-aarch64.tar.gz`, `morrowvm-macos-aarch64.tar.gz` | Smoke tests |
+   | `macos-15-intel` | macos | aarch64 (target `aarch64-apple-darwin`) | `morrow-macos-aarch64.tar.gz`, `morrowvm-macos-aarch64.tar.gz` | Architecture check with `file` |
    | `windows-latest` | windows | x86_64 | `morrow-windows-x86_64.zip`, `morrowvm-windows-x86_64.zip` | Smoke tests |
 
-   Smoke tests run the built release binaries: `--version`, interpreter
+   All jobs use Rust 1.100.1. macOS aarch64 is cross-compiled on the
+   `macos-15-intel` runner because GitHub-hosted `macos-15` arm64 capacity is
+   constrained; the Intel runner cannot execute an arm64 binary, so that job
+   checks the binary format and architecture with `file` instead of running
+   smoke tests. Smoke tests on runnable binaries check `--version`, interpreter
    execution, bytecode build plus `morrowvm`, and a fused executable. A failed
-   smoke test fails the job, so no broken artifact is published.
+   smoke test or architecture check fails the job, so no broken artifact is
+   published.
 
    Each CLI archive contains `morrow`, `morrowvm`, `morrow-lsp`, `README.md`
    and `LICENSE` in a top-level `morrow-<platform>-<arch>/` directory. Each VM
@@ -99,7 +107,7 @@ Support tiers in release metadata and on the website:
 | Tier | Meaning |
 |---|---|
 | `fully-tested` | Linux x86_64: full test suite and conformance checks passed, plus smoke tests |
-| `compiled-and-smoke-tested` | Built on a native runner and passed CLI, VM and fused smoke tests |
+| `compiled-and-smoke-tested` | Built in CI; passed CLI, VM and fused smoke tests, or the architecture check for cross-compiled macOS aarch64 |
 | `experimental` | Built but not verified for release use (no current artifact) |
 | Unsupported | No artifact built: Windows ARM64, FreeBSD, ARMv7, WebAssembly/WASI |
 

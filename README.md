@@ -43,7 +43,7 @@ cd hello
 ../target/debug/morrow run
 ```
 
-Requirements: stable Rust (tested with 1.100.1) and, for native builds, a C11
+Requirements: Rust 1.100.1 (pinned in `rust-toolchain.toml`) and, for native builds, a C11
 compiler (`cc`, `gcc` or `clang`). The front end and runtime use only `serde`
 and `bincode`. The CLI, package and registry crates also use `serde_json`,
 `toml`, `sha2`, `flate2`, `ureq` and `ed25519-dalek`.

@@ -50,6 +50,7 @@ def main() -> int:
         return 1
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(TARGET, OUTPUT)
+    OUTPUT.chmod(0o644)
     print(f"wrote {OUTPUT.relative_to(ROOT).as_posix()} ({OUTPUT.stat().st_size} bytes)")
     return 0
 
