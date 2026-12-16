@@ -36,6 +36,18 @@ REPO_URL = "https://github.com/Sheldevv/Morrow"
 API_SOURCES = ["examples/morrow-library/src/lib.morrow"]
 
 SECTION_ORDER = {
+    "Learn": [
+        "learn/README",
+        "learn/01-your-first-program",
+        "learn/02-values-and-variables",
+        "learn/03-making-choices",
+        "learn/04-repeating-actions",
+        "learn/05-functions",
+        "learn/06-collections",
+        "learn/07-records-and-enums",
+        "learn/08-errors-and-files",
+        "learn/09-what-comes-next",
+    ],
     "Guide": [
         "overview",
         "docs/getting-started",
@@ -113,7 +125,10 @@ class Renderer:
         resolved = "/".join(parts)
         doc = self.docs_by_source.get(resolved)
         if doc is not None:
-            link = f"#/docs/{doc['id']}"
+            if doc["id"].startswith("learn/"):
+                link = f"#/learn/{doc['id'][6:]}"
+            else:
+                link = f"#/docs/{doc['id']}"
             return f"{link}#{anchor}" if anchor else link
         github = f"{REPO_URL}/blob/main/{resolved}"
         return f"{github}#{anchor}" if anchor else github
@@ -338,6 +353,8 @@ def collect_sources() -> list[dict[str, str]]:
         )
 
     add(ROOT / "README.md", "overview", "Guide")
+    for path in sorted((ROOT / "learn").glob("*.md")):
+        add(path, f"learn/{path.stem}", "Learn")
     for path in sorted((ROOT / "docs").glob("*.md")):
         add(path, f"docs/{path.stem}", "Guide")
     for path in sorted((ROOT / "spec").glob("*.md")):
@@ -557,7 +574,7 @@ def main() -> int:
         }
     )
 
-    section_ids = {"Guide": "guide", "Specification": "spec", "Project": "project", "Reference": "reference"}
+    section_ids = {"Learn": "learn", "Guide": "guide", "Specification": "spec", "Project": "project", "Reference": "reference"}
     sections = []
     for section, order in SECTION_ORDER.items():
         in_section = [doc for doc in docs if doc["section"] == section]

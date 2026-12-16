@@ -1,0 +1,57 @@
+// 17.7 Generic collections and typed helper functions.
+type Stack = { items: List<Int> }
+
+fn newStack() -> Stack = Stack { items: List.new() }
+
+extend Stack {
+    fn push(self: mut Stack, item: Int) {
+        self.items.push(item)
+    }
+
+    fn pop(self: mut Stack) -> Int? = self.items.pop()
+
+    fn len(self: view Stack) -> Int = self.items.len()
+}
+
+fn largest(items: view List<Int>) -> Int? {
+    var best: Int? = .None
+    for item in items {
+        let current = best.unwrapOr(item)
+        if best.isNone() || item > current {
+            best = .Some(item)
+        }
+    }
+    return best
+}
+
+fn dot(a: view List<Float>, b: view List<Float>) -> Float {
+    if a.len() != b.len() {
+        return 0.0
+    }
+    var total = 0.0
+    for i in 0..a.len() {
+        total += a[i] * b[i]
+    }
+    return total
+}
+
+fn main() {
+    var stack: Stack = newStack()
+    stack.push(1)
+    stack.push(2)
+    print("{stack.pop() ?? 0}")
+
+    let numbers = [3, 9, 4]
+    print("{largest(numbers).unwrap()}")
+    print("{dot([1.0, 2.0], [3.0, 4.0])}")
+
+    var index: Map<Text, List<Int>> = Map.new()
+    index.insert("evens", [2, 4, 6])
+    for (label, values) in index.sorted() {
+        print("{label}: {values.len()} values")
+    }
+
+    let maybe: List<Int?> = [.Some(1), .None, .Some(3)]
+    let total = maybe.map(|value| value ?? 0)
+    print(total)
+}

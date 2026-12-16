@@ -1,0 +1,21 @@
+// 17.12 JSON: typed decoding, encoding and dynamic access.
+type User = {
+    id: Int
+    name: Text
+    email: Text? = .None
+    roles: List<Text> = List.new()
+}
+
+fn main() throws JsonError {
+    let text = "\{ \"id\": 7, \"name\": \"Ada\", \"roles\": [\"admin\", \"dev\"] \}"
+    var user = Json.decode<User>(text)?
+    print("{user.name} has {user.roles.len()} roles")
+
+    user.email = .Some("ada@example.com")
+    let encoded = Json.encode(user)?
+    print(encoded)
+
+    let value = Json.parse(text)?
+    let name = value.text("name") ?? "?"
+    print("dynamic name: {name}")
+}

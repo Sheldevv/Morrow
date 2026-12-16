@@ -1,0 +1,35 @@
+// 17.20 Computing a prime table and squares before the rest of main runs.
+fn isPrime(n: Int) -> Bool {
+    if n < 2 {
+        return false
+    }
+    var d = 2
+    while d * d <= n {
+        if n % d == 0 {
+            return false
+        }
+        d += 1
+    }
+    return true
+}
+
+fn squares(count: Int) -> List<Int> {
+    var table: List<Int> = List.new()
+    for i in 0..count {
+        table.push(i * i)
+    }
+    return table
+}
+
+fn main() {
+    var primes: List<Int> = List.new()
+    for n in 2..100 {
+        if isPrime(n) {
+            primes.push(n)
+        }
+    }
+    let table = squares(4)
+    print("{primes.len()} primes below 100")
+    print("last prime {primes.last().unwrap()}")
+    print("square 4 = {table[3]}")
+}

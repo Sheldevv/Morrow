@@ -1,0 +1,29 @@
+// 17.9 Data-oriented programming: parallel columns instead of records.
+fn main() {
+    let count = 3
+    var posX: List<Float> = List.new()
+    var posY: List<Float> = List.new()
+    var velX: List<Float> = List.new()
+    var velY: List<Float> = List.new()
+    var life: List<Float> = List.new()
+
+    for i in 0..count {
+        posX.push(i as Float)
+        posY.push(0.0)
+        velX.push(0.0)
+        velY.push(0.0)
+        life.push(5.0)
+    }
+
+    let dt = 0.1
+    let gravity = -9.81
+    for i in 0..posX.len() {
+        velY[i] += gravity * dt
+        posX[i] += velX[i] * dt
+        posY[i] += velY[i] * dt
+        life[i] -= dt
+    }
+
+    print("{posX.len()} particles, first at ({posX[0]}, {posY[0]:.3})")
+    print("life {life[0]:.1}")
+}

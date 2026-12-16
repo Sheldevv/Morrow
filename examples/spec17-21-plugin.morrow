@@ -1,0 +1,25 @@
+// 17.21 A text filter with plugin-style metadata and a size limit.
+type Plugin = {
+    name: Text
+    version: Text
+    maxBytes: Int
+}
+
+fn applyFilter(plugin: view Plugin, input: view Text) -> Text {
+    if input.len() > plugin.maxBytes {
+        return "[input too large]"
+    }
+    return input.replace("secret", "[redacted]")
+}
+
+fn main() {
+    let plugin: Plugin = {
+        name: "redact",
+        version: "1.0.0",
+        maxBytes: 16
+    }
+    let filtered = applyFilter(plugin, "secret=abc")
+    print("{plugin.name} {plugin.version}: {filtered}")
+    let longInput = "secret=this-input-is-too-large"
+    print(applyFilter(plugin, longInput))
+}

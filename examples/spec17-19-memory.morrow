@@ -1,0 +1,39 @@
+// 17.19 A bump allocator model over a fixed list of slots.
+type Bump = {
+    buffer: List<Int>
+    offset: Int
+    capacity: Int
+}
+
+fn alignUp(value: Int, align: Int) -> Int = ((value + align - 1) / align) * align
+
+extend Bump {
+    fn allocate(self: mut Bump, size: Int) -> Int? {
+        let aligned = alignUp(self.offset, 8)
+        let end = aligned + size
+        if end > self.capacity {
+            return .None
+        }
+        self.offset = end
+        return .Some(aligned)
+    }
+}
+
+fn main() {
+    var buffer: List<Int> = List.new()
+    for i in 0..64 {
+        buffer.push(0)
+    }
+    var bump: Bump = {
+        buffer: buffer,
+        offset: 0,
+        capacity: 64
+    }
+
+    let first = bump.allocate(12) ?? -1
+    let second = bump.allocate(8) ?? -1
+    let failed = bump.allocate(100)
+    print("first offset {first}, second offset {second}")
+    print("used {bump.offset} of {bump.capacity} slots")
+    print("large allocation succeeded: {failed.isSome()}")
+}

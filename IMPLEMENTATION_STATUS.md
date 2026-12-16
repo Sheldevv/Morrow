@@ -12,7 +12,7 @@ Parsing alone is not support.
 
 | Model | Command | Status | Evidence |
 |---|---|---|---|
-| Interpreter | `morrow run FILE [ARGS...]` | Implemented for the current language | 31 current programs; `cargo test --workspace` |
+| Interpreter | `morrow run FILE [ARGS...]` | Implemented for the current language | 54 current programs; `cargo test --workspace` |
 | Bytecode + VM | `morrow build --bytecode` then `morrow vm IMAGE\|PKG [ARGS...]` | Implemented; format `MBC1`, version 1.0; packages are verified and run from `bytecode/main.mbc` | Every runnable manifest program produces the same exact output as the interpreter (`bytecode_vm_matches_the_interpreter_for_every_manifest_program`); `package_command_builds_*` runs an archive through the VM |
 | Native compiler | `morrow build FILE` | Implemented for a documented core; the rest is refused | `hello`, `fizzbuzz`, `functions`, `models` compare exactly with the interpreter; direct tests in `morrow-native` |
 | Fused VM + image | `morrow build --fused FILE` | Implemented, with embedded assets and program arguments | `all_four_execution_models_print_the_same_output`, `fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`, `fused_executable_embeds_assets` |
@@ -33,7 +33,7 @@ There is no second front end and no second error model.
 | Registry server | Implemented: `morrow-registry` storage and threaded HTTP/1.1 API `/api/v1`; accounts with PBKDF2-HMAC-SHA256; hashed tokens with revocation; organizations; publishing with authentication, immutability and signature verification; search; downloads; owners; yanking; private packages; reports; static website serving with SPA fallback and traversal guard | `cargo test -p morrow-registry` (5 tests); `remote_registry_end_to_end_*` starts a real server over TCP |
 | Hosted website and registry | Implemented: FreeBuff Sites Worker in `hosting/` serves the static site and the `/api/v1` registry API with D1 metadata and R2 archives; live at <https://morrow-mp0kh0.freebuff.site> (preview: <https://morrow-mp0kh0-preview.freebuff.site>) | `hosting/test/unit.test.mjs`; `hosting/test/api.test.mjs` against local `wrangler dev` and the deployed preview; CLI publish, download, install and toolchain install against the hosted API |
 | Toolchains | Implemented: `toolchain.toml` kinds `morrow`, `native`, `script`, `hybrid`; compiler, VM, linker, assembler and SDK declarations; host/target checks; `execute` plus project `[toolchain] grant` enforcement; install from directory, `.mpk` or registry name; project pin with `morrow toolchain use`; discovery project, user, environment, system; compiler and VM execution for script/native/Morrow components; packaging and publishing | `ecosystem_v05.rs`: `toolchains_select_compile_run_and_enforce_permissions`; `toolchain` unit tests |
-| Website | Implemented: static SPA in `website/` with home, searchable docs (Stable and Development channels), generated API reference, package and toolchain pages, accounts and dashboard, downloads from the GitHub Releases API, community pages and syntax highlighting for Morrow code blocks. `morrow registry serve` and the hosted Worker serve it beside `/api/v1` | `python3 tools/build_website.py --check` (data freshness); registry static serving tests; hosted Worker tests; `npm run test:browser` (`tests/browser/playground.spec.js`, six Playwright tests covering desktop and mobile Chrome) |
+| Website | Implemented: static SPA in `website/` with home, a beginner Learn area, searchable Docs (Stable and Development channels), generated API reference, package and toolchain pages, accounts and dashboard, downloads from the GitHub Releases API, community pages and syntax highlighting for Morrow code blocks. `morrow registry serve` and the hosted Worker serve it beside `/api/v1` | `python3 tools/build_website.py --check` (data freshness); registry static serving tests; hosted Worker tests; `npm run test:browser` (`tests/browser/playground.spec.js`, six Playwright tests covering desktop and mobile Chrome) |
 | Online playground (WebAssembly) | Implemented: `crates/morrow-wasm` compiles the parser, checker, interpreter, bytecode encoder/VM and native C generator to `website/wasm/morrow.wasm`; `#/playground` runs it in a Web Worker (`website/assets/morrow-worker.js`) with vendored Monaco Editor 0.52.2 and a Morrow language definition and a standard-input box passed to `std.io`. Users choose the bytecode VM (default), the interpreter or native C output, edit and run any example, run `@test` files, and see output, C source or rendered diagnostics. Browser sandbox: in-memory `Fs` seeded with `examples/words.txt`, `Assets` with `words.txt`, empty `Args`, `Clock.nowMillis` returns 0 | `node --test hosting/test/wasm.test.mjs` runs every example in `examples/manifest.tsv` through both the interpreter and bytecode VM, checks expected output and parity, checks the native C generator and its diagnostics, the in-memory filesystem, compile errors and failing tests; `tests/browser/playground.spec.js` checks Monaco, worker execution, all three engines, edits, Reset, reload, Ctrl+Enter, docs highlighting and mobile layout |
 | CI/CD | Workflows in `.github/workflows/ci.yml` and `release.yml`: Linux Rust tests and conformance checks, WebAssembly build and Node tests, Playwright browser tests, hosted Worker API tests, Linux/macOS/Windows builds and smoke tests; release validation, five-runner release matrix, VS Code `.vsix` and Zed extension packaging, archives, `SHA256SUMS`, `release-metadata.json` and GitHub Release publishing. The release workflow runs for a `v*` tag or for a `main` push whose workspace version has no tag yet; it creates the tag when starting from `main`. `tools/check_release.py` and `tools/build_release_metadata.py` validate metadata locally | GitHub Actions runs for `main`; local checks: `check_release.py --tag v0.5.1`, `build_release_metadata.py` on a sample directory, `npm run test:browser`, `node --test hosting/test/wasm.test.mjs` |
 | Plugins | External executables, API version check, explicit permission grants, no execution on install, help discovery | `plugin_install_does_not_execute_*`; 11 plugin unit tests |
@@ -61,6 +61,24 @@ Implemented limits that are not claimed as complete:
 The language gaps below are unchanged from 0.4: user generics and traits parse
 and are refused with explicit diagnostics, FFI is refused, and source modules,
 concurrency and a fixed-width bytecode lowering are not implemented.
+
+### Runnable chapter 17 examples and Learn
+
+- All 23 sections of `spec/17-examples.md` are complete runnable programs in
+  `examples/spec17-01-hello.morrow` … `examples/spec17-23-application.morrow`.
+  They are listed in `examples/manifest.tsv` and checked with exact output by
+  `python3 tools/check_examples.py`. The chapter keeps each section's teaching
+  topic with the current language and states what is still future design
+  (traits, user generics, `@derive`, `Box`, `Set`, `Deque`, `comptime`, FFI,
+  async/parallel tasks, plugin ABI, allocators/unsafe, MMIO and GUI/game
+  backends).
+- New built-in methods used by the examples: `Text.lines()`, `Text.bytes()`,
+  `Float.sqrt()`, `Float.abs()`, `List.first()`, `List.last()` and
+  `List.retain(predicate)`.
+- A separate beginner **Learn** area (`learn/*.md`, `#/learn`) teaches the
+  current language from zero programming knowledge. It has its own sidebar,
+  search and version selector and is separate from Docs; all 43 Morrow code
+  blocks in the lessons run with the current toolchain.
 
 ### Bytecode and the VM
 

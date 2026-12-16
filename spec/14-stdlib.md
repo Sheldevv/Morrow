@@ -14,6 +14,10 @@ design sketch. When this chapter and
 [IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md) disagree, the status file
 is correct for the reference implementation.
 
+Additional convenience methods implemented for the current examples are
+`Text.lines()`, `Text.bytes()`, `Float.sqrt()`, `Float.abs()`, `List.first()`,
+`List.last()` and `List.retain(predicate)`.
+
 Collections in 0.3 are **eager**. `List.map` and `List.filter` return a new
 `List` immediately. There is no `Iterator` adapter, no lazy collection pipeline
 and no `.collect()` in 0.3. `Iterator` and lazy adapters remain a design sketch

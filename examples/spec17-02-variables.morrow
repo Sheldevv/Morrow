@@ -1,0 +1,18 @@
+// 17.2 Variables, constants, conversions and destructuring.
+const MAX_SCORE: Int = 100
+const GREETING: Text = "Hello"
+
+type Point = { x: Int, y: Int }
+
+fn main() {
+    let name = "Alice"
+    var score = 0
+    score += 10
+
+    let ratio = (score as Float) / (MAX_SCORE as Float)
+    print("{GREETING}, {name}. Score {score}/{MAX_SCORE} ({ratio})")
+
+    let (x, y) = (1, 2)
+    let Point { x: px, y: py } = Point { x: 3, y: 4 }
+    print("tuple {x},{y}; point {px},{py}")
+}

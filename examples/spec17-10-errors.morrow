@@ -1,0 +1,64 @@
+// 17.10 Error handling with typed errors, propagation and catch.
+enum ConfigError {
+    Read(source: Text)
+    Missing(key: Text)
+    Invalid(key: Text, reason: Text)
+}
+
+extend ConfigError {
+    fn message(self: view ConfigError) -> Text {
+        return match self {
+            .Read(source) => "could not read the config: {source}"
+            .Missing(key) => "missing key `{key}`"
+            .Invalid(key, reason) => "invalid value for `{key}`: {reason}"
+        }
+    }
+}
+
+type Config = { host: Text, port: Int }
+
+fn findKey(text: view Text, key: view Text) -> Text? {
+    for line in text.lines() {
+        let parts = line.split("=")
+        if parts.len() == 2 && parts[0].trim() == key {
+            return .Some(parts[1].trim())
+        }
+    }
+    return .None
+}
+
+fn load(fs: Fs, path: view Text) -> Config throws ConfigError {
+    let text = fs.readText(path) catch (e) {
+        throw ConfigError.Read("cannot read file")
+    }
+    let host = findKey(text, "host") ?? throw ConfigError.Missing("host")
+    let portText = findKey(text, "port") ?? throw ConfigError.Missing("port")
+    let port = Int.parse(portText) catch (e) {
+        throw ConfigError.Invalid("port", "not a number")
+    }
+    if port < 1 || port > 65535 {
+        throw ConfigError.Invalid("port", "out of range")
+    }
+    return Config { host: host.clone(), port: port }
+}
+
+fn main(fs: Fs) {
+    let path = "target/spec17-config.txt"
+    fs.writeText(path, "host = localhost\nport = 8080\n") catch {
+        return
+    }
+    let config = load(fs, path) catch (e) {
+        print("error: {e.message()}")
+        return
+    }
+    print("listening on {config.host}:{config.port}")
+
+    fs.writeText(path, "host = localhost\nport = 99999\n") catch {
+        return
+    }
+    let bad = load(fs, path) catch (e) {
+        print("error: {e.message()}")
+        return
+    }
+    print("unexpected: {bad.host}")
+}

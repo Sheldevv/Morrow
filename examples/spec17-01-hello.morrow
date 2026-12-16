@@ -1,0 +1,4 @@
+// 17.1 Hello, world — the smallest complete Morrow program.
+fn main() {
+    print("Hello, world!")
+}

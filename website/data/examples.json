@@ -248,6 +248,190 @@
       "args": null,
       "description": "text, maps and files together",
       "source": "// Read a file through the `Fs` capability and count words.\nfn countWords(text: view Text) -> Map<Text, Int> {\n    var counts: Map<Text, Int> = Map.new()\n    for word in text.splitWhitespace() {\n        let clean = word.trim().toLower()\n        if clean.len() == 0 {\n            continue\n        }\n        let seen = counts[clean] ?? 0\n        counts[clean] = seen + 1\n    }\n    return counts\n}\n\nfn main(fs: Fs) throws IOError {\n    let text = fs.readText(\"examples/words.txt\")?\n    let counts = countWords(text)\n    let morrow = counts[\"morrow\"] ?? 0\n    print(\"distinct words: {counts.len()}\")\n    print(\"morrow appears {morrow} times\")\n}\n"
+    },
+    {
+      "name": "spec17-01-hello",
+      "file": "examples/spec17-01-hello.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "Hello, world and print",
+      "source": "// 17.1 Hello, world — the smallest complete Morrow program.\nfn main() {\n    print(\"Hello, world!\")\n}\n"
+    },
+    {
+      "name": "spec17-02-variables",
+      "file": "examples/spec17-02-variables.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "let, var, const, conversions and destructuring",
+      "source": "// 17.2 Variables, constants, conversions and destructuring.\nconst MAX_SCORE: Int = 100\nconst GREETING: Text = \"Hello\"\n\ntype Point = { x: Int, y: Int }\n\nfn main() {\n    let name = \"Alice\"\n    var score = 0\n    score += 10\n\n    let ratio = (score as Float) / (MAX_SCORE as Float)\n    print(\"{GREETING}, {name}. Score {score}/{MAX_SCORE} ({ratio})\")\n\n    let (x, y) = (1, 2)\n    let Point { x: px, y: py } = Point { x: 3, y: 4 }\n    print(\"tuple {x},{y}; point {px},{py}\")\n}\n"
+    },
+    {
+      "name": "spec17-03-functions",
+      "file": "examples/spec17-03-functions.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "expression bodies, default values and read views",
+      "source": "// 17.3 Functions: expression bodies, default values and read views.\nfn hypotenuse(a: Float, b: Float) -> Float = (a * a + b * b).sqrt()\n\nfn clamp(x: Int, lo: Int, hi: Int) -> Int {\n    if x < lo {\n        return lo\n    }\n    if x > hi {\n        return hi\n    }\n    return x\n}\n\nfn greet(name: view Text, punctuation: Text = \"!\") -> Text {\n    return \"Hello, {name}{punctuation}\"\n}\n\nfn sum(numbers: view List<Int>) -> Int {\n    var total = 0\n    for number in numbers {\n        total += number\n    }\n    return total\n}\n\nfn main() {\n    print(\"{hypotenuse(3.0, 4.0)}\")\n    print(\"{clamp(120, 0, 100)}\")\n    print(greet(\"Ada\"))\n    print(greet(\"Ada\", \"?\"))\n    let numbers = [1, 2, 3, 4]\n    print(\"{sum(numbers)}\")\n}\n"
+    },
+    {
+      "name": "spec17-04-closures",
+      "file": "examples/spec17-04-closures.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "closures, sortedBy, filter and map",
+      "source": "// 17.4 Closures capture local values. Collection calls are eager.\ntype Person = { name: Text, age: Int }\n\nfn main() {\n    let people = [\n        Person { name: \"Ada\", age: 36 },\n        Person { name: \"Grace\", age: 45 },\n        Person { name: \"Linus\", age: 17 },\n    ]\n\n    let byAge = people.sortedBy(|p| p.age)\n    let adults: List<Person> = people.filter(|p| p.age >= 18)\n    let names: List<Text> = people.map(|p| p.name)\n\n    print(names.join(\", \"))\n    print(\"oldest: {byAge.last().unwrap().name}\")\n\n    let threshold = 40\n    let seniors: List<Person> = people.filter(|p| p.age > threshold)\n    print(\"{seniors.len()} people over {threshold}\")\n}\n"
+    },
+    {
+      "name": "spec17-05-collections",
+      "file": "examples/spec17-05-collections.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "maps, lists, sorted iteration and key checks",
+      "source": "// 17.5 Collections: maps, lists and deterministic sorted output.\nfn main() {\n    var scores: Map<Text, Int> = Map.new()\n    scores.insert(\"Ada\", 98)\n    scores.insert(\"Grace\", 95)\n\n    let ada = scores.get(\"Ada\") ?? 0\n    let keys: List<Text> = scores.keys().sorted()\n    let keyList = keys.join(\", \")\n    print(\"{keyList}; Ada = {ada}\")\n\n    for (name, score) in scores.sorted() {\n        print(\"{name}: {score}\")\n    }\n\n    var seen: Map<Int, Bool> = Map.new()\n    for n in [1, 2, 2, 3, 3, 3] {\n        if seen.containsKey(n) {\n            continue\n        }\n        seen.insert(n, true)\n        print(\"{n} is new\")\n    }\n\n    var queue: List<Int> = List.of(1, 2, 3)\n    queue.push(4)\n    print(\"queue has {queue.len()} items; first is {queue.first().unwrap()}\")\n    let sortedList: List<Int> = [3, 1, 2].sorted()\n    print(sortedList)\n}\n"
+    },
+    {
+      "name": "spec17-06-patterns",
+      "file": "examples/spec17-06-patterns.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "recursive enums, match and guards",
+      "source": "// 17.6 Pattern matching: recursive enums, value patterns and guards.\nenum Expr {\n    Number(value: Float)\n    Add(left: Expr, right: Expr)\n    Mul(left: Expr, right: Expr)\n    Neg(inner: Expr)\n}\n\nfn eval(e: view Expr) -> Float {\n    return match e {\n        .Number(v) => v\n        .Add(l, r) => eval(l) + eval(r)\n        .Mul(l, r) => eval(l) * eval(r)\n        .Neg(x) => -eval(x)\n    }\n}\n\nfn describe(value: Int?) -> Text {\n    return match value {\n        .None => \"nothing\"\n        .Some(0) => \"zero\"\n        .Some(n) if n >= 1 && n <= 9 => \"digit {n}\"\n        .Some(n) if n < 0 => \"negative {n}\"\n        .Some(n) => \"number {n}\"\n    }\n}\n\nfn main() {\n    let e = Expr.Add(\n        Expr.Number(1.5),\n        Expr.Mul(Expr.Number(2.0), Expr.Number(3.0)),\n    )\n    print(\"{eval(e)}\")\n    print(describe(.Some(7)))\n    print(describe(.Some(-4)))\n    print(describe(.None))\n    print(describe(.Some(42)))\n}\n"
+    },
+    {
+      "name": "spec17-07-generics",
+      "file": "examples/spec17-07-generics.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "a concrete stack, typed helpers and nested collections",
+      "source": "// 17.7 Generic collections and typed helper functions.\ntype Stack = { items: List<Int> }\n\nfn newStack() -> Stack = Stack { items: List.new() }\n\nextend Stack {\n    fn push(self: mut Stack, item: Int) {\n        self.items.push(item)\n    }\n\n    fn pop(self: mut Stack) -> Int? = self.items.pop()\n\n    fn len(self: view Stack) -> Int = self.items.len()\n}\n\nfn largest(items: view List<Int>) -> Int? {\n    var best: Int? = .None\n    for item in items {\n        let current = best.unwrapOr(item)\n        if best.isNone() || item > current {\n            best = .Some(item)\n        }\n    }\n    return best\n}\n\nfn dot(a: view List<Float>, b: view List<Float>) -> Float {\n    if a.len() != b.len() {\n        return 0.0\n    }\n    var total = 0.0\n    for i in 0..a.len() {\n        total += a[i] * b[i]\n    }\n    return total\n}\n\nfn main() {\n    var stack: Stack = newStack()\n    stack.push(1)\n    stack.push(2)\n    print(\"{stack.pop() ?? 0}\")\n\n    let numbers = [3, 9, 4]\n    print(\"{largest(numbers).unwrap()}\")\n    print(\"{dot([1.0, 2.0], [3.0, 4.0])}\")\n\n    var index: Map<Text, List<Int>> = Map.new()\n    index.insert(\"evens\", [2, 4, 6])\n    for (label, values) in index.sorted() {\n        print(\"{label}: {values.len()} values\")\n    }\n\n    let maybe: List<Int?> = [.Some(1), .None, .Some(3)]\n    let total = maybe.map(|value| value ?? 0)\n    print(total)\n}\n"
+    },
+    {
+      "name": "spec17-08-objects",
+      "file": "examples/spec17-08-objects.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "methods on an enum as data-oriented objects",
+      "source": "// 17.8 Objects as data: methods on an enum, with no class hierarchy.\nenum Shape {\n    Circle(radius: Float)\n    Rect(width: Float, height: Float)\n}\n\nextend Shape {\n    fn area(self: view Shape) -> Float {\n        return match self {\n            .Circle(radius) => 3.14159265 * radius * radius\n            .Rect(width, height) => width * height\n        }\n    }\n\n    fn name(self: view Shape) -> Text {\n        return match self {\n            .Circle(radius) => \"circle\"\n            .Rect(width, height) => \"rectangle\"\n        }\n    }\n}\n\nfn main() {\n    let shapes: List<Shape> = [\n        Shape.Circle(2.0),\n        Shape.Rect { width: 3.0, height: 4.0 },\n    ]\n    var total = 0.0\n    for shape in shapes {\n        total += shape.area()\n    }\n    print(\"total {total:.2}\")\n    for shape in shapes {\n        print(\"{shape.name()}: {shape.area():.2}\")\n    }\n}\n"
+    },
+    {
+      "name": "spec17-09-data-oriented",
+      "file": "examples/spec17-09-data-oriented.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "parallel list columns for particle state",
+      "source": "// 17.9 Data-oriented programming: parallel columns instead of records.\nfn main() {\n    let count = 3\n    var posX: List<Float> = List.new()\n    var posY: List<Float> = List.new()\n    var velX: List<Float> = List.new()\n    var velY: List<Float> = List.new()\n    var life: List<Float> = List.new()\n\n    for i in 0..count {\n        posX.push(i as Float)\n        posY.push(0.0)\n        velX.push(0.0)\n        velY.push(0.0)\n        life.push(5.0)\n    }\n\n    let dt = 0.1\n    let gravity = -9.81\n    for i in 0..posX.len() {\n        velY[i] += gravity * dt\n        posX[i] += velX[i] * dt\n        posY[i] += velY[i] * dt\n        life[i] -= dt\n    }\n\n    print(\"{posX.len()} particles, first at ({posX[0]}, {posY[0]:.3})\")\n    print(\"life {life[0]:.1}\")\n}\n"
+    },
+    {
+      "name": "spec17-10-errors",
+      "file": "examples/spec17-10-errors.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "typed errors, throw, throws and catch",
+      "source": "// 17.10 Error handling with typed errors, propagation and catch.\nenum ConfigError {\n    Read(source: Text)\n    Missing(key: Text)\n    Invalid(key: Text, reason: Text)\n}\n\nextend ConfigError {\n    fn message(self: view ConfigError) -> Text {\n        return match self {\n            .Read(source) => \"could not read the config: {source}\"\n            .Missing(key) => \"missing key `{key}`\"\n            .Invalid(key, reason) => \"invalid value for `{key}`: {reason}\"\n        }\n    }\n}\n\ntype Config = { host: Text, port: Int }\n\nfn findKey(text: view Text, key: view Text) -> Text? {\n    for line in text.lines() {\n        let parts = line.split(\"=\")\n        if parts.len() == 2 && parts[0].trim() == key {\n            return .Some(parts[1].trim())\n        }\n    }\n    return .None\n}\n\nfn load(fs: Fs, path: view Text) -> Config throws ConfigError {\n    let text = fs.readText(path) catch (e) {\n        throw ConfigError.Read(\"cannot read file\")\n    }\n    let host = findKey(text, \"host\") ?? throw ConfigError.Missing(\"host\")\n    let portText = findKey(text, \"port\") ?? throw ConfigError.Missing(\"port\")\n    let port = Int.parse(portText) catch (e) {\n        throw ConfigError.Invalid(\"port\", \"not a number\")\n    }\n    if port < 1 || port > 65535 {\n        throw ConfigError.Invalid(\"port\", \"out of range\")\n    }\n    return Config { host: host.clone(), port: port }\n}\n\nfn main(fs: Fs) {\n    let path = \"target/spec17-config.txt\"\n    fs.writeText(path, \"host = localhost\\nport = 8080\\n\") catch {\n        return\n    }\n    let config = load(fs, path) catch (e) {\n        print(\"error: {e.message()}\")\n        return\n    }\n    print(\"listening on {config.host}:{config.port}\")\n\n    fs.writeText(path, \"host = localhost\\nport = 99999\\n\") catch {\n        return\n    }\n    let bad = load(fs, path) catch (e) {\n        print(\"error: {e.message()}\")\n        return\n    }\n    print(\"unexpected: {bad.host}\")\n}\n"
+    },
+    {
+      "name": "spec17-11-files",
+      "file": "examples/spec17-11-files.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "reading, writing and checking files with Fs",
+      "source": "// 17.11 File operations through the `Fs` capability.\nfn copyText(fs: Fs, source: view Text, destination: view Text) -> Int throws IOError {\n    let data = fs.readText(source)?\n    fs.writeText(destination, data)?\n    return data.len()\n}\n\nfn main(fs: Fs) throws IOError {\n    let source = \"target/spec17-input.txt\"\n    let output = \"target/spec17-output.txt\"\n    fs.writeText(source, \"line one\\nline two\\n\")?\n\n    let copied = copyText(fs, source, output)\n    print(\"copied {copied} characters\")\n    print(\"destination exists: {fs.exists(output)}\")\n\n    let text = fs.readText(output)?\n    for line in text.lines() {\n        print(\"| {line}\")\n    }\n}\n"
+    },
+    {
+      "name": "spec17-12-json",
+      "file": "examples/spec17-12-json.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "typed JSON decode and encode, dynamic parse",
+      "source": "// 17.12 JSON: typed decoding, encoding and dynamic access.\ntype User = {\n    id: Int\n    name: Text\n    email: Text? = .None\n    roles: List<Text> = List.new()\n}\n\nfn main() throws JsonError {\n    let text = \"\\{ \\\"id\\\": 7, \\\"name\\\": \\\"Ada\\\", \\\"roles\\\": [\\\"admin\\\", \\\"dev\\\"] \\}\"\n    var user = Json.decode<User>(text)?\n    print(\"{user.name} has {user.roles.len()} roles\")\n\n    user.email = .Some(\"ada@example.com\")\n    let encoded = Json.encode(user)?\n    print(encoded)\n\n    let value = Json.parse(text)?\n    let name = value.text(\"name\") ?? \"?\"\n    print(\"dynamic name: {name}\")\n}\n"
+    },
+    {
+      "name": "spec17-13-http",
+      "file": "examples/spec17-13-http.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "response validation and typed error mapping",
+      "source": "// 17.13 Request and response handling, using a local response value.\nenum RequestError {\n    Status(code: Int)\n}\n\nextend RequestError {\n    fn message(self: view RequestError) -> Text {\n        return match self {\n            .Status(code) => \"request failed with status {code}\"\n        }\n    }\n}\n\nenum ApiError {\n    Http(code: Int)\n    Shape(reason: Text)\n}\n\nextend ApiError {\n    fn message(self: view ApiError) -> Text {\n        return match self {\n            .Http(code) => \"request failed: status {code}\"\n            .Shape(reason) => \"bad payload: {reason}\"\n        }\n    }\n}\n\ntype Response = { status: Int, body: Text }\ntype Release = { tag: Text, publishedAt: Text }\n\nfn requireStatus(response: Response) -> Response throws ApiError {\n    if response.status != 200 {\n        throw ApiError.Http(response.status)\n    }\n    return response\n}\n\nfn latestRelease(response: Response) -> Release throws ApiError {\n    let ok = requireStatus(response)?\n    let release = Json.decode<Release>(ok.body) catch (e) {\n        throw ApiError.Shape(\"could not decode release\")\n    }\n    return release\n}\n\nfn main() {\n    let good: Response = {\n        status: 200,\n        body: \"\\{ \\\"tag\\\": \\\"v0.5.1\\\", \\\"publishedAt\\\": \\\"2026-12-16\\\" \\}\"\n    }\n    let release = latestRelease(good) catch (e) {\n        print(\"error: {e.message()}\")\n        return\n    }\n    print(\"{release.tag} published {release.publishedAt}\")\n\n    let missing = Response { status: 404, body: \"{}\" }\n    let missingRelease = latestRelease(missing) catch (e) {\n        print(\"error: {e.message()}\")\n        return\n    }\n    print(\"{missingRelease.tag}\")\n}\n"
+    },
+    {
+      "name": "spec17-14-async",
+      "file": "examples/spec17-14-async.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "ordered page collection model",
+      "source": "// 17.14 Fetching several pages in order. Structured tasks are planned.\ntype Page = { url: Text, bytes: Int }\n\nfn fetchOne(url: view Text) -> Page {\n    let size = url.len() * 10\n    return Page { url: url.clone(), bytes: size }\n}\n\nfn fetchAll(urls: view List<Text>) -> List<Page> {\n    var pages: List<Page> = List.new()\n    for url in urls {\n        pages.push(fetchOne(url))\n    }\n    return pages\n}\n\nfn main() {\n    let urls = [\n        \"https://example.com\",\n        \"https://example.org/docs\",\n    ]\n    let pages = fetchAll(urls)\n    for page in pages {\n        print(\"{page.url}: {page.bytes} bytes\")\n    }\n}\n"
+    },
+    {
+      "name": "spec17-15-parallel",
+      "file": "examples/spec17-15-parallel.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "brightening images with for mut",
+      "source": "// 17.15 Processing a list of images one by one.\ntype Image = {\n    name: Text\n    pixels: List<Int>\n}\n\nextend Image {\n    fn brighten(self: mut Image, amount: Int) {\n        for i in 0..self.pixels.len() {\n            let next = self.pixels[i] + amount\n            if next > 255 {\n                self.pixels[i] = 255\n            } else {\n                self.pixels[i] = next\n            }\n        }\n    }\n}\n\nfn makeImage(name: Text, pixel: Int) -> Image {\n    return Image { name: name, pixels: List.of(pixel, pixel) }\n}\n\nfn main() {\n    var images: List<Image> = [\n        makeImage(\"sky\", 200),\n        makeImage(\"field\", 100),\n    ]\n    var processed = 0\n    for mut image in images {\n        image.brighten(20)\n        processed += 1\n    }\n    print(\"processed {processed} images\")\n    for image in images {\n        print(\"{image.name}: first pixel {image.pixels[0]}\")\n    }\n}\n"
+    },
+    {
+      "name": "spec17-16-gui",
+      "file": "examples/spec17-16-gui.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "a counter state, message and view model",
+      "source": "// 17.16 A headless GUI state, message and view model.\ntype Counter = {\n    count: Int\n    name: Text\n}\n\nenum Msg {\n    Increment\n    Rename(text: Text)\n}\n\nextend Counter {\n    fn update(self: mut Counter, msg: Msg) {\n        match msg {\n            .Increment => { self.count += 1 }\n            .Rename(text) => { self.name = text }\n        }\n    }\n}\n\nfn render(state: view Counter) -> Text {\n    return \"Hello, {state.name}\\nCount: {state.count}\\n[Increment] [name: {state.name}]\"\n}\n\nfn main() {\n    var state = Counter { count: 0, name: \"world\" }\n    state.update(.Increment)\n    state.update(.Increment)\n    state.update(.Rename(\"Morrow\"))\n    print(render(state))\n}\n"
+    },
+    {
+      "name": "spec17-17-game",
+      "file": "examples/spec17-17-game.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "a headless game world step",
+      "source": "// 17.17 A headless game loop: player input, bullets and score.\ntype Vec2 = { x: Float, y: Float }\ntype Player = { pos: Vec2, vel: Vec2, health: Int }\ntype Bullet = { pos: Vec2, vel: Vec2, ttl: Float }\n\ntype World = {\n    player: Player\n    bullets: List<Bullet>\n    score: Int\n}\n\nextend World {\n    fn step(self: mut World, dt: Float, fire: Bool, scoreStep: Int) {\n        let nextX = self.player.pos.x + self.player.vel.x * dt\n        let nextY = self.player.pos.y + self.player.vel.y * dt\n        self.player.pos.x = nextX\n        self.player.pos.y = nextY\n\n        if fire {\n            let shot: Bullet = {\n                pos: Vec2 { x: nextX, y: nextY },\n                vel: Vec2 { x: 0.0, y: -60.0 },\n                ttl: 2.0\n            }\n            self.bullets.push(shot)\n        }\n\n        for mut bullet in self.bullets {\n            bullet.pos.x += bullet.vel.x * dt\n            bullet.pos.y += bullet.vel.y * dt\n            bullet.ttl -= dt\n        }\n        self.bullets.retain(|b| b.ttl > 0.0)\n        self.score += scoreStep\n    }\n}\n\nfn main() {\n    let initialPlayer: Player = {\n        pos: Vec2 { x: 0.0, y: 0.0 },\n        vel: Vec2 { x: 10.0, y: 0.0 },\n        health: 100\n    }\n    var world: World = {\n        player: initialPlayer,\n        bullets: List.new(),\n        score: 0\n    }\n    world.step(1.0, false, 0)\n    world.step(0.5, true, 1)\n    world.step(0.5, false, 1)\n\n    print(\"player at ({world.player.pos.x}, {world.player.pos.y})\")\n    let bullet = world.bullets.first().unwrap()\n    print(\"bullets: {world.bullets.len()}, first at y {bullet.pos.y}, ttl {bullet.ttl}\")\n    print(\"score {world.score}\")\n}\n"
+    },
+    {
+      "name": "spec17-18-foreign",
+      "file": "examples/spec17-18-foreign.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "a safe native-style wrapper in pure Morrow",
+      "source": "// 17.18 A safe native-style wrapper. Direct C calls are planned, not enabled.\ntype Noise = {\n    frequency: Float\n    octaves: Int\n    seed: Int\n}\n\nfn makeNoise(frequency: Float, octaves: Int, seed: Int) -> Noise {\n    let result: Noise = {\n        frequency: frequency,\n        octaves: octaves,\n        seed: seed\n    }\n    return result\n}\n\nextend Noise {\n    fn sample(self: view Noise, x: Float, y: Float) -> Float {\n        let raw = (x * 0.7 + y * 0.3) * self.frequency * (self.seed as Float)\n        let octaveFactor = 1.0 + (self.octaves as Float) * 0.01\n        return raw * octaveFactor\n    }\n}\n\nfn main() {\n    let n = makeNoise(0.01, 4, 42)\n    print(\"{n.sample(0.5, 0.5):.4}\")\n}\n"
+    },
+    {
+      "name": "spec17-19-memory",
+      "file": "examples/spec17-19-memory.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "alignment, a bump cursor and capacity checks",
+      "source": "// 17.19 A bump allocator model over a fixed list of slots.\ntype Bump = {\n    buffer: List<Int>\n    offset: Int\n    capacity: Int\n}\n\nfn alignUp(value: Int, align: Int) -> Int = ((value + align - 1) / align) * align\n\nextend Bump {\n    fn allocate(self: mut Bump, size: Int) -> Int? {\n        let aligned = alignUp(self.offset, 8)\n        let end = aligned + size\n        if end > self.capacity {\n            return .None\n        }\n        self.offset = end\n        return .Some(aligned)\n    }\n}\n\nfn main() {\n    var buffer: List<Int> = List.new()\n    for i in 0..64 {\n        buffer.push(0)\n    }\n    var bump: Bump = {\n        buffer: buffer,\n        offset: 0,\n        capacity: 64\n    }\n\n    let first = bump.allocate(12) ?? -1\n    let second = bump.allocate(8) ?? -1\n    let failed = bump.allocate(100)\n    print(\"first offset {first}, second offset {second}\")\n    print(\"used {bump.offset} of {bump.capacity} slots\")\n    print(\"large allocation succeeded: {failed.isSome()}\")\n}\n"
+    },
+    {
+      "name": "spec17-20-compile-time",
+      "file": "examples/spec17-20-compile-time.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "building a prime table and squares",
+      "source": "// 17.20 Computing a prime table and squares before the rest of main runs.\nfn isPrime(n: Int) -> Bool {\n    if n < 2 {\n        return false\n    }\n    var d = 2\n    while d * d <= n {\n        if n % d == 0 {\n            return false\n        }\n        d += 1\n    }\n    return true\n}\n\nfn squares(count: Int) -> List<Int> {\n    var table: List<Int> = List.new()\n    for i in 0..count {\n        table.push(i * i)\n    }\n    return table\n}\n\nfn main() {\n    var primes: List<Int> = List.new()\n    for n in 2..100 {\n        if isPrime(n) {\n            primes.push(n)\n        }\n    }\n    let table = squares(4)\n    print(\"{primes.len()} primes below 100\")\n    print(\"last prime {primes.last().unwrap()}\")\n    print(\"square 4 = {table[3]}\")\n}\n"
+    },
+    {
+      "name": "spec17-21-plugin",
+      "file": "examples/spec17-21-plugin.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "plugin metadata and a filtered text operation",
+      "source": "// 17.21 A text filter with plugin-style metadata and a size limit.\ntype Plugin = {\n    name: Text\n    version: Text\n    maxBytes: Int\n}\n\nfn applyFilter(plugin: view Plugin, input: view Text) -> Text {\n    if input.len() > plugin.maxBytes {\n        return \"[input too large]\"\n    }\n    return input.replace(\"secret\", \"[redacted]\")\n}\n\nfn main() {\n    let plugin: Plugin = {\n        name: \"redact\",\n        version: \"1.0.0\",\n        maxBytes: 16\n    }\n    let filtered = applyFilter(plugin, \"secret=abc\")\n    print(\"{plugin.name} {plugin.version}: {filtered}\")\n    let longInput = \"secret=this-input-is-too-large\"\n    print(applyFilter(plugin, longInput))\n}\n"
+    },
+    {
+      "name": "spec17-22-systems",
+      "file": "examples/spec17-22-systems.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "a UART register model and byte iteration",
+      "source": "// 17.22 A UART register model, without direct hardware access.\nconst DATA: Int = 0\nconst STATUS: Int = 1\nconst CONTROL: Int = 2\nconst TX_READY: Int = 32\nconst ENABLE: Int = 1\n\ntype Uart = { regs: List<Int> }\n\nfn initUart() -> Uart {\n    var regs: List<Int> = List.of(0, TX_READY, 0)\n    regs[CONTROL] = ENABLE\n    return Uart { regs: regs }\n}\n\nextend Uart {\n    fn write(self: mut Uart, byte: Int) {\n        while (self.regs[STATUS] & TX_READY) == 0 {\n            // Wait for the transmitter in real hardware.\n        }\n        self.regs[DATA] = byte\n    }\n\n    fn writeText(self: mut Uart, text: view Text) {\n        for byte in text.bytes() {\n            while (self.regs[STATUS] & TX_READY) == 0 {\n                // Wait for the transmitter in real hardware.\n            }\n            self.regs[DATA] = byte\n        }\n    }\n}\n\nfn main() {\n    var uart = initUart()\n    uart.writeText(\"Morrow\")\n    print(\"last byte: {uart.regs[DATA]}\")\n    print(\"control enabled: {(uart.regs[CONTROL] & ENABLE) != 0}\")\n}\n"
+    },
+    {
+      "name": "spec17-23-application",
+      "file": "examples/spec17-23-application.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "a task store with files, JSON, errors and tests",
+      "source": "// 17.23 A small task application with errors, JSON, files and a store.\ntype Task = {\n    id: Int\n    title: Text\n    done: Bool = false\n    created: Int\n}\n\ntype Store = {\n    nextId: Int = 1\n    tasks: List<Task> = List.new()\n}\n\nenum AppError {\n    Storage(reason: Text)\n    Corrupt(reason: Text)\n    NotFound(id: Int)\n    InvalidTitle\n}\n\nextend AppError {\n    fn message(self: view AppError) -> Text {\n        return match self {\n            .Storage(reason) => \"storage error: {reason}\"\n            .Corrupt(reason) => \"corrupt store: {reason}\"\n            .NotFound(id) => \"no task with id {id}\"\n            .InvalidTitle => \"task title cannot be empty\"\n        }\n    }\n}\n\nconst STORE_PATH: Text = \"target/spec17-tasks.json\"\n\nfn validateTitle(title: view Text) -> Text throws AppError {\n    if title.trim().isEmpty() {\n        throw AppError.InvalidTitle\n    }\n    return title.clone()\n}\n\nextend Store {\n    fn addTask(self: mut Store, title: view Text, created: Int) -> Int {\n        let id = self.nextId\n        self.nextId += 1\n        let task: Task = {\n            id: id,\n            title: title.clone(),\n            done: false,\n            created: created\n        }\n        self.tasks.push(task)\n        return id\n    }\n\n    fn completeTask(self: mut Store, id: Int) -> Bool {\n        for i in 0..self.tasks.len() {\n            if self.tasks[i].id == id {\n                self.tasks[i].done = true\n                return true\n            }\n        }\n        return false\n    }\n}\n\nfn emptyStore() -> Store {\n    return Store { nextId: 1, tasks: List.new() }\n}\n\nfn load(fs: Fs) -> Store throws AppError {\n    if !fs.exists(STORE_PATH) {\n        return emptyStore()\n    }\n    let text = fs.readText(STORE_PATH) catch (e) {\n        throw AppError.Storage(\"cannot read the task file\")\n    }\n    let store = Json.decode<Store>(text) catch (e) {\n        throw AppError.Corrupt(\"invalid JSON\")\n    }\n    return store\n}\n\nfn save(fs: Fs, store: view Store) throws AppError {\n    let text = Json.encode(store) catch (e) {\n        throw AppError.Storage(\"cannot encode tasks\")\n    }\n    fs.writeText(STORE_PATH, text) catch (e) {\n        throw AppError.Storage(\"cannot write the task file\")\n    }\n}\n\nfn main(fs: Fs) {\n    fs.writeText(STORE_PATH, \"\\{ \\\"nextId\\\": 1, \\\"tasks\\\": [] \\}\") catch {\n        return\n    }\n    var store = load(fs) catch (e) {\n        print(\"error: {e.message()}\")\n        return\n    }\n    let firstTitle = validateTitle(\"Learn Morrow\") catch (e) {\n        print(\"error: {e.message()}\")\n        return\n    }\n    let secondTitle = validateTitle(\"Build a project\") catch (e) {\n        print(\"error: {e.message()}\")\n        return\n    }\n    let first = store.addTask(firstTitle, 0)\n    let second = store.addTask(secondTitle, 0)\n    print(\"added tasks {first} and {second}\")\n\n    let completed = store.completeTask(first)\n    print(\"completed first: {completed}\")\n    save(fs, store) catch (e) {\n        print(\"error: {e.message()}\")\n        return\n    }\n\n    var reloaded = load(fs) catch (e) {\n        print(\"error: {e.message()}\")\n        return\n    }\n    for task in reloaded.tasks {\n        let mark = if task.done { \"x\" } else { \" \" }\n        print(\"[{mark}] {task.id}: {task.title}\")\n    }\n    let missing = AppError.NotFound(99)\n    print(\"missing: {missing.message()}\")\n}\n\n@test\nfn addTaskAssignsIds() {\n    var store = emptyStore()\n    let id = store.addTask(\"Learn Morrow\", 0)\n    assert(id == 1, \"the first task gets id 1\")\n    assert(store.tasks.len() == 1, \"the new task is stored\")\n}\n\n@test\nfn completeMissingTaskReturnsFalse() {\n    var store = emptyStore()\n    assert(!store.completeTask(99), \"a missing task is not completed\")\n}\n"
     }
   ]
 }

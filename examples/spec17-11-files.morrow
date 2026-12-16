@@ -1,0 +1,21 @@
+// 17.11 File operations through the `Fs` capability.
+fn copyText(fs: Fs, source: view Text, destination: view Text) -> Int throws IOError {
+    let data = fs.readText(source)?
+    fs.writeText(destination, data)?
+    return data.len()
+}
+
+fn main(fs: Fs) throws IOError {
+    let source = "target/spec17-input.txt"
+    let output = "target/spec17-output.txt"
+    fs.writeText(source, "line one\nline two\n")?
+
+    let copied = copyText(fs, source, output)
+    print("copied {copied} characters")
+    print("destination exists: {fs.exists(output)}")
+
+    let text = fs.readText(output)?
+    for line in text.lines() {
+        print("| {line}")
+    }
+}

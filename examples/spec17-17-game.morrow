@@ -1,0 +1,57 @@
+// 17.17 A headless game loop: player input, bullets and score.
+type Vec2 = { x: Float, y: Float }
+type Player = { pos: Vec2, vel: Vec2, health: Int }
+type Bullet = { pos: Vec2, vel: Vec2, ttl: Float }
+
+type World = {
+    player: Player
+    bullets: List<Bullet>
+    score: Int
+}
+
+extend World {
+    fn step(self: mut World, dt: Float, fire: Bool, scoreStep: Int) {
+        let nextX = self.player.pos.x + self.player.vel.x * dt
+        let nextY = self.player.pos.y + self.player.vel.y * dt
+        self.player.pos.x = nextX
+        self.player.pos.y = nextY
+
+        if fire {
+            let shot: Bullet = {
+                pos: Vec2 { x: nextX, y: nextY },
+                vel: Vec2 { x: 0.0, y: -60.0 },
+                ttl: 2.0
+            }
+            self.bullets.push(shot)
+        }
+
+        for mut bullet in self.bullets {
+            bullet.pos.x += bullet.vel.x * dt
+            bullet.pos.y += bullet.vel.y * dt
+            bullet.ttl -= dt
+        }
+        self.bullets.retain(|b| b.ttl > 0.0)
+        self.score += scoreStep
+    }
+}
+
+fn main() {
+    let initialPlayer: Player = {
+        pos: Vec2 { x: 0.0, y: 0.0 },
+        vel: Vec2 { x: 10.0, y: 0.0 },
+        health: 100
+    }
+    var world: World = {
+        player: initialPlayer,
+        bullets: List.new(),
+        score: 0
+    }
+    world.step(1.0, false, 0)
+    world.step(0.5, true, 1)
+    world.step(0.5, false, 1)
+
+    print("player at ({world.player.pos.x}, {world.player.pos.y})")
+    let bullet = world.bullets.first().unwrap()
+    print("bullets: {world.bullets.len()}, first at y {bullet.pos.y}, ttl {bullet.ttl}")
+    print("score {world.score}")
+}

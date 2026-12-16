@@ -1,0 +1,21 @@
+// 17.4 Closures capture local values. Collection calls are eager.
+type Person = { name: Text, age: Int }
+
+fn main() {
+    let people = [
+        Person { name: "Ada", age: 36 },
+        Person { name: "Grace", age: 45 },
+        Person { name: "Linus", age: 17 },
+    ]
+
+    let byAge = people.sortedBy(|p| p.age)
+    let adults: List<Person> = people.filter(|p| p.age >= 18)
+    let names: List<Text> = people.map(|p| p.name)
+
+    print(names.join(", "))
+    print("oldest: {byAge.last().unwrap().name}")
+
+    let threshold = 40
+    let seniors: List<Person> = people.filter(|p| p.age > threshold)
+    print("{seniors.len()} people over {threshold}")
+}

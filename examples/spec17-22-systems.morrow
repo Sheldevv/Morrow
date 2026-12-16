@@ -1,0 +1,39 @@
+// 17.22 A UART register model, without direct hardware access.
+const DATA: Int = 0
+const STATUS: Int = 1
+const CONTROL: Int = 2
+const TX_READY: Int = 32
+const ENABLE: Int = 1
+
+type Uart = { regs: List<Int> }
+
+fn initUart() -> Uart {
+    var regs: List<Int> = List.of(0, TX_READY, 0)
+    regs[CONTROL] = ENABLE
+    return Uart { regs: regs }
+}
+
+extend Uart {
+    fn write(self: mut Uart, byte: Int) {
+        while (self.regs[STATUS] & TX_READY) == 0 {
+            // Wait for the transmitter in real hardware.
+        }
+        self.regs[DATA] = byte
+    }
+
+    fn writeText(self: mut Uart, text: view Text) {
+        for byte in text.bytes() {
+            while (self.regs[STATUS] & TX_READY) == 0 {
+                // Wait for the transmitter in real hardware.
+            }
+            self.regs[DATA] = byte
+        }
+    }
+}
+
+fn main() {
+    var uart = initUart()
+    uart.writeText("Morrow")
+    print("last byte: {uart.regs[DATA]}")
+    print("control enabled: {(uart.regs[CONTROL] & ENABLE) != 0}")
+}

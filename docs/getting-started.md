@@ -151,5 +151,6 @@ has no `main`.
 - [Command reference](cli.md) for every command.
 - [Libraries and packages](libraries.md) for library projects and `.mpk`
   packages.
+- [Learn](../learn/README.md) if you are new to programming: short lessons from zero.
 - [Example programs](../examples/README.md) for a guide to the language.
 - [spec/19](../spec/19-learning.md) for a teaching order.

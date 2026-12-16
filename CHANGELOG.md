@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Every section of the code examples chapter (`spec/17-examples.md`) now has a
+  complete runnable program in `examples/spec17-01-hello.morrow` through
+  `examples/spec17-23-application.morrow`. All 23 files are in
+  `examples/manifest.tsv` with expected output and checked by
+  `tools/check_examples.py`. Each section keeps its topic with today's language
+  and clearly labels still-unimplemented designs (traits, user generics,
+  `@derive`, `Box`, `Set`, `Deque`, `comptime`, FFI, structured concurrency,
+  parallelism, plugin ABI, allocators, volatile I/O and GUI/game backends).
+- Small built-in methods used by the examples: `Text.lines()`,
+  `Text.bytes()`, `Float.sqrt()`, `Float.abs()`, `List.first()`,
+  `List.last()` and `List.retain(predicate)`.
+- A separate beginner **Learn** area on the website (`#/learn`, `learn/*.md`)
+  with nine short lessons that start from zero programming knowledge. Learn has
+  its own sidebar, search and version selector. Docs remains the deeper
+  reference area and no longer mixes in Learn pages.
+
+
 ## 0.5.1 — 16 December 2026
 
 The input/output and editor release. Morrow gains a full `std.io` with

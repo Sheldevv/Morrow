@@ -907,13 +907,14 @@
     document.getElementById('site-nav')?.classList.remove('open');
     document.querySelectorAll('.site-nav a').forEach((link) => link.classList.remove('active'));
     const activeRoot = parts[0] || 'home';
-    const navKey = ['playground', 'docs', 'packages', 'downloads', 'community', 'account'].includes(activeRoot) ? activeRoot : 'home';
+    const navKey = ['playground', 'learn', 'docs', 'packages', 'downloads', 'community', 'account'].includes(activeRoot) ? activeRoot : 'home';
     document.querySelector(`.site-nav a[data-route="${navKey}"]`)?.classList.add('active');
     document.title = 'Morrow — the language, packages and tools';
     try {
       if (parts.length === 0) await viewHome(isCurrent);
       else if (parts[0] === 'playground') await viewPlayground(isCurrent);
-      else if (parts[0] === 'docs') await viewDocs(params, parts.slice(1).join('/'), anchor, isCurrent);
+      else if (parts[0] === 'learn') await viewDocs(params, parts.slice(1).join('/'), anchor, isCurrent, 'learn');
+      else if (parts[0] === 'docs') await viewDocs(params, parts.slice(1).join('/'), anchor, isCurrent, 'docs');
       else if (parts[0] === 'packages' && parts.length > 1) await viewPackage(parts.slice(1).join('/'), params, isCurrent);
       else if (parts[0] === 'packages') await viewPackages(params, isCurrent);
       else if (parts[0] === 'downloads') await viewDownloads(isCurrent);
@@ -951,6 +952,7 @@
           <p class="lead">Morrow is a statically typed language with explicit capabilities, a clean C-style syntax and one toolchain for source, native code, bytecode and fused executables. Packages, toolchains and plugins share one <code>.mpk</code> format and one registry API.</p>
           <div class="btn-row hero-actions">
             <a class="btn primary" href="#/playground">Try it online</a>
+            <a class="btn" href="#/learn">Learn from zero</a>
             <a class="btn" href="#/docs/docs/getting-started">Get started</a>
             <a class="btn ghost" href="#/downloads">Download Morrow</a>
             <a class="btn ghost" href="#/packages">Browse packages</a>
@@ -1143,8 +1145,11 @@
     }).filter(Boolean).sort((left, right) => right.score - left.score || left.doc.title.localeCompare(right.doc.title));
   }
 
-  async function viewDocs(params, docId, anchor, isCurrent) {
-    main.innerHTML = loadingHtml('Loading documentation');
+  async function viewDocs(params, docId, anchor, isCurrent, area = 'docs') {
+    const isLearn = area === 'learn';
+    const areaPrefix = isLearn ? 'learn' : 'docs';
+    const areaName = isLearn ? 'Learn' : 'Documentation';
+    main.innerHTML = loadingHtml(isLearn ? 'Loading lessons' : 'Loading documentation');
     const versions = await loadVersions();
     let channelId = params.version || state.docsChannel || 'stable';
     if (!versions.channels.some((channel) => channel.id === channelId)) {
@@ -1154,21 +1159,29 @@
     localStorage.setItem('morrow_docs_channel', channelId);
     const payload = await loadDocs(channelId);
     if (!isCurrent()) return;
-    const docs = payload.docs;
+    const areaSections = payload.sections.filter((section) =>
+      isLearn ? section.id === 'learn' : section.id !== 'learn');
+    const areaIds = new Set(areaSections.flatMap((section) => section.docs));
+    const docs = payload.docs.filter((doc) => areaIds.has(doc.id));
     const docMap = Object.fromEntries(docs.map((doc) => [doc.id, doc]));
+    const routeId = (id) => (isLearn && id.startsWith('learn/') ? id.slice(6) : id);
+    const docHref = (id, channel, suffix = '') => `#/${areaPrefix}/${routeId(id)}?version=${encodeURIComponent(channel)}${suffix}`;
+    const lookupId = docId ? (isLearn && !docId.startsWith('learn/') ? `learn/${docId}` : docId) : '';
     const query = (params.q || '').trim();
-    const selected = docId ? docMap[docId] : null;
-    document.title = selected ? `${selected.title} — Morrow docs` : 'Documentation — Morrow';
+    const selected = lookupId ? docMap[lookupId] : null;
+    document.title = selected
+      ? `${selected.title} — Morrow ${isLearn ? 'Learn' : 'docs'}`
+      : `${areaName} — Morrow`;
 
     const versionOptions = versions.channels.map((channel) =>
       `<option value="${esc(channel.id)}"${channel.id === channelId ? ' selected' : ''}>${esc(channel.label)}</option>`).join('');
-    const navHtml = payload.sections.map((section) => `
+    const navHtml = areaSections.map((section) => `
       <div class="docs-nav-section">
         <h4>${esc(section.title)}</h4>
         ${section.docs.map((id) => {
           const doc = docMap[id];
           if (!doc) return '';
-          return `<a href="#/docs/${esc(doc.id)}?version=${esc(channelId)}" class="${doc.id === docId ? 'active' : ''}">${esc(doc.title)}</a>`;
+          return `<a href="${esc(docHref(doc.id, channelId))}" class="${doc.id === selected?.id ? 'active' : ''}">${esc(doc.title)}</a>`;
         }).join('')}
       </div>`).join('');
 
@@ -1176,24 +1189,27 @@
     let tocHtml = '';
     if (query) {
       const results = docSearch(docs, query);
-      document.title = `Search: ${query} — Morrow docs`;
+      document.title = `Search: ${query} — Morrow ${isLearn ? 'Learn' : 'docs'}`;
       bodyHtml = `<div class="docs-article">
-        <p class="eyebrow">Documentation search</p>
+        <p class="eyebrow">${areaName} search</p>
         <h1>${results.length} result${results.length === 1 ? '' : 's'} for &ldquo;${esc(query)}&rdquo;</h1>
         ${results.length ? results.map(({ doc, snippet }) => `<div class="search-result">
-          <a href="#/docs/${esc(doc.id)}?version=${esc(channelId)}">${highlight(doc.title, query)}</a>
+          <a href="${esc(docHref(doc.id, channelId))}">${highlight(doc.title, query)}</a>
           <div class="muted small">${esc(doc.section)} · ${esc(doc.source)}</div>
           <p>${highlight(snippet, query)}</p>
-        </div>`).join('') : `<div class="empty">No documentation page matches <strong>${esc(query)}</strong>. Try a shorter term.</div>`}
+        </div>`).join('') : `<div class="empty">No ${isLearn ? 'lesson' : 'documentation page'} matches <strong>${esc(query)}</strong>. Try a shorter term.</div>`}
       </div>`;
     } else if (selected) {
-      const section = payload.sections.find((entry) => entry.docs.includes(selected.id));
+      const section = areaSections.find((entry) => entry.docs.includes(selected.id));
       const order = section ? section.docs.filter((id) => docMap[id]) : [];
       const position = order.indexOf(selected.id);
       const previous = position > 0 ? docMap[order[position - 1]] : null;
       const next = position >= 0 && position < order.length - 1 ? docMap[order[position + 1]] : null;
-      const designNotice = String(selected.id || '').startsWith('spec/')
-        ? `<div class="notice"><strong>Specification document.</strong> Examples in the specification are design sketches unless marked as current; many use APIs that are not implemented yet. Runnable programs are in the <a href="#/playground">Playground</a> and the <a href="#/docs/examples">example index</a>.</div>`
+      const isExamplesChapter = selected.id === 'spec/17-examples';
+      const designNotice = !isLearn && String(selected.id || '').startsWith('spec/')
+        ? (isExamplesChapter
+          ? `<div class="notice"><strong>Runnable chapter.</strong> All 23 programs in this chapter run with the current toolchain. Each section says what is still future design. Try them in the <a href="#/playground">Playground</a>.</div>`
+          : `<div class="notice"><strong>Specification document.</strong> Examples in the specification are design sketches unless marked as current; many use APIs that are not implemented yet. Runnable programs are in the <a href="#/playground">Playground</a> and the <a href="#/docs/spec/17-examples">example chapter</a>.</div>`)
         : '';
       bodyHtml = `<article class="docs-article">
         <div class="docs-meta">${esc(section ? section.title : selected.section)} · ${esc(selected.source)}</div>
@@ -1201,41 +1217,52 @@
         ${selected.html}
         <hr>
         <div class="row between">
-          <div>${previous ? `<a href="#/docs/${esc(previous.id)}?version=${esc(channelId)}">&larr; ${esc(previous.title)}</a>` : ''}</div>
-          <div>${next ? `<a href="#/docs/${esc(next.id)}?version=${esc(channelId)}">${esc(next.title)} &rarr;</a>` : ''}</div>
+          <div>${previous ? `<a href="${esc(docHref(previous.id, channelId))}">&larr; ${esc(previous.title)}</a>` : ''}</div>
+          <div>${next ? `<a href="${esc(docHref(next.id, channelId))}">${esc(next.title)} &rarr;</a>` : ''}</div>
         </div>
       </article>`;
       const headings = selected.headings || [];
       if (headings.length) {
         tocHtml = `<h4>On this page</h4>${headings.map((heading) =>
-          `<a class="level-${heading.level}" href="#/docs/${esc(selected.id)}?version=${esc(channelId)}#${esc(heading.id)}">${esc(heading.text)}</a>`).join('')}`;
+          `<a class="level-${heading.level}" href="${esc(docHref(selected.id, channelId))}#${esc(heading.id)}">${esc(heading.text)}</a>`).join('')}`;
       }
     } else if (docId) {
-      bodyHtml = `<div class="docs-article"><p class="eyebrow">Not found</p><h1>Document not found</h1>
+      bodyHtml = `<div class="docs-article"><p class="eyebrow">Not found</p><h1>${isLearn ? 'Lesson not found' : 'Document not found'}</h1>
         <p>No document has the id <code>${esc(docId)}</code> in the ${esc(channelId)} channel.</p>
-        <a class="btn" href="#/docs?version=${esc(channelId)}">All documentation</a></div>`;
+        <a class="btn" href="#/${areaPrefix}?version=${esc(channelId)}">${isLearn ? 'All lessons' : 'All documentation'}</a></div>`;
+    } else if (isLearn) {
+      bodyHtml = `<div class="docs-article">
+        <p class="eyebrow">Learn Morrow · ${esc(payload.version)}</p>
+        <h1>Learn Morrow from zero</h1>
+        <p class="lead">Short, friendly lessons for people who have never programmed. Every lesson uses only features that work today. Start with lesson 1 and go in order.</p>
+        ${areaSections.map((section) => `${isLearn ? '' : `<h2>${esc(section.title)}</h2>`}<div class="docs-grid">${section.docs.map((id) => {
+          const doc = docMap[id];
+          if (!doc) return '';
+          return `<a class="card card-link" href="${esc(docHref(doc.id, channelId))}"><h3>${esc(doc.title)}</h3><p class="muted small">${esc(doc.summary || '')}</p></a>`;
+        }).join('')}</div>`).join('')}
+      </div>`;
     } else {
       bodyHtml = `<div class="docs-article">
         <p class="eyebrow">Documentation · ${esc(payload.version)}</p>
         <h1>Morrow documentation</h1>
-        <p class="lead">Guides, the language specification, project documents and generated API reference. Use search on the left or pick a section below.</p>
-        ${payload.sections.map((section) => `<h2>${esc(section.title)}</h2><div class="docs-grid">${section.docs.map((id) => {
+        <p class="lead">Guides, the language specification, project documents and generated API reference. Use search on the left or pick a section below. New to programming? Start in <a href="#/learn">Learn</a>.</p>
+        ${areaSections.map((section) => `<h2>${esc(section.title)}</h2><div class="docs-grid">${section.docs.map((id) => {
           const doc = docMap[id];
           if (!doc) return '';
-          return `<a class="card card-link" href="#/docs/${esc(doc.id)}?version=${esc(channelId)}"><h3>${esc(doc.title)}</h3><p class="muted small">${esc(doc.summary || '')}</p></a>`;
+          return `<a class="card card-link" href="${esc(docHref(doc.id, channelId))}"><h3>${esc(doc.title)}</h3><p class="muted small">${esc(doc.summary || '')}</p></a>`;
         }).join('')}</div>`).join('')}
       </div>`;
     }
 
     main.innerHTML = `
       <div class="docs-toolbar">
-        <div><p class="eyebrow">Documentation</p><h1 style="margin-bottom:0.2rem">${query ? 'Search' : selected ? esc(selected.title) : 'Morrow docs'}</h1></div>
+        <div><p class="eyebrow">${areaName}</p><h1 style="margin-bottom:0.2rem">${query ? 'Search' : selected ? esc(selected.title) : (isLearn ? 'Learn Morrow' : 'Morrow docs')}</h1></div>
         <div class="row"><label for="docs-version" style="margin:0">Version</label><select id="docs-version" aria-label="Documentation version">${versionOptions}</select></div>
       </div>
       <div class="docs-shell">
         <aside class="docs-sidebar">
           <form class="docs-search" id="docs-search-form" role="search">
-            <input id="docs-search-input" type="search" value="${esc(query)}" placeholder="Search docs" aria-label="Search documentation">
+            <input id="docs-search-input" type="search" value="${esc(query)}" placeholder="${isLearn ? 'Search lessons' : 'Search docs'}" aria-label="Search ${isLearn ? 'lessons' : 'documentation'}">
           </form>
           ${navHtml}
         </aside>
@@ -1248,7 +1275,9 @@
     document.getElementById('docs-search-form').addEventListener('submit', (event) => {
       event.preventDefault();
       const value = document.getElementById('docs-search-input').value.trim();
-      location.hash = value ? `#/docs?q=${encodeURIComponent(value)}&version=${encodeURIComponent(channelId)}` : `#/docs?version=${encodeURIComponent(channelId)}`;
+      location.hash = value
+        ? `#/${areaPrefix}?q=${encodeURIComponent(value)}&version=${encodeURIComponent(channelId)}`
+        : `#/${areaPrefix}?version=${encodeURIComponent(channelId)}`;
     });
     document.getElementById('docs-version').addEventListener('change', (event) => {
       const chosen = event.target.value;
@@ -1257,7 +1286,8 @@
       const suffix = query
         ? `?q=${encodeURIComponent(query)}&version=${encodeURIComponent(chosen)}`
         : `?version=${encodeURIComponent(chosen)}`;
-      location.hash = `#/docs${docId && !query ? `/${docId}` : ''}${suffix}`;
+      const selectedPart = selected && !query ? `/${routeId(selected.id)}` : '';
+      location.hash = `#/${areaPrefix}${selectedPart}${suffix}`;
       render();
     });
   }

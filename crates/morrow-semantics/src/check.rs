@@ -3574,6 +3574,18 @@ impl<'a> Checker<'a> {
                 self.no_args(args, name, span);
                 Ty::list(Ty::Char)
             }
+            (Ty::Text, "lines") => {
+                self.no_args(args, name, span);
+                Ty::list(Ty::Text)
+            }
+            (Ty::Text, "bytes") => {
+                self.no_args(args, name, span);
+                Ty::list(Ty::Int)
+            }
+            (Ty::Float, "sqrt") | (Ty::Float, "abs") => {
+                self.no_args(args, name, span);
+                Ty::Float
+            }
             (Ty::Text, "parseInt") => {
                 self.no_args(args, name, span);
                 let mut errors = BTreeSet::new();
@@ -3604,6 +3616,28 @@ impl<'a> Checker<'a> {
             (Ty::List(element), "get") => {
                 self.one_arg(args, &Ty::Int, name, span);
                 Ty::option((**element).clone())
+            }
+            (Ty::List(element), "first") | (Ty::List(element), "last") => {
+                self.no_args(args, name, span);
+                Ty::option((**element).clone())
+            }
+            (Ty::List(element), "retain") => {
+                if args.len() != 1 {
+                    self.error("T031", "`retain` takes one predicate", span);
+                }
+                let expected = Ty::Function(
+                    vec![(**element).clone()],
+                    Box::new(Ty::Bool),
+                    BTreeSet::new(),
+                );
+                if let Some(arg) = args.first() {
+                    let f_ty = self.check_expr(&arg.value, Some(&expected));
+                    if let Ty::Function(_, ret, _) = &f_ty {
+                        self.expect(ret, &Ty::Bool, arg.value.span);
+                    }
+                }
+                is_mut = true;
+                Ty::Unit
             }
             (Ty::List(element), "contains") => {
                 self.one_arg(args, element, name, span);

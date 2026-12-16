@@ -1,0 +1,38 @@
+// 17.6 Pattern matching: recursive enums, value patterns and guards.
+enum Expr {
+    Number(value: Float)
+    Add(left: Expr, right: Expr)
+    Mul(left: Expr, right: Expr)
+    Neg(inner: Expr)
+}
+
+fn eval(e: view Expr) -> Float {
+    return match e {
+        .Number(v) => v
+        .Add(l, r) => eval(l) + eval(r)
+        .Mul(l, r) => eval(l) * eval(r)
+        .Neg(x) => -eval(x)
+    }
+}
+
+fn describe(value: Int?) -> Text {
+    return match value {
+        .None => "nothing"
+        .Some(0) => "zero"
+        .Some(n) if n >= 1 && n <= 9 => "digit {n}"
+        .Some(n) if n < 0 => "negative {n}"
+        .Some(n) => "number {n}"
+    }
+}
+
+fn main() {
+    let e = Expr.Add(
+        Expr.Number(1.5),
+        Expr.Mul(Expr.Number(2.0), Expr.Number(3.0)),
+    )
+    print("{eval(e)}")
+    print(describe(.Some(7)))
+    print(describe(.Some(-4)))
+    print(describe(.None))
+    print(describe(.Some(42)))
+}

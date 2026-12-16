@@ -1,0 +1,63 @@
+// 17.13 Request and response handling, using a local response value.
+enum RequestError {
+    Status(code: Int)
+}
+
+extend RequestError {
+    fn message(self: view RequestError) -> Text {
+        return match self {
+            .Status(code) => "request failed with status {code}"
+        }
+    }
+}
+
+enum ApiError {
+    Http(code: Int)
+    Shape(reason: Text)
+}
+
+extend ApiError {
+    fn message(self: view ApiError) -> Text {
+        return match self {
+            .Http(code) => "request failed: status {code}"
+            .Shape(reason) => "bad payload: {reason}"
+        }
+    }
+}
+
+type Response = { status: Int, body: Text }
+type Release = { tag: Text, publishedAt: Text }
+
+fn requireStatus(response: Response) -> Response throws ApiError {
+    if response.status != 200 {
+        throw ApiError.Http(response.status)
+    }
+    return response
+}
+
+fn latestRelease(response: Response) -> Release throws ApiError {
+    let ok = requireStatus(response)?
+    let release = Json.decode<Release>(ok.body) catch (e) {
+        throw ApiError.Shape("could not decode release")
+    }
+    return release
+}
+
+fn main() {
+    let good: Response = {
+        status: 200,
+        body: "\{ \"tag\": \"v0.5.1\", \"publishedAt\": \"2026-12-16\" \}"
+    }
+    let release = latestRelease(good) catch (e) {
+        print("error: {e.message()}")
+        return
+    }
+    print("{release.tag} published {release.publishedAt}")
+
+    let missing = Response { status: 404, body: "{}" }
+    let missingRelease = latestRelease(missing) catch (e) {
+        print("error: {e.message()}")
+        return
+    }
+    print("{missingRelease.tag}")
+}

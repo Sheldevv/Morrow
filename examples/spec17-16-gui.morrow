@@ -1,0 +1,31 @@
+// 17.16 A headless GUI state, message and view model.
+type Counter = {
+    count: Int
+    name: Text
+}
+
+enum Msg {
+    Increment
+    Rename(text: Text)
+}
+
+extend Counter {
+    fn update(self: mut Counter, msg: Msg) {
+        match msg {
+            .Increment => { self.count += 1 }
+            .Rename(text) => { self.name = text }
+        }
+    }
+}
+
+fn render(state: view Counter) -> Text {
+    return "Hello, {state.name}\nCount: {state.count}\n[Increment] [name: {state.name}]"
+}
+
+fn main() {
+    var state = Counter { count: 0, name: "world" }
+    state.update(.Increment)
+    state.update(.Increment)
+    state.update(.Rename("Morrow"))
+    print(render(state))
+}

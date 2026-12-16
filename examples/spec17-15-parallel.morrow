@@ -1,0 +1,38 @@
+// 17.15 Processing a list of images one by one.
+type Image = {
+    name: Text
+    pixels: List<Int>
+}
+
+extend Image {
+    fn brighten(self: mut Image, amount: Int) {
+        for i in 0..self.pixels.len() {
+            let next = self.pixels[i] + amount
+            if next > 255 {
+                self.pixels[i] = 255
+            } else {
+                self.pixels[i] = next
+            }
+        }
+    }
+}
+
+fn makeImage(name: Text, pixel: Int) -> Image {
+    return Image { name: name, pixels: List.of(pixel, pixel) }
+}
+
+fn main() {
+    var images: List<Image> = [
+        makeImage("sky", 200),
+        makeImage("field", 100),
+    ]
+    var processed = 0
+    for mut image in images {
+        image.brighten(20)
+        processed += 1
+    }
+    print("processed {processed} images")
+    for image in images {
+        print("{image.name}: first pixel {image.pixels[0]}")
+    }
+}

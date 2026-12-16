@@ -1,0 +1,143 @@
+// 17.23 A small task application with errors, JSON, files and a store.
+type Task = {
+    id: Int
+    title: Text
+    done: Bool = false
+    created: Int
+}
+
+type Store = {
+    nextId: Int = 1
+    tasks: List<Task> = List.new()
+}
+
+enum AppError {
+    Storage(reason: Text)
+    Corrupt(reason: Text)
+    NotFound(id: Int)
+    InvalidTitle
+}
+
+extend AppError {
+    fn message(self: view AppError) -> Text {
+        return match self {
+            .Storage(reason) => "storage error: {reason}"
+            .Corrupt(reason) => "corrupt store: {reason}"
+            .NotFound(id) => "no task with id {id}"
+            .InvalidTitle => "task title cannot be empty"
+        }
+    }
+}
+
+const STORE_PATH: Text = "target/spec17-tasks.json"
+
+fn validateTitle(title: view Text) -> Text throws AppError {
+    if title.trim().isEmpty() {
+        throw AppError.InvalidTitle
+    }
+    return title.clone()
+}
+
+extend Store {
+    fn addTask(self: mut Store, title: view Text, created: Int) -> Int {
+        let id = self.nextId
+        self.nextId += 1
+        let task: Task = {
+            id: id,
+            title: title.clone(),
+            done: false,
+            created: created
+        }
+        self.tasks.push(task)
+        return id
+    }
+
+    fn completeTask(self: mut Store, id: Int) -> Bool {
+        for i in 0..self.tasks.len() {
+            if self.tasks[i].id == id {
+                self.tasks[i].done = true
+                return true
+            }
+        }
+        return false
+    }
+}
+
+fn emptyStore() -> Store {
+    return Store { nextId: 1, tasks: List.new() }
+}
+
+fn load(fs: Fs) -> Store throws AppError {
+    if !fs.exists(STORE_PATH) {
+        return emptyStore()
+    }
+    let text = fs.readText(STORE_PATH) catch (e) {
+        throw AppError.Storage("cannot read the task file")
+    }
+    let store = Json.decode<Store>(text) catch (e) {
+        throw AppError.Corrupt("invalid JSON")
+    }
+    return store
+}
+
+fn save(fs: Fs, store: view Store) throws AppError {
+    let text = Json.encode(store) catch (e) {
+        throw AppError.Storage("cannot encode tasks")
+    }
+    fs.writeText(STORE_PATH, text) catch (e) {
+        throw AppError.Storage("cannot write the task file")
+    }
+}
+
+fn main(fs: Fs) {
+    fs.writeText(STORE_PATH, "\{ \"nextId\": 1, \"tasks\": [] \}") catch {
+        return
+    }
+    var store = load(fs) catch (e) {
+        print("error: {e.message()}")
+        return
+    }
+    let firstTitle = validateTitle("Learn Morrow") catch (e) {
+        print("error: {e.message()}")
+        return
+    }
+    let secondTitle = validateTitle("Build a project") catch (e) {
+        print("error: {e.message()}")
+        return
+    }
+    let first = store.addTask(firstTitle, 0)
+    let second = store.addTask(secondTitle, 0)
+    print("added tasks {first} and {second}")
+
+    let completed = store.completeTask(first)
+    print("completed first: {completed}")
+    save(fs, store) catch (e) {
+        print("error: {e.message()}")
+        return
+    }
+
+    var reloaded = load(fs) catch (e) {
+        print("error: {e.message()}")
+        return
+    }
+    for task in reloaded.tasks {
+        let mark = if task.done { "x" } else { " " }
+        print("[{mark}] {task.id}: {task.title}")
+    }
+    let missing = AppError.NotFound(99)
+    print("missing: {missing.message()}")
+}
+
+@test
+fn addTaskAssignsIds() {
+    var store = emptyStore()
+    let id = store.addTask("Learn Morrow", 0)
+    assert(id == 1, "the first task gets id 1")
+    assert(store.tasks.len() == 1, "the new task is stored")
+}
+
+@test
+fn completeMissingTaskReturnsFalse() {
+    var store = emptyStore()
+    assert(!store.completeTask(99), "a missing task is not completed")
+}

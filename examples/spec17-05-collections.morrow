@@ -1,0 +1,30 @@
+// 17.5 Collections: maps, lists and deterministic sorted output.
+fn main() {
+    var scores: Map<Text, Int> = Map.new()
+    scores.insert("Ada", 98)
+    scores.insert("Grace", 95)
+
+    let ada = scores.get("Ada") ?? 0
+    let keys: List<Text> = scores.keys().sorted()
+    let keyList = keys.join(", ")
+    print("{keyList}; Ada = {ada}")
+
+    for (name, score) in scores.sorted() {
+        print("{name}: {score}")
+    }
+
+    var seen: Map<Int, Bool> = Map.new()
+    for n in [1, 2, 2, 3, 3, 3] {
+        if seen.containsKey(n) {
+            continue
+        }
+        seen.insert(n, true)
+        print("{n} is new")
+    }
+
+    var queue: List<Int> = List.of(1, 2, 3)
+    queue.push(4)
+    print("queue has {queue.len()} items; first is {queue.first().unwrap()}")
+    let sortedList: List<Int> = [3, 1, 2].sorted()
+    print(sortedList)
+}

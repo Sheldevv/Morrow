@@ -1,0 +1,36 @@
+// 17.8 Objects as data: methods on an enum, with no class hierarchy.
+enum Shape {
+    Circle(radius: Float)
+    Rect(width: Float, height: Float)
+}
+
+extend Shape {
+    fn area(self: view Shape) -> Float {
+        return match self {
+            .Circle(radius) => 3.14159265 * radius * radius
+            .Rect(width, height) => width * height
+        }
+    }
+
+    fn name(self: view Shape) -> Text {
+        return match self {
+            .Circle(radius) => "circle"
+            .Rect(width, height) => "rectangle"
+        }
+    }
+}
+
+fn main() {
+    let shapes: List<Shape> = [
+        Shape.Circle(2.0),
+        Shape.Rect { width: 3.0, height: 4.0 },
+    ]
+    var total = 0.0
+    for shape in shapes {
+        total += shape.area()
+    }
+    print("total {total:.2}")
+    for shape in shapes {
+        print("{shape.name()}: {shape.area():.2}")
+    }
+}

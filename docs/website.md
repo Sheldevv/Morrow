@@ -12,11 +12,15 @@ search, package pages, accounts, downloads and the playground.
 - **Home** (`#/`): introduction, language characteristics, the four execution
   models, documentation and package search boxes, featured packages from the
   registry, latest GitHub Release summary, and community links.
+- **Learn** (`#/learn`): beginner lessons from `learn/*.md`, with their own
+  sidebar, search and version selector. This area starts from zero programming
+  knowledge and only uses features that work today. It is separate from Docs.
 - **Docs** (`#/docs`): all repository Markdown rendered as searchable pages,
   with a section sidebar, in-page table of contents and a version selector.
   Documentation comes from `README.md`, `docs/*.md`, `spec/*.md`,
   `CHANGELOG.md`, `MIGRATION.md`, `ARCHITECTURE.md`, `DECISIONS.md`,
-  `IMPLEMENTATION_STATUS.md` and generated API documentation.
+  `IMPLEMENTATION_STATUS.md` and generated API documentation. The Docs area
+  leaves out the `learn/*.md` lessons so the two areas stay separate.
 - **Playground** (`#/playground`, "Try it online"): an embedded Monaco Editor
   with Morrow syntax highlighting edits any example from `examples/`. **Run**
   (or Ctrl+Enter) executes the program in a Web Worker with the WebAssembly
@@ -68,11 +72,11 @@ The static site reads generated JSON files:
 
 | File | Contents |
 |---|---|
-| `website/data/docs.json` | Current documentation (development channel) |
+| `website/data/docs.json` | Current documentation and Learn lessons (development channel) |
 | `website/data/docs-stable.json` | Snapshot for the stable channel |
 | `website/data/versions.json` | Channels, current version and stable snapshot version |
 | `website/data/api-docs.json` | Raw API items from `morrow doc --json` |
-| `website/data/examples.json` | Runnable example sources, modes and descriptions for the playground |
+| `website/data/examples.json` | Runnable example sources (including the 23 chapter 17 programs), modes and descriptions for the playground |
 
 Build them with:
 

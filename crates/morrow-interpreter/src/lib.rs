@@ -1573,6 +1573,16 @@ impl<'a> Interpreter<'a> {
             (Value::Text(text), "chars") => {
                 Some(Ok(Value::List(text.chars().map(Value::Char).collect())))
             }
+            (Value::Text(text), "lines") => Some(Ok(Value::List(
+                text.lines()
+                    .map(|line| Value::Text(line.to_string()))
+                    .collect(),
+            ))),
+            (Value::Text(text), "bytes") => Some(Ok(Value::List(
+                text.bytes().map(|byte| Value::Int(byte as i64)).collect(),
+            ))),
+            (Value::Float(value), "sqrt") => Some(Ok(Value::Float(value.sqrt()))),
+            (Value::Float(value), "abs") => Some(Ok(Value::Float(value.abs()))),
             (Value::Text(text), "parseInt") => Some(Ok(match text.trim().parse::<i64>() {
                 Ok(value) => ok_value(Value::Int(value)),
                 Err(_) => err_value(Value::Enum {
@@ -1605,6 +1615,33 @@ impl<'a> Interpreter<'a> {
                 } else {
                     none_value()
                 }))
+            }
+            (Value::List(items), "first") => Some(Ok(match items.first() {
+                Some(value) => some_value(value.clone()),
+                None => none_value(),
+            })),
+            (Value::List(items), "last") => Some(Ok(match items.last() {
+                Some(value) => some_value(value.clone()),
+                None => none_value(),
+            })),
+            (Value::List(items), "retain") => {
+                let predicate = args.first().cloned().unwrap_or(Value::Unit);
+                let mut kept = Vec::with_capacity(items.len());
+                for item in items.iter() {
+                    match self.call_value(predicate.clone(), vec![item.clone()], Span::default()) {
+                        Ok(Value::Bool(true)) => kept.push(item.clone()),
+                        Ok(Value::Bool(false)) => {}
+                        Ok(other) => {
+                            return Some(Err(Signal::Panic(format!(
+                                "retain predicate must return Bool, found {}",
+                                display_value(&other)
+                            ))))
+                        }
+                        Err(signal) => return Some(Err(signal)),
+                    }
+                }
+                *items = kept;
+                Some(Ok(Value::Unit))
             }
             (Value::List(items), "contains") => {
                 let needle = args.first().cloned().unwrap_or(Value::Unit);

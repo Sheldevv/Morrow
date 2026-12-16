@@ -1,0 +1,33 @@
+// 17.3 Functions: expression bodies, default values and read views.
+fn hypotenuse(a: Float, b: Float) -> Float = (a * a + b * b).sqrt()
+
+fn clamp(x: Int, lo: Int, hi: Int) -> Int {
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    return x
+}
+
+fn greet(name: view Text, punctuation: Text = "!") -> Text {
+    return "Hello, {name}{punctuation}"
+}
+
+fn sum(numbers: view List<Int>) -> Int {
+    var total = 0
+    for number in numbers {
+        total += number
+    }
+    return total
+}
+
+fn main() {
+    print("{hypotenuse(3.0, 4.0)}")
+    print("{clamp(120, 0, 100)}")
+    print(greet("Ada"))
+    print(greet("Ada", "?"))
+    let numbers = [1, 2, 3, 4]
+    print("{sum(numbers)}")
+}

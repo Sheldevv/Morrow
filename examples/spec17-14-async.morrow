@@ -1,0 +1,26 @@
+// 17.14 Fetching several pages in order. Structured tasks are planned.
+type Page = { url: Text, bytes: Int }
+
+fn fetchOne(url: view Text) -> Page {
+    let size = url.len() * 10
+    return Page { url: url.clone(), bytes: size }
+}
+
+fn fetchAll(urls: view List<Text>) -> List<Page> {
+    var pages: List<Page> = List.new()
+    for url in urls {
+        pages.push(fetchOne(url))
+    }
+    return pages
+}
+
+fn main() {
+    let urls = [
+        "https://example.com",
+        "https://example.org/docs",
+    ]
+    let pages = fetchAll(urls)
+    for page in pages {
+        print("{page.url}: {page.bytes} bytes")
+    }
+}
