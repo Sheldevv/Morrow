@@ -1,0 +1,16 @@
+[package]
+name = "morrow-wasm"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+morrow-bytecode.workspace = true
+morrow-diagnostics.workspace = true
+morrow-interpreter.workspace = true
+morrow-native.workspace = true
+morrow-semantics.workspace = true
+morrow-syntax.workspace = true
+morrow-vm.workspace = true

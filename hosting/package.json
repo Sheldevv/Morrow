@@ -1,0 +1,10 @@
+{
+  "name": "morrow-site-worker",
+  "private": true,
+  "type": "module",
+  "description": "FreeBuff Sites Worker for the Morrow website and hosted package registry",
+  "scripts": {
+    "dev": "npx wrangler dev --config wrangler.jsonc --port 8788",
+    "test": "node --test test/"
+  }
+}

@@ -7,17 +7,17 @@ Morrow has four project kinds in `morrow.toml`:
 | `application` | a runnable program |
 | `library` | Morrow code as bytecode, a header and docs |
 | `native-library` | C libraries for each platform, plus headers |
-| `toolchain` | a CLI plugin or development tool |
+| `toolchain` | a declarative compiler, VM or SDK package |
 
-The full format is in [spec/26](../spec/26-ecosystem.md).
+The full format is in [spec/26](../spec/26-ecosystem.md). For dependency,
+lockfile, signature and publishing details see [packages.md](packages.md).
 
 ## A Morrow library
 
 A library has no `main`. The compiler checks every declaration and body as
-usual. This example is complete:
-
-[morrow-library/](../examples/morrow-library/README.md) contains a `geometry`
-package with a public record type, a public extension and two functions.
+usual. [morrow-library/](../examples/morrow-library/README.md) contains a
+`geometry` package with a public record type, a public extension and two
+functions.
 
 ```toml
 [package]
@@ -55,16 +55,16 @@ type that contradicts the signature produces warning `D001`.
 
 ### Current limit
 
-The compiler cannot import a library package. There is no module system, and
-`.mh` headers are not read by the compiler. A library package is a reproducible
-distribution artifact today; linking it into another program is future work.
+The compiler cannot import a library package. There is no source module system,
+and `.mh` headers are not read by the checker. A library package is a
+reproducible distribution artifact with headers and documentation today;
+linking it into another program is future work.
 
 ## A C library
 
 A `native-library` package holds C artifacts under `native/<platform>/` and
-headers under `headers/`.
-
-[c-library/](../examples/c-library/README.md) is a working C library:
+headers under `headers/`. [c-library/](../examples/c-library/README.md) is a
+working C library:
 
 ```text
 morrowmath/
@@ -89,28 +89,30 @@ header. A consumer must select the directory for its own platform.
 
 ### Current limit
 
-Morrow cannot call C yet. There is no `extern` block and no binding
-generator, so a native-library package is a distribution artifact. The C
-library itself is real and its test runs with `cc`. See
+Morrow cannot call C yet. There is no `extern` block and no binding generator,
+so a native-library package is a distribution artifact. The C library itself
+is real and its test runs with `cc`. See
 [spec/11](../spec/11-ffi.md#119-packaged-c-libraries).
 
 ## Dependencies
 
-Local path dependencies are implemented:
+Path, git and registry dependencies are implemented:
 
 ```bash
-cd app
-morrow add --path ../geometry
-morrow install
-morrow update
+morrow pkg add geometry                        # from the default registry
+morrow pkg add --path ../geometry              # packaged from the directory
+morrow pkg add --git https://example.com/geometry.git --tag v1.0.0
+morrow pkg install                             # resolve, verify, cache; write morrow.lock
+morrow pkg update                              # refresh registry dependencies
+morrow pkg tree --json
 ```
 
-`add` records the dependency in `morrow.toml`. `install` copies each package
-into `.morrow/packages/` and writes `morrow.lock` with the name, version,
-source and SHA-256. Path dependencies stay live: a local edit is used on the
-next build. Registry dependencies are pinned by the lockfile.
-
-A dependency can be stored in two ways, and a package can mix them:
+`morrow pkg add` records the dependency in `morrow.toml`. `morrow pkg install`
+packages path dependencies, clones and pins git dependencies to a commit, or
+downloads and verifies registry dependencies, then writes
+`.morrow/packages/<name>.mpk` and `morrow.lock`. `--offline` uses only the
+lockfile and caches. A dependency can be stored as a nested archive or an
+extracted directory, and a package can mix both:
 
 ```toml
 [dependencies.geometry]
@@ -118,17 +120,29 @@ path = "../geometry"
 representation = "nested"      # or "extracted"
 ```
 
-`morrow vm app.mpk` runs an application package. It does not link libraries.
+Transitive dependencies are not installed automatically yet. `morrow vm
+app.mpk` runs an application package; it does not link libraries.
 
-## Local registry
+## Registries and signatures
 
-A registry is a directory of immutable `.mpk` files:
+Publish to a self-hosted registry or a local directory:
 
 ```bash
-morrow publish . --registry ./registry
-morrow search geometry --registry ./registry
-morrow add geometry --registry ./registry
+morrow registry serve --website website
+morrow pkg register --username alice --password '...' --registry http://127.0.0.1:8787
+morrow pkg publish . --registry ./registry          # local directory
+morrow pkg publish . --sign alice.key                # signed, immutable version
+morrow pkg search geometry --json
+morrow pkg verify geometry-1.0.0.mpk --public-key HEX
 ```
 
-Publishing the same name and version twice is refused. There is no hosted
-registry, no network fetch and no signature. Integrity is SHA-256 only.
+Publishing the same name and version twice is refused. Published versions are
+immutable and can be yanked with a reason. See [registry.md](registry.md) and
+[packages.md](packages.md).
+
+## Toolchains
+
+A `toolchain` project uses the same package format to ship a custom compiler,
+a custom MorrowVM, an SDK or a combination. See
+[toolchains.md](toolchains.md). CLI plugins are separate tools configured with
+`plugin.toml`; see [plugins.md](plugins.md).

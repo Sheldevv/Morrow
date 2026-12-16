@@ -3,6 +3,10 @@ name = "morrow-vm"
 version.workspace = true
 edition.workspace = true
 
+[[bin]]
+name = "morrowvm"
+path = "src/bin/morrowvm.rs"
+
 [dependencies]
 morrow-bytecode.workspace = true
 morrow-syntax.workspace = true

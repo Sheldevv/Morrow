@@ -172,14 +172,16 @@ compiler's queries, task-aware debugging, deterministic replay, profiling that
 understands allocations and regions, and diagnostics specified down to the
 rendered text.
 
-The reference CLI, checker, interpreter, bytecode VM, native C backend, fused builder and diagnostics exist. v0.4 adds a
-package manager with a local registry, `.mpk` packages, lockfiles, headers and
-externally executed plugins. The formatter, linter, LSP, debugger, profiler and
-hosted registry do not. The score is 4, not 5, because most of the surface is
-still design, and because the diagnostic
-quality bar (every error code with a rendered-text test, every fix-it
-machine-applicable) is expensive to sustain as features land. A language's
-tooling is as good as its worst common error, and that is a moving target.
+The reference CLI, checker, interpreter, bytecode VM, native C backend, fused
+builder and diagnostics exist. v0.5 adds a package manager with local and
+HTTP(S) registries, `.mpk` packages, lockfiles, headers, signatures, declarative
+toolchains, externally executed plugins, a language server, a unified website
+and a hosted website and registry API. The formatter, linter, debugger and
+profiler do not. The score is 4, not 5, because most of the surface is still
+design, and because the diagnostic quality bar (every error code with a
+rendered-text test, every fix-it machine-applicable) is expensive to sustain as
+features land. A language's tooling is as good as its worst common error, and
+that is a moving target.
 
 ### Portability — 4.5
 

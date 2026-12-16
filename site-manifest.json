@@ -1,0 +1,38 @@
+{
+  "entrypoint": "worker.js",
+  "compatibilityDate": "2026-12-01",
+  "modules": [
+    {
+      "name": "worker.js",
+      "type": "esm",
+      "path": "hosting/worker.js"
+    },
+    {
+      "name": "registry.js",
+      "type": "esm",
+      "path": "hosting/registry.js"
+    },
+    {
+      "name": "crypto.js",
+      "type": "esm",
+      "path": "hosting/crypto.js"
+    },
+    {
+      "name": "mpk.js",
+      "type": "esm",
+      "path": "hosting/mpk.js"
+    },
+    {
+      "name": "toml.js",
+      "type": "esm",
+      "path": "hosting/toml.js"
+    },
+    {
+      "name": "semver.js",
+      "type": "esm",
+      "path": "hosting/semver.js"
+    }
+  ],
+  "assetsDirectory": "website",
+  "spa": true
+}

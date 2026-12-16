@@ -1,0 +1,25 @@
+{
+  // Local development and test configuration for the hosted Morrow website.
+  // `npx wrangler dev --config hosting/wrangler.jsonc` runs the same Worker,
+  // D1 schema, R2 bucket and static website without deploying anything.
+  "name": "morrow-site-local",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "../website",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "morrow-local",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "FILES",
+      "bucket_name": "morrow-local"
+    }
+  ]
+}

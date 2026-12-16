@@ -17,7 +17,10 @@ use morrow_cli::{
     HELLO_TEMPLATE, LIBRARY_TEMPLATE,
 };
 mod ecosystem;
+mod pkg;
 mod plugins;
+mod registry;
+mod toolchain;
 
 use morrow_diagnostics::render_all;
 use morrow_package::PackageReader;
@@ -98,16 +101,19 @@ fn main() -> ExitCode {
         "audit" => command_audit(&arguments[1..]),
         "package" => ecosystem::command_package(&arguments[1..]),
         "inspect" => ecosystem::command_inspect(&arguments[1..]),
-        "add" => ecosystem::command_add(&arguments[1..]),
-        "remove" => ecosystem::command_remove(&arguments[1..]),
-        "install" => ecosystem::command_install(&arguments[1..]),
-        "update" => ecosystem::command_update(&arguments[1..]),
-        "publish" => ecosystem::command_publish(&arguments[1..]),
-        "search" => ecosystem::command_search(&arguments[1..]),
+        "pkg" => pkg::command_pkg(&arguments[1..]),
+        "add" => pkg::command_add(&arguments[1..]),
+        "remove" => pkg::command_remove(&arguments[1..]),
+        "install" => pkg::command_install(&arguments[1..]),
+        "update" => pkg::command_update(&arguments[1..]),
+        "publish" => pkg::command_package_publish(&arguments[1..], "publish"),
+        "search" => pkg::command_search(&arguments[1..]),
+        "toolchain" => toolchain::command_toolchain(&arguments[1..]),
+        "registry" => command_registry(&arguments[1..]),
         "plugin" => ecosystem::command_plugin(&arguments[1..]),
         "fmt" | "lint" | "repl" => {
             eprintln!(
-                "morrow {command}: not implemented yet. This version implements new, init, run, build, vm, lsp, target, check, test, doc, audit, package, inspect, add, remove, install, update, publish, search and plugin."
+                "morrow {command}: not implemented yet. This version implements new, init, run, build, vm, lsp, target, check, test, doc, audit, package, inspect, pkg, add, remove, install, update, publish, search, toolchain, registry and plugin."
             );
             ExitCode::from(2)
         }
@@ -127,11 +133,11 @@ fn print_help() {
         "morrow {VERSION}\n\
          One language. One semantics. Four execution models.\n\n\
          Usage: morrow <command> [options]\n\n\
-         Commands:\n\
+         Language:\n\
            new NAME        create an application project in ./NAME\n\
            new --lib NAME  create a Morrow library project\n\
            new --native-library NAME  create a C library project\n\
-           new --toolchain NAME  create a CLI toolchain project\n\
+           new --toolchain NAME  create a declarative toolchain project\n\
            init            create a project in the current directory\n\
            run [FILE] [ARGS...]  check and execute (default: src/main.morrow)\n\
            build [FILE]    build a native executable (default)\n\
@@ -144,26 +150,38 @@ fn print_help() {
            test [FILE]     run every @test function\n\
            doc [FILE]      list public declarations\n\
            audit [FILE]    report capabilities and unsafe blocks\n\
-           package [DIR]   build a .mpk package from a project\n\
-           inspect PKG     show package metadata and entries\n\
-           add [--dev] NAME|--path DIR  add a dependency\n\
-           remove [--dev] NAME          remove a dependency\n\
-           install [DIR]   cache local dependencies and write morrow.lock\n\
-           update          refresh local-registry dependency versions\n\
-           publish [--dry-run]  publish to a local registry\n\
-           search TEXT     search the local registry\n\
-           plugin ...      list, install, remove or inspect CLI plugins\n\
            clean           report that there is no build cache\n\
            version         print the version\n\n\
+         Packages and registries:\n\
+           pkg <command>   search, info, install, add, remove, update, tree,\n\
+                           download, publish, verify, keygen, sign, yank, owners,\n\
+                           report, register, login, logout, whoami, token\n\
+           package [DIR]   build a .mpk package from a project\n\
+           inspect PKG     show package metadata and entries\n\
+           add [--dev] NAME|--path DIR|--git URL  add a dependency\n\
+           remove [--dev] NAME          remove a dependency\n\
+           install [DIR]   resolve dependencies and write morrow.lock\n\
+           update          refresh registry dependencies\n\
+           publish [--dry-run] [--sign KEY]  publish to a registry\n\
+           search TEXT     search a registry\n\
+           registry serve  serve the registry API and website over HTTP\n\n\
+         Toolchains and plugins:\n\
+           toolchain ...   install, list, info, use, remove custom toolchains\n\
+           plugin ...      list, install, remove or inspect CLI plugins\n\n\
          Build options:\n\
            -o, --output PATH   output path\n\
            --release           -O2 (same as -O2)\n\
            -O0 -O1 -O2 -O3 -Os -Oz   optimisation level (default -O0)\n\
            --target NAME       native target (see `morrow target list`)\n\
-           --cc PATH           C compiler for the native backend\n\
+           --toolchain NAME    build or run with an installed toolchain\n\
+           --cc PATH           C compiler for the built-in native backend\n\
            --emit-c PATH       keep the generated C source\n\
            --asset PATH        embed one asset (repeatable; fused/bytecode)\n\
            --assets DIR        embed a directory tree (repeatable; fused/bytecode)\n\n\
+         Package options:\n\
+           --registry URL|DIR  local registry directory or http(s) registry URL\n\
+           --offline           install only from caches\n\
+           --json              machine-readable output where supported\n\n\
          Not implemented yet: fmt, lint, repl.\n\n\
          Plugin commands appear below when installed.\n\n\
          Exit codes: 0 success, 1 compile/runtime failure, 2 usage error."
@@ -173,6 +191,92 @@ fn print_help() {
         println!("\nPlugins:");
         for line in plugin_lines {
             println!("  {line}");
+        }
+    }
+}
+
+fn command_registry(arguments: &[String]) -> ExitCode {
+    let Some(subcommand) = arguments.first().map(String::as_str) else {
+        eprintln!("morrow registry: use `morrow registry serve [--root DIR] [--bind ADDR] [--website DIR]`");
+        return ExitCode::from(2);
+    };
+    match subcommand {
+        "help" | "--help" | "-h" => {
+            println!(
+                "morrow registry — run the package registry API and website\n\n\
+                 Usage: morrow registry serve [options]\n\n\
+                 Options:\n\
+                   --root DIR      registry storage directory (default: .morrow-registry)\n\
+                   --bind ADDR     listen address (default: 127.0.0.1:8787)\n\
+                   --website DIR   serve the website from DIR at /\n\n\
+                 The server stores accounts, packages and metadata in --root. Put it\n\
+                 behind a TLS reverse proxy for public use; the CLI supports https://."
+            );
+            ExitCode::SUCCESS
+        }
+        "serve" => {
+            let mut root = std::env::var_os("MORROW_REGISTRY_ROOT")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::PathBuf::from(".morrow-registry"));
+            let mut bind = std::env::var("MORROW_REGISTRY_BIND")
+                .unwrap_or_else(|_| "127.0.0.1:8787".to_string());
+            let mut website: Option<std::path::PathBuf> = None;
+            let mut index = 1;
+            while index < arguments.len() {
+                match arguments[index].as_str() {
+                    "--root" | "-r" => {
+                        index += 1;
+                        match arguments.get(index) {
+                            Some(value) => root = std::path::PathBuf::from(value),
+                            None => {
+                                eprintln!("morrow registry serve: --root needs a directory");
+                                return ExitCode::from(2);
+                            }
+                        }
+                    }
+                    "--bind" | "-b" | "--address" => {
+                        index += 1;
+                        match arguments.get(index) {
+                            Some(value) => bind = value.clone(),
+                            None => {
+                                eprintln!("morrow registry serve: --bind needs an address");
+                                return ExitCode::from(2);
+                            }
+                        }
+                    }
+                    "--website" => {
+                        index += 1;
+                        match arguments.get(index) {
+                            Some(value) => website = Some(std::path::PathBuf::from(value)),
+                            None => {
+                                eprintln!("morrow registry serve: --website needs a directory");
+                                return ExitCode::from(2);
+                            }
+                        }
+                    }
+                    other => {
+                        eprintln!("morrow registry serve: unknown option `{other}`");
+                        return ExitCode::from(2);
+                    }
+                }
+                index += 1;
+            }
+            if website.is_none() && Path::new("website/index.html").is_file() {
+                website = Some(std::path::PathBuf::from("website"));
+            }
+            let mut config = morrow_registry::server::ServerConfig::new(root, &bind);
+            config.website = website;
+            match morrow_registry::server::run(config) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("morrow registry serve: {error}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        other => {
+            eprintln!("morrow registry: unknown subcommand `{other}`");
+            ExitCode::from(2)
         }
     }
 }
@@ -274,15 +378,18 @@ fn create_project(directory: &Path, name: &str, kind: &str) -> Result<(), String
         "toolchain" => {
             std::fs::create_dir_all(directory.join("bin")).map_err(|error| error.to_string())?;
             std::fs::write(
-                directory.join("plugin.toml"),
+                directory.join("toolchain.toml"),
                 format!(
-                    "[plugin]\nname = \"{name}\"\nversion = \"0.1.0\"\napi = 1\nentry = \"bin/{name}\"\ndescription = \"Morrow toolchain plugin\"\npermissions = []\n"
+                    "[toolchain]\nname = \"{name}\"\nversion = \"0.1.0\"\nkind = \"native\"\ndescription = \"Morrow toolchain {name}\"\nhosts = []\ntargets = []\npermissions = []\n\n# Add [compiler], [vm], [linker], [assembler] or [sdk] sections.\n# A component has `kind` (native, script or morrow) and `command`, a path\n# relative to this directory. Add \"execute\" to permissions and grant it in\n# a consuming project's [toolchain] section to let the CLI run components.\n"
                 ),
             )
             .map_err(|error| error.to_string())?;
             let entry = directory.join("bin").join(name);
-            std::fs::write(&entry, "#!/bin/sh\necho \"toolchain plugin: $*\"\n")
-                .map_err(|error| error.to_string())?;
+            std::fs::write(
+                &entry,
+                format!("#!/bin/sh\necho \"{name} toolchain: $*\"\n"),
+            )
+            .map_err(|error| error.to_string())?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -314,18 +421,31 @@ fn command_run(arguments: &[String]) -> ExitCode {
     let mut path: Option<&str> = None;
     let mut program_args = Vec::new();
     let mut after_separator = false;
-    for argument in arguments {
+    let mut toolchain_flag: Option<String> = None;
+    let mut index = 0;
+    while index < arguments.len() {
+        let argument = arguments[index].as_str();
         if after_separator {
-            program_args.push(argument.clone());
+            program_args.push(argument.to_string());
         } else if argument == "--" {
             after_separator = true;
+        } else if argument == "--toolchain" && path.is_none() {
+            index += 1;
+            match arguments.get(index) {
+                Some(value) => toolchain_flag = Some(value.clone()),
+                None => {
+                    eprintln!("morrow run: --toolchain needs a toolchain name");
+                    return ExitCode::from(2);
+                }
+            }
         } else if path.is_none() {
-            path = Some(argument.as_str());
+            path = Some(argument);
         } else {
             // Everything after the input file belongs to the program. This is
             // what `morrow run app.morrow one two` must mean for a script.
-            program_args.push(argument.clone());
+            program_args.push(argument.to_string());
         }
+        index += 1;
     }
     let path = match resolve_main_path(path) {
         Ok(path) => path,
@@ -344,6 +464,64 @@ fn command_run(arguments: &[String]) -> ExitCode {
     }
     if !analysis.diagnostics.is_empty() {
         eprint!("{}", analysis.render(&path, &source));
+    }
+    let project = toolchain::project_for_path(Path::new(&path));
+    let pin_project = if std::env::var_os("MORROW_TOOLCHAIN_ACTIVE").is_some() {
+        None
+    } else {
+        project.as_deref()
+    };
+    let selected = match toolchain::select(pin_project, toolchain_flag.as_deref()) {
+        Ok(selected) => selected,
+        Err(error) => {
+            eprintln!("morrow run: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    if let Some((chosen, project_manifest)) = selected {
+        if let Err(error) = toolchain::ensure_runnable(&chosen, &project_manifest, "host") {
+            eprintln!("morrow run: {error}");
+            return ExitCode::from(1);
+        }
+        let payload = match bytecode_image(
+            &path,
+            source.len(),
+            &analysis.program,
+            &analysis.types,
+            Vec::new(),
+        ) {
+            Ok(payload) => payload,
+            Err(error) => {
+                eprintln!("morrow run: {error}");
+                return ExitCode::from(1);
+            }
+        };
+        let temporary = std::env::temp_dir().join(format!(
+            "morrow-toolchain-run-{}-{}.mbc",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        if let Err(error) = std::fs::write(&temporary, &payload) {
+            eprintln!("morrow run: cannot write temporary image: {error}");
+            return ExitCode::from(1);
+        }
+        let mut vm_args = vec![temporary.display().to_string()];
+        vm_args.extend(program_args);
+        let project_dir = project
+            .clone()
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        let result = toolchain::run_component(&chosen, "vm", &vm_args, &project_dir);
+        let _ = std::fs::remove_file(&temporary);
+        return match result {
+            Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
+            Err(error) => {
+                eprintln!("morrow run: {error}");
+                ExitCode::from(1)
+            }
+        };
     }
     let result = execute(&analysis.program, &analysis.types, program_args);
     print!("{}", result.stdout);
@@ -384,6 +562,7 @@ fn command_build(arguments: &[String]) -> ExitCode {
     let mut asset_files: Vec<String> = Vec::new();
     let mut asset_directories: Vec<String> = Vec::new();
     let mut mode_explicit = false;
+    let mut toolchain_flag: Option<String> = None;
 
     let mut index = 0;
     while index < arguments.len() {
@@ -434,6 +613,13 @@ fn command_build(arguments: &[String]) -> ExitCode {
                     return usage("morrow build: --target needs a target name");
                 };
                 target_name = value.clone();
+            }
+            "--toolchain" => {
+                index += 1;
+                let Some(value) = arguments.get(index) else {
+                    return usage("morrow build: --toolchain needs a toolchain name");
+                };
+                toolchain_flag = Some(value.clone());
             }
             "--cc" => {
                 index += 1;
@@ -508,6 +694,104 @@ fn command_build(arguments: &[String]) -> ExitCode {
     }
     if !analysis.diagnostics.is_empty() {
         eprint!("{}", analysis.render(&path, &source));
+    }
+
+    let project = toolchain::project_for_path(Path::new(&path));
+    let pin_project = if std::env::var_os("MORROW_TOOLCHAIN_ACTIVE").is_some() {
+        None
+    } else {
+        project.as_deref()
+    };
+    let selected = match toolchain::select(pin_project, toolchain_flag.as_deref()) {
+        Ok(selected) => selected,
+        Err(error) => {
+            eprintln!("morrow build: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    if let Some((chosen, project_manifest)) = selected {
+        if mode != BuildMode::Native {
+            eprintln!("morrow build: --toolchain selects a compiler for native builds; use `morrow run --toolchain` to run with a custom VM");
+            return ExitCode::from(2);
+        }
+        if !asset_files.is_empty() || !asset_directories.is_empty() {
+            eprintln!("morrow build: native builds do not embed assets; use --fused or --bytecode");
+            return ExitCode::from(2);
+        }
+        if cc.is_some() || emit_c.is_some() || optimize != morrow_native::OptLevel::O0 || release {
+            eprintln!("morrow build: --cc, --emit-c and optimisation flags apply to the built-in C backend; a toolchain receives its own flags");
+            return ExitCode::from(2);
+        }
+        let Some(target) = morrow_native::resolve(&target_name) else {
+            eprintln!("morrow build: unknown target `{target_name}`; run `morrow target list`");
+            return ExitCode::from(2);
+        };
+        if let Err(error) = toolchain::ensure_runnable(&chosen, &project_manifest, &target.name) {
+            eprintln!("morrow build: {error}");
+            return ExitCode::from(1);
+        }
+        let output = output.unwrap_or_else(|| {
+            let stem = morrow_native::output_name(Path::new(&path));
+            PathBuf::from(stem)
+        });
+        if let Some(parent) = output.parent() {
+            if !parent.as_os_str().is_empty() {
+                if let Err(error) = std::fs::create_dir_all(parent) {
+                    eprintln!(
+                        "morrow build: cannot create `{}`: {error}",
+                        parent.display()
+                    );
+                    return ExitCode::from(1);
+                }
+            }
+        }
+        let current = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let source_abs = std::fs::canonicalize(&path).unwrap_or_else(|_| current.join(&path));
+        let output_abs = if output.is_absolute() {
+            output.clone()
+        } else {
+            current.join(&output)
+        };
+        let compiler_args = vec![
+            source_abs.display().to_string(),
+            "-o".to_string(),
+            output_abs.display().to_string(),
+            "--target".to_string(),
+            target.name.to_string(),
+        ];
+        let project_dir = project.clone().unwrap_or(current);
+        return match toolchain::run_component(&chosen, "compiler", &compiler_args, &project_dir) {
+            Ok(0) => {
+                if !output.exists() {
+                    eprintln!(
+                        "morrow build: toolchain `{}` compiler exited 0 but did not create `{}`",
+                        chosen.name,
+                        output.display()
+                    );
+                    ExitCode::from(1)
+                } else {
+                    println!(
+                        "built `{}` with toolchain `{}` {} ({})",
+                        output.display(),
+                        chosen.name,
+                        chosen.version,
+                        target.name
+                    );
+                    ExitCode::SUCCESS
+                }
+            }
+            Ok(code) => {
+                eprintln!(
+                    "morrow build: toolchain `{}` compiler failed with exit code {code}",
+                    chosen.name
+                );
+                ExitCode::from(1)
+            }
+            Err(error) => {
+                eprintln!("morrow build: {error}");
+                ExitCode::from(1)
+            }
+        };
     }
 
     if mode == BuildMode::Native {

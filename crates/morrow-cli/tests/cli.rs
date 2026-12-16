@@ -1079,7 +1079,7 @@ fn new_project_manifest_names_its_project_kind() {
     assert!(output.status.success(), "{}", stderr(&output));
     let manifest = std::fs::read_to_string(directory.join("app/morrow.toml")).unwrap();
     assert!(manifest.contains("kind = \"application\""));
-    assert!(manifest.contains("version = \"0.4.0\""));
+    assert!(manifest.contains("version = \"0.5.0\""));
     let _ = std::fs::remove_dir_all(directory);
 }
 
@@ -1089,7 +1089,7 @@ fn new_supports_library_native_and_toolchain_projects() {
     for (flag, kind, source) in [
         ("--lib", "library", "src/lib.morrow"),
         ("--native-library", "native-library", "headers"),
-        ("--toolchain", "toolchain", "plugin.toml"),
+        ("--toolchain", "toolchain", "toolchain.toml"),
     ] {
         let name = format!("project-{}", kind);
         let output = morrow()
@@ -1113,7 +1113,7 @@ fn new_supports_library_native_and_toolchain_projects() {
             .unwrap();
         assert!(packaged.status.success(), "{}", stderr(&packaged));
         let inspected = morrow()
-            .args(["inspect", &format!("{name}/{name}-0.4.0.mpk"), "--list"])
+            .args(["inspect", &format!("{name}/{name}-0.5.0.mpk"), "--list"])
             .current_dir(&directory)
             .output()
             .unwrap();

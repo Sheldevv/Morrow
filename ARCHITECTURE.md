@@ -61,9 +61,12 @@ libraries, and the VM still validates the same image bytes. See
 | `morrow-bytecode` | versioned image format, validation, checksum, fused container |
 | `morrow-vm` | image loading, compatibility checks, execution |
 | `morrow-native` | target table, C emitter, C toolchain driver, optimisation levels |
-| `morrow-package` | `.mpk` container, manifests, dependency views, headers, docs |
-| `morrow-lsp` | JSON-RPC transport, document symbols, completion, hover, hints, semantic tokens |
-| `morrow-cli` | command dispatch, build modes, projects, packages, plugins, rendering |
+| `morrow-package` | `.mpk` container, manifests, semver, Ed25519 signatures, dependency views, headers, docs |
+| `morrow-registry` | file-backed registry state, accounts and tokens, publishing, search, reports, HTTP API, static website serving |
+| `morrow-lsp` | JSON-RPC transport, document symbols, completion, hover, hints, semantic tokens; `morrow-lsp` binary |
+| `morrow-cli` | command dispatch, build modes, projects, package and registry commands, toolchains, plugins, rendering |
+| `website/` | static single-page website: docs, packages, account dashboard, downloads, community |
+| `tools/` | specification, example, website-data and release validation scripts |
 
 The language server is a second consumer of the syntax trees and the checker,
 not a second front end. It keeps one checked document in memory, publishes the
@@ -193,6 +196,54 @@ AST — was rejected because a format bug there is a correctness and security
 risk, while `serde` + `bincode` is widely audited and stable. Encoding is
 fixed-width little-endian; the header carries the format version, so a future
 lowering can replace the payload without ambiguity.
+
+## Ecosystem architecture
+
+Package, registry and toolchain code builds on the same compiler front end and
+`.mpk` container:
+
+- **Package layer** (`morrow-package`): manifest parsing and validation,
+  semantic versions and requirements, deterministic `.mpk` building/reading,
+  safe extraction, generated headers and docs, and Ed25519 detached signatures
+  (`morrow-signature-v1`). The archive SHA-256 used by registries, lockfiles and
+  signatures is the hash of the complete `.mpk` file; the internal package hash
+  (bytes 112–144 of the header zeroed) detects corruption. `morrow pkg verify`
+  checks both.
+- **Registry layer** (`morrow-registry`): state is held in memory behind a
+  mutex and persisted as JSON files plus per-package archives under `--root`.
+  The HTTP server accepts connections on a thread each, dispatches `/api/v1`
+  routes, and serves the website directory for other paths with a single-page
+  app fallback and path traversal checks. Passwords use PBKDF2-HMAC-SHA256 with
+  random salts; API tokens are random and stored as SHA-256 hashes. The CLI and
+  website are two clients of the same API.
+- **CLI package layer** (`morrow-cli`: `registry.rs`, `pkg.rs`): resolves
+  dependencies from path, git or registry sources; maintains `morrow.lock` and
+  the project cache `.morrow/packages/`; reuses a shared cache under the user
+  cache directory; supports `--offline`; and implements accounts, publishing,
+  signatures, search and reports. Registry and git dependencies are verified
+  against the lockfile hash/commit. Path dependencies are rebuilt from source.
+- **Toolchains** (`morrow-cli`: `toolchain.rs`): a `toolchain.toml` declares
+  components (`compiler`, `vm`, `linker`, `assembler`, `sdk`), each implemented
+  in Morrow, as a native executable or as a script. Selection is explicit
+  (`--toolchain`) or by project pin (`[toolchain] use`). Every component run
+  requires the `execute` permission and a matching project grant. A nested
+  `morrow build` or `morrow run` sees `MORROW_TOOLCHAIN_ACTIVE` and does not
+  auto-select the pinned toolchain again, which prevents wrapper compilers from
+  recursing.
+- **Website** (`website/`): static HTML/CSS/JavaScript. Documentation and API
+  data are generated into `website/data/*.json` by `tools/build_website.py`;
+  package, account and community pages call `/api/v1`; downloads call the
+  GitHub Releases API and read `release-metadata.json` and `SHA256SUMS` assets.
+  No release data is duplicated in the repository.
+- **Release automation** (`.github/workflows/`): CI builds and tests Linux,
+  macOS and Windows; the release workflow validates the tag against
+  `Cargo.toml` and `CHANGELOG.md`, builds native binaries per platform, runs
+  smoke tests, writes `SHA256SUMS` and `release-metadata.json`, and publishes a
+  GitHub Release.
+
+Known architectural limits: dependency resolution is one level deep, the
+registry is a single-process file store without TLS termination, and packaged
+Morrow libraries cannot be imported by the checker yet.
 
 ## CLI
 

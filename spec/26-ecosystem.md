@@ -1,8 +1,11 @@
 # 26 — Ecosystem: packages, headers, plugins and registries
 
 Status: **normative** for the `.mpk` container, package manifests, dependency
-representations, generated headers and the external-command plugin contract;
-**design** for hosted registries, signatures and editor integration.
+representations, generated headers, the external-command plugin contract,
+semantic versioning, package signatures, toolchains and the registry API;
+**design** for hosted public services and editor integration. See §26.12 for
+the v0.5 implementation status; some older rules below are marked by the
+update in that section.
 
 This chapter resolves a conflict in older text: [15 §15.12](15-tooling.md#1512-what-the-toolchain-refuses-to-be)
 said there was no plugin system. That rule is replaced by the bounded
@@ -304,13 +307,13 @@ CLI checks declarations, the OS is responsible for enforcement.
 
 ## 26.7 Registry and publishing
 
-The client implements a **local registry**: a directory of immutable `.mpk`
-files. This is enough for offline development, CI and private mirrors.
+The client supports a **local registry** (a directory of immutable `.mpk`
+files) and **HTTP(S) registries** with the `/api/v1` API described in §26.12.
 
 ```text
 morrow publish . --registry ./registry
-morrow search graphics --registry ./registry
-morrow add graphics --registry ./registry
+morrow search graphics --registry https://registry.example.org
+morrow add graphics --registry https://registry.example.org
 ```
 
 Rules:
@@ -319,24 +322,26 @@ Rules:
   same version is refused.
 - **R-2.** `morrow publish --dry-run` builds and verifies the package without
   writing to a registry.
-- **R-3.** A hosted official registry, accounts, ownership, yanking, a
-  transparency log, hosted search and network fetching are **not implemented in
-  this client**. They are design requirements below, not current features.
-- **R-4.** A future registry must use the same `.mpk` bytes and the same package
+- **R-3.** Accounts, tokens, ownership, yanking with a reason, private packages,
+  reports and network fetching are implemented in `morrow-registry` and in the
+  hosted Worker (`hosting/`). A transparency log and a vulnerability database
+  are design requirements, not current features.
+- **R-4.** Every registry must use the same `.mpk` bytes and the same package
   manifest. It must not become a second package format.
-- **R-5.** Signatures are reserved by the header flags. No signature is produced
-  or verified today; integrity is SHA-256 only. A signature design must sign the
-  package hash and record the signer identity outside the archive so signatures
-  do not change entry hashes.
+- **R-5.** Signatures are detached `morrow-signature-v1` records over format,
+  name, version and archive SHA-256 (see §26.12). The archive header flags stay
+  reserved; signatures never change entry hashes.
 
-Hosted registry design (not current implementation):
+Registry rules:
 
-- immutable versions and yanking with a reason;
-- SHA-256 content addressing, a lockfile with hashes, and reproducible builds;
-- signatures over the package hash, with a transparency log;
-- separate public, private and third-party namespaces; dependency confusion is
-  prevented by making the registry part of package identity;
-- vulnerability and capability auditing with machine-readable output;
+- immutable versions and yanking with a reason (implemented);
+- SHA-256 content addressing, a lockfile with hashes, and reproducible builds
+  (implemented);
+- signatures over the archive SHA-256 (implemented); a transparency log is not;
+- public, private and organization-owned packages (implemented); dependency
+  confusion is limited by making the registry part of package identity, while
+  third-party namespaces remain design work;
+- capability auditing and a vulnerability database are still design work;
 - source packages and compiled `.mpk` packages distributed separately, never
   bundled into the compiler by default.
 
@@ -380,17 +385,76 @@ not make them executable.
   compiler source, or unused toolchains.
 - Deterministic: sorted entries, no timestamps, fixed-width integers.
 
+## 26.12 Implementation status in v0.5
+
+This section records which parts of this chapter the reference toolchain
+implements now. Where it conflicts with older design text above, this section
+describes the shipped behavior.
+
+Implemented and tested:
+
+- `.mpk` format 1.0 with deterministic output, SHA-256 hashes, DEFLATE, content
+  deduplication, lazy entries and safe extraction (`morrow-package`).
+- All four package kinds, repository metadata (`authors`, `keywords`,
+  `categories`, `homepage`, `repository`, `documentation`, `private`) and
+  semantic version validation.
+- `morrow pkg` commands for add, remove, install, update, tree, search, info,
+  download, publish, verify, keygen, sign, yank, owners, report, register,
+  login, logout, whoami and token management. Top-level aliases remain.
+- Dependencies from path, git (`rev`, `tag`, `branch`) and registry sources;
+  `morrow.lock` with archive SHA-256 and git commit pins; a shared cache and
+  `--offline` installation. Resolution covers the root manifest's direct
+  dependencies; transitive dependencies are recorded in package metadata but
+  not installed automatically.
+- Ed25519 detached signatures (`morrow-signature-v1`) over format, name,
+  version and archive SHA-256. The registry verifies and returns signatures;
+  installation verifies archive hashes and registry signatures.
+- A self-hosted HTTP registry (`morrow-registry`, `morrow registry serve`) with
+  `/api/v1` for accounts, tokens, organizations, packages, search, downloads,
+  owners, yanking, reports and toolchain metadata. Passwords use
+  PBKDF2-HMAC-SHA256, tokens are stored hashed, versions are immutable, and
+  private packages require an authorized token.
+- Declarative toolchains (`toolchain.toml`): kinds `morrow`, `native`, `script`
+  and `hybrid`; compiler, VM, linker, assembler and SDK declarations; host and
+  target checks; `execute` plus project `[toolchain] grant` enforcement;
+  project pins; install from directory, `.mpk` or registry package name.
+  Compilers follow `<source> -o <output> --target <target>`; VMs follow
+  `<image.mbc> [program args...]`.
+- External-command plugins (`plugin.toml`, API version 1, `[plugins] grant`,
+  no execution on install).
+- The static website in `website/` and generated documentation/API data.
+- A hosted website and registry API on FreeBuff Sites (`hosting/` Worker with
+  D1 metadata and R2 archives) at <https://morrow-mp0kh0.freebuff.site>. It
+  implements the same `/api/v1` routes as `morrow-registry`; Node tests cover
+  the `.mpk` reader, signatures and the full HTTP API.
+
+Still design or not implemented:
+
+- A managed registry service beyond the FreeBuff Sites deployment: custom
+  domains, email delivery, a vulnerability database and transparency logs.
+- Registry-side vulnerability scanning. The self-hosted server has no built-in
+  TLS termination or CDN; run it behind a TLS proxy.
+- Compiler import of `.mh` headers or `.mpk` libraries; FFI and native-library
+  binding generation.
+- Build scripts/code generators from packages, and OS sandboxing for plugins or
+  toolchains. Permission checks are CLI policy, not an OS sandbox.
+- Full multi-version semver graph solving (one version per dependency name in a
+  project) and transitive installation of dependencies.
+
+
 ## 26.11 What is not implemented
 
-- Hosted registry, accounts, publishing over the network, yanking.
-- Package signatures, provenance and transparency logs.
+- A managed registry service beyond the FreeBuff Sites deployment (custom
+  domains, email delivery, a vulnerability database).
+- Provenance and transparency logs.
 - OS sandboxing for plugins or build scripts.
-- Compiler import of `.mh` headers; LSP/DAP consumption.
+- Compiler import of `.mh` headers or `.mpk` libraries; DAP consumption.
 - C interoperability (`extern`) and native-library binding generation.
 - Build scripts and code generators from packages.
 - Full semver graph solving with multiple major versions.
 - Package extraction to a directory as a first-class command (the library
   exposes extracted reads; the CLI builds and inspects archives).
 
-These limits are repeated in `IMPLEMENTATION_STATUS.md`. Commands that need a
-hosted service fail with a clear message instead of pretending to succeed.
+These limits are repeated in `IMPLEMENTATION_STATUS.md`. Commands that need an
+unimplemented feature fail with a clear message instead of pretending to
+succeed.

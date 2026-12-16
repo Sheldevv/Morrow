@@ -1,0 +1,204 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Determine and validate release
+    runs-on: ubuntu-24.04
+    outputs:
+      release: ${{ steps.meta.outputs.release }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate tag, version and changelog
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag="${GITHUB_REF_NAME}"
+            python3 tools/check_release.py --tag "$tag"
+            release=true
+          else
+            version="$(python3 - <<'PY'
+            import tomllib
+            from pathlib import Path
+            data = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
+            print(data["workspace"]["package"]["version"])
+            PY
+            )"
+            tag="v${version}"
+            if git rev-parse -q --verify "refs/tags/${tag}" > /dev/null || git ls-remote --exit-code --tags origin "refs/tags/${tag}" > /dev/null 2>&1; then
+              echo "Tag ${tag} already exists; this push does not create a release."
+              release=false
+            else
+              python3 tools/check_release.py --tag "$tag"
+              release=true
+            fi
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "release=${release}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.platform }}-${{ matrix.arch }}
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux
+            arch: x86_64
+            full_tests: true
+          - runner: ubuntu-24.04-arm
+            platform: linux
+            arch: aarch64
+            full_tests: false
+          - runner: macos-15-intel
+            platform: macos
+            arch: x86_64
+            full_tests: false
+          - runner: macos-15
+            platform: macos
+            arch: aarch64
+            full_tests: false
+          - runner: windows-latest
+            platform: windows
+            arch: x86_64
+            full_tests: false
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run full test suite (Linux x86_64)
+        if: matrix.full_tests
+        run: |
+          cargo test --workspace --locked
+          python3 tools/check_spec.py
+          python3 tools/check_examples.py --historical
+      - name: Build release binaries
+        run: cargo build --release --workspace --locked --bins
+      - name: Smoke test release binaries (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./target/release/morrow --version
+          ./target/release/morrowvm --version
+          smoke="$RUNNER_TEMP/smoke"
+          mkdir -p "$smoke"
+          cat > "$smoke/main.morrow" <<'MORROW'
+          fn main() {
+              print("smoke ok")
+          }
+          MORROW
+          ./target/release/morrow run "$smoke/main.morrow" > "$smoke/run.txt"
+          grep -q "smoke ok" "$smoke/run.txt"
+          ./target/release/morrow build "$smoke/main.morrow" --bytecode -o "$smoke/main.mbc"
+          ./target/release/morrowvm "$smoke/main.mbc" > "$smoke/vm.txt"
+          grep -q "smoke ok" "$smoke/vm.txt"
+          ./target/release/morrow build "$smoke/main.morrow" --fused -o "$smoke/fused"
+          "$smoke/fused" > "$smoke/fused.txt"
+          grep -q "smoke ok" "$smoke/fused.txt"
+      - name: Smoke test release binaries (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\target\release\morrow.exe --version
+          .\target\release\morrowvm.exe --version
+          $smoke = Join-Path $env:RUNNER_TEMP "smoke"
+          New-Item -ItemType Directory -Force -Path $smoke | Out-Null
+          @'
+          fn main() {
+              print("smoke ok")
+          }
+          '@ | Set-Content -Path (Join-Path $smoke "main.morrow") -Encoding ascii
+          & .\target\release\morrow.exe run (Join-Path $smoke "main.morrow") | Set-Content -Path (Join-Path $smoke "run.txt")
+          if (-not (Select-String -Path (Join-Path $smoke "run.txt") -Pattern "smoke ok" -Quiet)) { throw "interpreter smoke test failed" }
+          & .\target\release\morrow.exe build (Join-Path $smoke "main.morrow") --bytecode -o (Join-Path $smoke "main.mbc")
+          & .\target\release\morrowvm.exe (Join-Path $smoke "main.mbc") | Set-Content -Path (Join-Path $smoke "vm.txt")
+          if (-not (Select-String -Path (Join-Path $smoke "vm.txt") -Pattern "smoke ok" -Quiet)) { throw "VM smoke test failed" }
+          & .\target\release\morrow.exe build (Join-Path $smoke "main.morrow") --fused -o (Join-Path $smoke "fused.exe")
+          & (Join-Path $smoke "fused.exe") | Set-Content -Path (Join-Path $smoke "fused.txt")
+          if (-not (Select-String -Path (Join-Path $smoke "fused.txt") -Pattern "smoke ok" -Quiet)) { throw "fused smoke test failed" }
+      - name: Package release archives (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          platform="${{ matrix.platform }}"
+          arch="${{ matrix.arch }}"
+          stage="$RUNNER_TEMP/stage"
+          rm -rf "$stage"
+          mkdir -p "$stage/morrow-$platform-$arch" "$stage/morrowvm-$platform-$arch" dist
+          cp target/release/morrow target/release/morrowvm target/release/morrow-lsp README.md LICENSE "$stage/morrow-$platform-$arch/"
+          cp target/release/morrowvm README.md LICENSE "$stage/morrowvm-$platform-$arch/"
+          tar -czf "dist/morrow-$platform-$arch.tar.gz" -C "$stage" "morrow-$platform-$arch"
+          tar -czf "dist/morrowvm-$platform-$arch.tar.gz" -C "$stage" "morrowvm-$platform-$arch"
+      - name: Package release archives (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $platform = "${{ matrix.platform }}"
+          $arch = "${{ matrix.arch }}"
+          $stage = Join-Path $env:RUNNER_TEMP "stage"
+          $cli = Join-Path $stage "morrow-$platform-$arch"
+          $vm = Join-Path $stage "morrowvm-$platform-$arch"
+          New-Item -ItemType Directory -Force -Path $cli, $vm, dist | Out-Null
+          Copy-Item target/release/morrow.exe, target/release/morrowvm.exe, target/release/morrow-lsp.exe, README.md, LICENSE $cli
+          Copy-Item target/release/morrowvm.exe, README.md, LICENSE $vm
+          Compress-Archive -Path $cli -DestinationPath "dist/morrow-$platform-$arch.zip" -Force
+          Compress-Archive -Path $vm -DestinationPath "dist/morrowvm-$platform-$arch.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Generate checksums and release metadata
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 tools/check_release.py --tag "$TAG" --write-notes release-notes.md
+          python3 tools/build_release_metadata.py --dist dist --tag "$TAG" --version "$VERSION" --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          cat dist/release-metadata.json
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Morrow ${{ needs.prepare.outputs.tag }}
+          body_path: release-notes.md
+          files: |
+            dist/*
+          fail_on_unmatched_files: true

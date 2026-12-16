@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Morrow is a small statically typed language with capabilities, portable bytecode, native compilation and a unified package, toolchain and registry ecosystem.">
+    <meta name="theme-color" content="#0b1220">
+    <title>Morrow — the language, packages and tools</title>
+    <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="assets/style.css">
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="#/" aria-label="Morrow home">
+          <img src="assets/logo.svg" alt="" width="28" height="28">
+          <span>Morrow</span>
+        </a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-label="Open menu" aria-expanded="false">Menu</button>
+        <nav class="site-nav" id="site-nav" aria-label="Main navigation">
+          <a href="#/" data-route="home">Home</a>
+          <a href="#/playground" data-route="playground">Playground</a>
+          <a href="#/docs" data-route="docs">Docs</a>
+          <a href="#/packages" data-route="packages">Packages</a>
+          <a href="#/downloads" data-route="downloads">Downloads</a>
+          <a href="#/community" data-route="community">Community</a>
+          <a href="#/account" data-route="account" id="nav-account">Sign in</a>
+        </nav>
+        <a class="registry-pill" id="registry-status" href="#/packages" title="Package registry status">
+          <span class="dot"></span><span id="registry-status-text">Checking registry</span>
+        </a>
+      </div>
+    </header>
+
+    <main id="main" class="app" tabindex="-1">
+      <noscript>
+        <div class="notice">The Morrow website needs JavaScript for documentation search, packages and downloads.</div>
+      </noscript>
+    </main>
+
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <div>
+          <a class="brand" href="#/"><img src="assets/logo.svg" alt="" width="22" height="22"><span>Morrow</span></a>
+          <p class="muted">One language, four execution models, one package format.</p>
+        </div>
+        <div class="footer-links">
+          <a href="#/docs/overview">Documentation</a>
+          <a href="#/playground">Playground</a>
+          <a href="#/packages">Packages</a>
+          <a href="#/downloads">Downloads</a>
+          <a href="#/docs/spec/26-ecosystem">Ecosystem specification</a>
+          <a href="https://github.com/Sheldevv/Morrow" rel="noopener">GitHub</a>
+        </div>
+      </div>
+    </footer>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <script src="assets/app.js" defer></script>
+  </body>
+</html>

@@ -4,7 +4,7 @@
 //! dependencies, a local registry directory (`MORROW_REGISTRY`) and local
 //! publishing are real; commands that need a hosted registry fail clearly.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -35,7 +35,7 @@ fn option_value(args: &[String], index: &mut usize, flag: &str) -> Result<String
         .ok_or_else(|| format!("{flag} needs a value"))
 }
 
-fn project_root(argument: Option<&str>) -> Result<PathBuf, String> {
+pub(crate) fn project_root(argument: Option<&str>) -> Result<PathBuf, String> {
     let root = PathBuf::from(argument.unwrap_or("."));
     if !root.is_dir() {
         return Err(format!("`{}` is not a directory", root.display()));
@@ -43,16 +43,16 @@ fn project_root(argument: Option<&str>) -> Result<PathBuf, String> {
     Ok(root)
 }
 
-fn manifest_path(root: &Path) -> PathBuf {
+pub(crate) fn manifest_path(root: &Path) -> PathBuf {
     root.join(MANIFEST_FILE)
 }
 
-fn load_manifest(root: &Path) -> Result<PackageManifest, String> {
+pub(crate) fn load_manifest(root: &Path) -> Result<PackageManifest, String> {
     PackageManifest::load(&manifest_path(root))
         .map_err(|error| format!("cannot load `{}`: {error}", manifest_path(root).display()))
 }
 
-fn source_path(root: &Path, kind: ProjectType) -> Option<PathBuf> {
+pub(crate) fn source_path(root: &Path, kind: ProjectType) -> Option<PathBuf> {
     let candidates: &[&str] = match kind {
         ProjectType::Application => &["src/main.morrow", "main.morrow"],
         ProjectType::Library => &["src/lib.morrow", "src/main.morrow", "lib.morrow"],
@@ -111,7 +111,7 @@ pub fn command_package(arguments: &[String]) -> ExitCode {
 
 /// Build a package from a project. The output path defaults to
 /// `<name>-<version>.mpk` in the project root.
-fn build_project_package(
+pub(crate) fn build_project_package(
     root: &Path,
     output: Option<&Path>,
     store: bool,
@@ -207,11 +207,17 @@ fn build_project_package_inner(
             add_tree(&mut builder, root, &path, directory)?;
         }
     }
+    if manifest.package.kind == ProjectType::Toolchain {
+        // A toolchain package carries its manifest, Morrow component sources
+        // and any SDK or helper files next to them.
+        add_tree(&mut builder, root, root, "")?;
+    }
     for file in [
         "README.md",
         "LICENSE",
         "LICENSE.md",
         "plugin.toml",
+        "toolchain.toml",
         "morrow.lock",
     ] {
         let path = root.join(file);
@@ -245,9 +251,10 @@ fn build_project_package_inner(
     }
 
     let metadata = format!(
-        "format = \"mpk-{}.{}\"\ntool = \"morrow 0.4.0\"\nname = \"{}\"\nversion = \"{}\"\nkind = \"{}\"\n",
+        "format = \"mpk-{}.{}\"\ntool = \"morrow {}\"\nname = \"{}\"\nversion = \"{}\"\nkind = \"{}\"\n",
         morrow_package::FORMAT_MAJOR,
         morrow_package::FORMAT_MINOR,
+        env!("CARGO_PKG_VERSION"),
         manifest.package.name,
         manifest.package.version,
         manifest.package.kind
@@ -290,8 +297,16 @@ fn add_tree(
         let metadata = std::fs::symlink_metadata(&path)
             .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
         if metadata.is_dir() {
-            add_tree(builder, root, &path, &format!("{prefix}/{name}"))?;
+            let child_prefix = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            add_tree(builder, root, &path, &child_prefix)?;
         } else if metadata.is_file() {
+            if name.ends_with(".mpk") {
+                continue;
+            }
             let relative = path
                 .strip_prefix(root)
                 .map_err(|_| format!("`{}` is outside the project", path.display()))?
@@ -305,7 +320,7 @@ fn add_tree(
     Ok(())
 }
 
-fn resolve_dependency(
+pub(crate) fn resolve_dependency(
     root: &Path,
     name: &str,
     spec: &DependencySpec,
@@ -323,6 +338,9 @@ fn resolve_dependency(
                 .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
             let reader = PackageReader::from_bytes(bytes.clone())
                 .map_err(|error| format!("dependency `{name}`: {error}"))?;
+            reader
+                .validate()
+                .map_err(|error| format!("dependency `{name}` failed verification: {error}"))?;
             return Ok((bytes, reader.manifest().clone()));
         }
         if path.is_dir() {
@@ -344,27 +362,8 @@ fn resolve_dependency(
             path.display()
         ));
     }
-    let registry = spec
-        .registry
-        .as_deref()
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("MORROW_REGISTRY").map(PathBuf::from));
-    if let Some(registry) = registry {
-        let found = find_registry_package(&registry, name, spec.version.as_deref())?;
-        let bytes = std::fs::read(&found)
-            .map_err(|error| format!("cannot read `{}`: {error}", found.display()))?;
-        let reader = PackageReader::from_bytes(bytes.clone())
-            .map_err(|error| format!("dependency `{name}`: {error}"))?;
-        return Ok((bytes, reader.manifest().clone()));
-    }
-    if spec.git.is_some() {
-        return Err(format!(
-            "dependency `{name}` uses git, which this client does not fetch; clone it and use a path dependency"
-        ));
-    }
-    Err(format!(
-        "dependency `{name}` has no local path and no registry is configured; set MORROW_REGISTRY or use a path dependency"
-    ))
+    let resolved = crate::registry::resolve_remote_dependency(root, name, spec, None, None, false)?;
+    Ok((resolved.bytes, resolved.manifest))
 }
 
 fn dependency_temp(name: &str) -> PathBuf {
@@ -376,89 +375,6 @@ fn dependency_temp(name: &str) -> PathBuf {
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::SeqCst)
     ))
-}
-
-fn parse_version(text: &str) -> (u64, u64, u64) {
-    let mut parts = text
-        .trim_start_matches(|character: char| !character.is_ascii_digit())
-        .split(|character: char| !character.is_ascii_digit())
-        .filter(|part| !part.is_empty());
-    let major = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
-    let minor = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
-    let patch = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
-    (major, minor, patch)
-}
-
-fn version_satisfies(version: &str, requirement: Option<&str>) -> bool {
-    let Some(requirement) = requirement else {
-        return true;
-    };
-    let requirement = requirement.trim();
-    if requirement.is_empty() || requirement == "*" {
-        return true;
-    }
-    let operator = requirement
-        .chars()
-        .next()
-        .filter(|ch| matches!(ch, '^' | '~' | '='));
-    let body = requirement.trim_start_matches(['^', '~', '=']);
-    let wanted = parse_version(body);
-    let found = parse_version(version);
-    let parts = body.matches('.').count();
-    if operator == Some('=') || (operator.is_none() && parts >= 2) {
-        return found == wanted;
-    }
-    match operator {
-        Some('^') if wanted.0 > 0 => found >= wanted && found.0 == wanted.0,
-        Some('^') if wanted.1 > 0 => found >= wanted && found.0 == wanted.0 && found.1 == wanted.1,
-        Some('^') => found == wanted,
-        Some('~') if parts >= 2 => found >= wanted && found.0 == wanted.0 && found.1 == wanted.1,
-        Some('~') => found >= wanted && found.0 == wanted.0,
-        _ if parts == 1 => found.0 == wanted.0 && found.1 == wanted.1,
-        _ if parts >= 2 => found == wanted,
-        _ => found.0 == wanted.0,
-    }
-}
-
-fn find_registry_package(
-    registry: &Path,
-    name: &str,
-    requirement: Option<&str>,
-) -> Result<PathBuf, String> {
-    if !registry.is_dir() {
-        return Err(format!(
-            "registry `{}` is not a directory",
-            registry.display()
-        ));
-    }
-    let mut candidates = Vec::new();
-    for entry in std::fs::read_dir(registry)
-        .map_err(|error| format!("cannot read registry `{}`: {error}", registry.display()))?
-    {
-        let entry = entry.map_err(|error| error.to_string())?;
-        let path = entry.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("mpk") {
-            continue;
-        }
-        let Ok(reader) = PackageReader::open(&path) else {
-            continue;
-        };
-        let package = reader.package_info();
-        if package.name == name && version_satisfies(&package.version, requirement) {
-            candidates.push((
-                parse_version(&package.version),
-                package.version.clone(),
-                path,
-            ));
-        }
-    }
-    candidates.sort();
-    candidates.pop().map(|(_, _, path)| path).ok_or_else(|| {
-        format!(
-            "no package `{name}` matches {requirement:?} in `{}`",
-            registry.display()
-        )
-    })
 }
 
 pub fn command_inspect(arguments: &[String]) -> ExitCode {
@@ -518,480 +434,6 @@ pub fn command_inspect(arguments: &[String]) -> ExitCode {
                 println!("  {path}\t{}\t{}", meta.original_len, meta.method.as_str());
             }
         }
-    }
-    ExitCode::SUCCESS
-}
-
-pub fn command_add(arguments: &[String]) -> ExitCode {
-    let mut dev = false;
-    let mut path = None;
-    let mut registry = None;
-    let mut version = None;
-    let mut name = None;
-    let mut index = 0;
-    while index < arguments.len() {
-        match arguments[index].as_str() {
-            "--dev" => dev = true,
-            "--path" => match option_value(arguments, &mut index, "--path") {
-                Ok(value) => path = Some(value),
-                Err(error) => return usage("add", error),
-            },
-            "--registry" => match option_value(arguments, &mut index, "--registry") {
-                Ok(value) => registry = Some(PathBuf::from(value)),
-                Err(error) => return usage("add", error),
-            },
-            "--version" => match option_value(arguments, &mut index, "--version") {
-                Ok(value) => version = Some(value),
-                Err(error) => return usage("add", error),
-            },
-            other if other.starts_with('-') => {
-                return usage("add", format!("unknown option `{other}`"))
-            }
-            value => {
-                if name.is_some() {
-                    return usage("add", "pass one package name");
-                }
-                name = Some(value.to_string());
-            }
-        }
-        index += 1;
-    }
-    let root = match project_root(None) {
-        Ok(root) => root,
-        Err(error) => return usage("add", error),
-    };
-    let mut manifest = match load_manifest(&root) {
-        Ok(manifest) => manifest,
-        Err(error) => return fail("add", error),
-    };
-    let (dependency_name, spec) = if let Some(path) = path {
-        let directory = PathBuf::from(&path);
-        let dependency_manifest = if directory.is_dir() {
-            match load_manifest(&directory) {
-                Ok(manifest) => manifest,
-                Err(error) => return fail("add", error),
-            }
-        } else {
-            match PackageReader::open(&directory) {
-                Ok(reader) => reader.manifest().clone(),
-                Err(error) => return fail("add", error),
-            }
-        };
-        (
-            dependency_manifest.package.name.clone(),
-            DependencySpec {
-                path: Some(directory),
-                version: None,
-                ..DependencySpec::default()
-            },
-        )
-    } else {
-        let Some(name) = name else {
-            return usage("add", "need a package name or --path DIR");
-        };
-        let registry = registry.or_else(|| std::env::var_os("MORROW_REGISTRY").map(PathBuf::from));
-        let Some(registry) = registry else {
-            return fail(
-                "add",
-                "no registry configured; use `--path DIR`, `--registry DIR`, or set MORROW_REGISTRY",
-            );
-        };
-        let found = match find_registry_package(&registry, &name, version.as_deref()) {
-            Ok(found) => found,
-            Err(error) => return fail("add", error),
-        };
-        let reader = match PackageReader::open(&found) {
-            Ok(reader) => reader,
-            Err(error) => return fail("add", error),
-        };
-        let resolved = reader.package_info().version.clone();
-        (
-            name,
-            DependencySpec {
-                // A normal `add` allows compatible updates. An explicit
-                // `--version` is stored exactly as the user wrote it.
-                version: Some(version.unwrap_or_else(|| format!("^{resolved}"))),
-                registry: Some(registry.to_string_lossy().to_string()),
-                ..DependencySpec::default()
-            },
-        )
-    };
-    if let Err(error) = manifest.set_dependency(&dependency_name, spec, dev) {
-        return fail("add", error);
-    }
-    if let Err(error) = std::fs::write(
-        manifest_path(&root),
-        manifest.to_toml_string().unwrap_or_default(),
-    ) {
-        return fail("add", format!("cannot write manifest: {error}"));
-    }
-    println!(
-        "added {} {} `{}`",
-        if dev {
-            "development dependency"
-        } else {
-            "dependency"
-        },
-        if dev { "(dev)" } else { "" },
-        dependency_name
-    );
-    ExitCode::SUCCESS
-}
-
-pub fn command_remove(arguments: &[String]) -> ExitCode {
-    let mut dev = false;
-    let mut name = None;
-    for argument in arguments {
-        match argument.as_str() {
-            "--dev" => dev = true,
-            other if other.starts_with('-') => {
-                return usage("remove", format!("unknown option `{other}`"))
-            }
-            value => {
-                if name.is_some() {
-                    return usage("remove", "pass one package name");
-                }
-                name = Some(value.to_string());
-            }
-        }
-    }
-    let Some(name) = name else {
-        return usage("remove", "need a package name");
-    };
-    let root = match project_root(None) {
-        Ok(root) => root,
-        Err(error) => return usage("remove", error),
-    };
-    let mut manifest = match load_manifest(&root) {
-        Ok(manifest) => manifest,
-        Err(error) => return fail("remove", error),
-    };
-    if !manifest.remove_dependency(&name, dev) {
-        return fail("remove", format!("`{name}` is not a dependency"));
-    }
-    if let Err(error) = std::fs::write(
-        manifest_path(&root),
-        manifest.to_toml_string().unwrap_or_default(),
-    ) {
-        return fail("remove", format!("cannot write manifest: {error}"));
-    }
-    println!("removed dependency `{name}`");
-    ExitCode::SUCCESS
-}
-
-pub fn command_install(arguments: &[String]) -> ExitCode {
-    let mut root = None;
-    for argument in arguments {
-        if argument.starts_with('-') {
-            return usage("install", format!("unknown option `{argument}`"));
-        }
-        if root.is_some() {
-            return usage("install", "pass one project directory");
-        }
-        root = Some(argument.to_string());
-    }
-    let root = match project_root(root.as_deref()) {
-        Ok(root) => root,
-        Err(error) => return usage("install", error),
-    };
-    let manifest = match load_manifest(&root) {
-        Ok(manifest) => manifest,
-        Err(error) => return fail("install", error),
-    };
-    let cache = root.join(".morrow/packages");
-    if let Err(error) = std::fs::create_dir_all(&cache) {
-        return fail("install", format!("cannot create cache: {error}"));
-    }
-    let locked = match read_lockfile(&root.join("morrow.lock")) {
-        Ok(locked) => locked,
-        Err(error) => return fail("install", error),
-    };
-    let mut lock = String::from("version = 1\n");
-    let mut seen = BTreeSet::new();
-    for (name, spec) in &manifest.dependencies {
-        // A lockfile pins registry packages. Path dependencies stay live so a
-        // local edit takes effect without editing the lockfile by hand.
-        let mut resolve_spec = spec.clone();
-        let mut expected_hash = None;
-        if spec.path.is_none() {
-            if let Some(entry) = locked.get(name) {
-                if version_satisfies(&entry.version, spec.version.as_deref()) {
-                    resolve_spec.version = Some(format!("={}", entry.version));
-                    expected_hash = Some(entry.sha256.clone());
-                }
-            }
-        }
-        let (bytes, dependency_manifest) =
-            match resolve_dependency(&root, name, &resolve_spec, 0, &mut seen) {
-                Ok(value) => value,
-                Err(error) => return fail("install", error),
-            };
-        let path = cache.join(format!("{name}.mpk"));
-        if let Err(error) = std::fs::write(&path, &bytes) {
-            return fail("install", format!("cannot cache `{name}`: {error}"));
-        }
-        let reader = match PackageReader::open(&path) {
-            Ok(reader) => reader,
-            Err(error) => return fail("install", error),
-        };
-        if let Err(error) = reader.validate() {
-            return fail("install", error);
-        }
-        if let Some(expected) = expected_hash {
-            if reader.package_hash_hex() != expected {
-                return fail(
-                    "install",
-                    format!(
-                        "locked package `{name}` has a different hash; delete morrow.lock or run `morrow update`"
-                    ),
-                );
-            }
-        }
-        lock.push_str(&format!(
-            "\n[[package]]\nname = \"{}\"\nversion = \"{}\"\nsource = \"{}\"\nsha256 = \"{}\"\n",
-            name,
-            dependency_manifest.package.version,
-            spec.path
-                .as_ref()
-                .map(|path| path.display().to_string())
-                .or_else(|| spec.registry.clone())
-                .unwrap_or_else(|| "registry".into()),
-            reader.package_hash_hex()
-        ));
-        println!("cached `{name}` {}", dependency_manifest.package.version);
-    }
-    if let Err(error) = std::fs::write(root.join("morrow.lock"), lock) {
-        return fail("install", format!("cannot write lockfile: {error}"));
-    }
-    println!("wrote morrow.lock");
-    ExitCode::SUCCESS
-}
-
-#[derive(Clone)]
-struct LockEntry {
-    version: String,
-    sha256: String,
-}
-
-fn unquote(value: &str) -> Option<String> {
-    value
-        .strip_prefix('"')
-        .and_then(|value| value.strip_suffix('"'))
-        .map(str::to_string)
-}
-
-/// Read the small, controlled lockfile format without a TOML dependency.
-/// Unknown keys are ignored; a malformed known key is an error so a damaged
-/// lock cannot silently turn into a fresh resolve.
-fn read_lockfile(path: &Path) -> Result<BTreeMap<String, LockEntry>, String> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(error) => return Err(format!("cannot read `{}`: {error}", path.display())),
-    };
-    let mut entries = BTreeMap::new();
-    let mut name = None;
-    let mut version = None;
-    let mut sha256 = None;
-    let flush = |entries: &mut BTreeMap<String, LockEntry>,
-                 name: &mut Option<String>,
-                 version: &mut Option<String>,
-                 sha256: &mut Option<String>|
-     -> Result<(), String> {
-        let Some(current_name) = name.take() else {
-            version.take();
-            sha256.take();
-            return Ok(());
-        };
-        let Some(current_version) = version.take() else {
-            return Err(format!("lockfile entry `{current_name}` has no version"));
-        };
-        let Some(current_sha) = sha256.take() else {
-            return Err(format!("lockfile entry `{current_name}` has no sha256"));
-        };
-        entries.insert(
-            current_name,
-            LockEntry {
-                version: current_version,
-                sha256: current_sha,
-            },
-        );
-        Ok(())
-    };
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line == "version = 1" {
-            continue;
-        }
-        if line == "[[package]]" {
-            flush(&mut entries, &mut name, &mut version, &mut sha256)?;
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let value = unquote(value.trim())
-            .ok_or_else(|| format!("lockfile has a malformed value for `{key}`"))?;
-        match key.trim() {
-            "name" => name = Some(value),
-            "version" => version = Some(value),
-            "sha256" => sha256 = Some(value),
-            _ => {}
-        }
-    }
-    flush(&mut entries, &mut name, &mut version, &mut sha256)?;
-    Ok(entries)
-}
-
-pub fn command_publish(arguments: &[String]) -> ExitCode {
-    let mut root = None;
-    let mut dry_run = false;
-    let mut registry = None;
-    let mut index = 0;
-    while index < arguments.len() {
-        match arguments[index].as_str() {
-            "--dry-run" => dry_run = true,
-            "--registry" => match option_value(arguments, &mut index, "--registry") {
-                Ok(value) => registry = Some(PathBuf::from(value)),
-                Err(error) => return usage("publish", error),
-            },
-            other if other.starts_with('-') => {
-                return usage("publish", format!("unknown option `{other}`"))
-            }
-            value => {
-                if root.is_some() {
-                    return usage("publish", "pass one project directory");
-                }
-                root = Some(value.to_string());
-            }
-        }
-        index += 1;
-    }
-    let root = match project_root(root.as_deref()) {
-        Ok(root) => root,
-        Err(error) => return usage("publish", error),
-    };
-    let temp = root.join(".morrow/publish.mpk");
-    if let Some(parent) = temp.parent() {
-        if let Err(error) = std::fs::create_dir_all(parent) {
-            return fail("publish", format!("cannot create build directory: {error}"));
-        }
-    }
-    let (built, report) =
-        match build_project_package(&root, Some(&temp), false, 0, &mut BTreeSet::new()) {
-            Ok(value) => value,
-            Err(error) => return fail("publish", error),
-        };
-    let manifest = match load_manifest(&root) {
-        Ok(manifest) => manifest,
-        Err(error) => return fail("publish", error),
-    };
-    println!(
-        "validated `{}` {}: {} entries, sha256 {}",
-        manifest.package.name, manifest.package.version, report.entries, report.package_hash_hex
-    );
-    if dry_run {
-        let _ = std::fs::remove_file(&built);
-        println!("dry run: nothing was published");
-        return ExitCode::SUCCESS;
-    }
-    let registry = registry.or_else(|| std::env::var_os("MORROW_REGISTRY").map(PathBuf::from));
-    let Some(registry) = registry else {
-        let _ = std::fs::remove_file(&built);
-        return fail(
-            "publish",
-            "the hosted Morrow registry is not implemented in this client; set MORROW_REGISTRY or use --registry for a local registry",
-        );
-    };
-    if let Err(error) = std::fs::create_dir_all(&registry) {
-        return fail("publish", format!("cannot create registry: {error}"));
-    }
-    let destination = registry.join(format!(
-        "{}-{}.mpk",
-        manifest.package.name, manifest.package.version
-    ));
-    if destination.exists() {
-        let _ = std::fs::remove_file(&built);
-        return fail(
-            "publish",
-            format!(
-                "`{}` already exists; published versions are immutable",
-                destination.display()
-            ),
-        );
-    }
-    let result = std::fs::copy(&built, &destination)
-        .map(|_| destination.clone())
-        .map_err(|error| format!("cannot publish: {error}"));
-    let _ = std::fs::remove_file(&built);
-    match result {
-        Ok(path) => {
-            println!("published to `{}`", path.display());
-            ExitCode::SUCCESS
-        }
-        Err(error) => fail("publish", error),
-    }
-}
-
-pub fn command_search(arguments: &[String]) -> ExitCode {
-    let mut query = String::new();
-    let mut registry = None;
-    let mut index = 0;
-    while index < arguments.len() {
-        match arguments[index].as_str() {
-            "--registry" => match option_value(arguments, &mut index, "--registry") {
-                Ok(value) => registry = Some(PathBuf::from(value)),
-                Err(error) => return usage("search", error),
-            },
-            other if other.starts_with('-') => {
-                return usage("search", format!("unknown option `{other}`"))
-            }
-            value => {
-                if !query.is_empty() {
-                    query.push(' ');
-                }
-                query.push_str(value);
-            }
-        }
-        index += 1;
-    }
-    let registry = registry
-        .or_else(|| std::env::var_os("MORROW_REGISTRY").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("."));
-    let Ok(entries) = std::fs::read_dir(&registry) else {
-        return fail(
-            "search",
-            format!("cannot read registry `{}`", registry.display()),
-        );
-    };
-    let mut found = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("mpk") {
-            continue;
-        }
-        let Ok(reader) = PackageReader::open(&path) else {
-            continue;
-        };
-        let info = reader.package_info();
-        let haystack = format!(
-            "{} {} {}",
-            info.name,
-            info.version,
-            info.description.clone().unwrap_or_default()
-        )
-        .to_lowercase();
-        if query.is_empty() || haystack.contains(&query.to_lowercase()) {
-            found.push((
-                info.name.clone(),
-                info.version.clone(),
-                info.description.clone().unwrap_or_default(),
-            ));
-        }
-    }
-    found.sort();
-    for (name, version, description) in found {
-        println!("{name} {version}\t{description}");
     }
     ExitCode::SUCCESS
 }
@@ -1264,6 +706,13 @@ pub fn command_doc(arguments: &[String]) -> ExitCode {
             edition: None,
             description: None,
             license: None,
+            authors: Vec::new(),
+            keywords: Vec::new(),
+            categories: Vec::new(),
+            homepage: None,
+            repository: None,
+            documentation: None,
+            private: false,
         });
     let header = match header_for_source(&path, &source, &analysis, package) {
         Ok(header) => header,
@@ -1279,74 +728,6 @@ pub fn command_doc(arguments: &[String]) -> ExitCode {
         }
     } else {
         print!("{}", header.to_markdown());
-    }
-    ExitCode::SUCCESS
-}
-
-/// `morrow update`: refresh versions of dependencies that name a registry.
-pub fn command_update(arguments: &[String]) -> ExitCode {
-    let mut registry = None;
-    let mut index = 0;
-    while index < arguments.len() {
-        match arguments[index].as_str() {
-            "--registry" => match option_value(arguments, &mut index, "--registry") {
-                Ok(value) => registry = Some(PathBuf::from(value)),
-                Err(error) => return usage("update", error),
-            },
-            other => return usage("update", format!("unknown option `{other}`")),
-        }
-        index += 1;
-    }
-    let root = match project_root(None) {
-        Ok(root) => root,
-        Err(error) => return usage("update", error),
-    };
-    let mut manifest = match load_manifest(&root) {
-        Ok(manifest) => manifest,
-        Err(error) => return fail("update", error),
-    };
-    let mut changed = 0;
-    for (name, spec) in manifest.dependencies.clone() {
-        let Some(registry_path) = spec
-            .registry
-            .as_deref()
-            .map(PathBuf::from)
-            .or_else(|| registry.clone())
-            .or_else(|| std::env::var_os("MORROW_REGISTRY").map(PathBuf::from))
-        else {
-            continue;
-        };
-        // `update` asks for the newest available version, ignoring the
-        // current requirement; the resolved version is written back as `^x.y.z`.
-        let found = match find_registry_package(&registry_path, &name, None) {
-            Ok(found) => found,
-            Err(error) => return fail("update", error),
-        };
-        let reader = match PackageReader::open(&found) {
-            Ok(reader) => reader,
-            Err(error) => return fail("update", error),
-        };
-        let mut updated = spec;
-        updated.version = Some(format!("^{}", reader.package_info().version));
-        if let Err(error) = manifest.set_dependency(&name, updated, false) {
-            return fail("update", error);
-        }
-        println!("updated `{name}` to {}", reader.package_info().version);
-        changed += 1;
-    }
-    if changed == 0 {
-        println!("no registry dependencies to update");
-        return ExitCode::SUCCESS;
-    }
-    if let Err(error) = std::fs::write(
-        manifest_path(&root),
-        manifest.to_toml_string().unwrap_or_default(),
-    ) {
-        return fail("update", format!("cannot write manifest: {error}"));
-    }
-    let installed = command_install(&[]);
-    if installed != ExitCode::SUCCESS {
-        return installed;
     }
     ExitCode::SUCCESS
 }

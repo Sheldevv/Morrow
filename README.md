@@ -8,18 +8,19 @@ mental model, and *one* toolchain — without a cliff between "the easy part" an
 "the real part".
 
 This repository holds the design specification **and a working reference
-toolchain**. The toolchain is v0.4: a real lexer, parser, type checker,
-interpreter, portable bytecode VM, native compiler and a fused distribution
-model. It is not the finished language;
+toolchain**. The toolchain is v0.5: a real lexer, parser, type checker,
+interpreter, portable bytecode VM, native compiler, fused distribution model,
+package tooling, a self-hosted package registry, toolchains and a website. It is not the finished language;
 [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) states exactly what works
 and what does not. Every claim about performance in the specification is a
 *design argument*, not a measurement, and is labelled as such.
 
 ## Guides
 
-Task guides are in [docs/](docs/README.md): getting started, the command
-reference, libraries and packages, editor support, and troubleshooting. Every
-example is indexed in [examples/README.md](examples/README.md).
+Task guides are in [docs/](docs/README.md): getting started, installation, the
+command reference, packages, the registry API, toolchains, plugins, the
+website, CI/CD, editor support and troubleshooting. Every example is indexed in
+[examples/README.md](examples/README.md).
 
 Editors: `morrow lsp` is a language server with diagnostics, completion, hover,
 signature help, inlay hints and semantic tokens. Ready-made extensions live in
@@ -43,9 +44,9 @@ cd hello
 ```
 
 Requirements: stable Rust (tested with 1.100.1) and, for native builds, a C11
-compiler (`cc`, `gcc` or `clang`). The CLI, interpreter and VM use the Rust
-standard library; `serde` derives on the syntax tree and `bincode` encode the
-bytecode image, and there are no other external crates.
+compiler (`cc`, `gcc` or `clang`). The front end and runtime use only `serde`
+and `bincode`. The CLI, package and registry crates also use `serde_json`,
+`toml`, `sha2`, `flate2`, `ureq` and `ed25519-dalek`.
 
 ```morrow
 fn main() {
@@ -59,13 +60,21 @@ Implemented: lexer, parser, type checker, typed failure propagation, explicit
 file access, embedded assets, a test runner and a CLI. Also implemented: four
 execution models that share the front end and semantic reference.
 
-The v0.4 ecosystem adds the `.mpk` package format, local path and registry
-dependencies, lockfile generation, generated Morrow headers and JSDoc
-documentation, and a permission-checked external-command plugin system. The
-package format is real and tested; the hosted registry, package signatures and
-compiler import of headers are not implemented. `morrow package`, `inspect`,
-`add`, `remove`, `install`, `update`, `publish`, `search` and `plugin` are the current
-commands.
+The v0.5 ecosystem adds a self-hosted registry with accounts, tokens,
+organizations, ownership, yanking and reports; remote and git dependencies with
+a lockfile, shared cache and offline installs; semantic versioning; Ed25519
+package signatures; declarative toolchains with permission grants; a static
+website with searchable docs, package pages, an account dashboard and downloads
+read from GitHub Releases; and CI/CD workflows that build release archives,
+checksums and metadata. Run `morrow registry serve --website website` for a
+local self-hosted registry and site. A hosted copy runs on FreeBuff Sites at
+<https://morrow-mp0kh0.freebuff.site>, including a browser playground
+([`#/playground`](https://morrow-mp0kh0.freebuff.site/#/playground)) that runs
+the bytecode VM, the interpreter and the native C generator through WebAssembly
+in a Web Worker, and embeds Monaco Editor with Morrow syntax highlighting, so
+users can edit and run the examples without installing anything. A Playwright
+browser test suite runs in CI; see [docs/ci-cd.md](docs/ci-cd.md). The compiler
+still cannot import compiled `.mpk` libraries or `.mh` headers.
 
 Not implemented yet: copy-on-write storage, regions, traits, user generic
 functions, modules, concurrency, GC, FFI, lazy iterators, a fixed-width bytecode
@@ -112,31 +121,42 @@ then reports the missing payload and exits 1. See
 [spec/25-execution-models.md](spec/25-execution-models.md) for the format,
 compatibility rules, target table and limits.
 
-## Packages, libraries and plugins
+## Packages, libraries, toolchains and plugins
 
 Morrow has a second portable format: `.mpk`, a versioned package with a
 manifest, indexed entries, SHA-256 hashes, per-entry compression and optional
-dependencies. It is a purpose-built container, not a renamed ZIP.
+dependencies. It is a purpose-built container, not a renamed ZIP. Four package
+kinds share it: applications, Morrow libraries, Morrow C libraries and
+toolchains.
 
 ```bash
+morrow registry serve --website website   # API, packages and website on one address
+morrow pkg register --username alice --password '...' --registry http://127.0.0.1:8787
 morrow package .                       # build name-version.mpk
-morrow inspect app-0.1.0.mpk --list --verify # metadata, hashes and entries
-morrow add --path ../graphics          # local path dependency
-morrow install                         # cache local dependencies; write morrow.lock
-morrow update                          # refresh local-registry versions
-morrow publish --dry-run               # validate without publishing
-morrow publish . --registry ./registry # local immutable registry
-morrow search graphics --registry ./registry
-
-morrow add --dev --path ../morrow-wasm  # record a development dependency
-morrow plugin install ../morrow-wasm   # copy only; never executes on install
-morrow wasm build                      # external command, after permission grant
+morrow inspect app-0.1.0.mpk --list --verify
+morrow pkg add geometry                # from the registry (or --path DIR / --git URL)
+morrow pkg install                     # resolve, verify, cache; write morrow.lock
+morrow pkg tree --json
+morrow pkg keygen -o alice.key
+morrow pkg publish . --sign alice.key  # immutable version with signature
+morrow pkg search geometry --json
+morrow pkg verify geometry-1.0.0.mpk --public-key HEX
+morrow toolchain install custom-toolchain
+morrow toolchain use custom@0.1.0
+morrow build --toolchain custom src/main.morrow -o app
+morrow plugin install ../morrow-wasm    # copy only; never executes on install
 ```
+
+See [docs/packages.md](docs/packages.md) for the package format, dependency
+rules, signatures and the registry workflow, [docs/registry.md](docs/registry.md)
+for the registry API, self-hosting and the hosted deployment, and
+[docs/toolchains.md](docs/toolchains.md) for declarative toolchains.
 
 An `.mpk` can carry bytecode, resources, docs, generated headers, native
 libraries and nested or extracted dependencies. Morrow libraries are checked
 without a `main` and packaged with a JSON `.mh` header generated from public
-declarations (including public extension methods) and JSDoc/`@doc` metadata. Headers can be rendered without source:
+declarations (including public extension methods) and JSDoc/`@doc` metadata.
+Headers can be rendered without source:
 
 ```bash
 morrow doc --json examples/ecosystem/src/main.morrow > api.mh
@@ -146,7 +166,15 @@ morrow doc --from-header api.mh
 Plugins are separate executables with `plugin.toml`, an API version and declared
 permissions. The CLI checks both before starting one, and installation never
 runs plugin code. This is explicit policy, not an OS sandbox. See
-[spec/26](spec/26-ecosystem.md).
+[docs/plugins.md](docs/plugins.md) and [spec/26](spec/26-ecosystem.md).
+
+The website in [`website/`](docs/website.md) is served by the registry and is
+also hosted at <https://morrow-mp0kh0.freebuff.site>. It includes documentation
+search with Stable and Development channels, generated API reference, package
+and toolchain pages, accounts and a dashboard, and a downloads page that reads
+GitHub Releases directly. CI and release automation are in
+`.github/workflows/`; the first published release is [v0.5.0](https://github.com/Sheldevv/Morrow/releases/tag/v0.5.0).
+See [docs/ci-cd.md](docs/ci-cd.md).
 
 ## Syntax and data design
 
@@ -299,7 +327,7 @@ byte-conversion APIs in this snippet are likewise design-only; see
 ## Status and conventions
 
 - **Normative** statements use MUST / MUST NOT / SHOULD in the RFC sense.
-  Chapters 01–07 and the grammar are normative for the current 0.4 line.
+  Chapters 01–07 and the grammar are normative for the current 0.5 line.
 - **Design sketch** marks APIs and mechanisms that are specified in shape but
   not in full detail (most of the standard library and all of the graphics,
   GUI and GPU surface).

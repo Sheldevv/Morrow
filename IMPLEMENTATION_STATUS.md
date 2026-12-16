@@ -1,6 +1,6 @@
 # Morrow implementation status
 
-Version 0.4.0 — 14 December 2026.
+Version 0.5.0 — 16 December 2026.
 
 This file is the honest account of what the repository does. The specification
 in `spec/` describes the language; this implementation is the reference
@@ -20,24 +20,46 @@ Parsing alone is not support.
 The four models share the lexer, parser, checker, diagnostics and runtime.
 There is no second front end and no second error model.
 
-## Ecosystem (v0.4)
+## Ecosystem (v0.5)
 
 | Area | Status | Evidence |
 |---|---|---|
-| `.mpk` container | Implemented: `MORROWPK` 1.0, manifest, index, SHA-256, DEFLATE, dedup, lazy entries | `cargo test -p morrow-package` (10 tests) |
-| Package CLI | `package`, `inspect`, local `add`/`remove`/`install`, local `publish`/`search` | CLI tests `package_command_*`, `add_install_*`, `publish_and_search_*` |
-| Project kinds | `application`, `library`, `native-library`, `toolchain` in `[package] kind`; libraries check without `main` | Library and application package tests; `check_library` unit path |
-| Dependencies | Path and local-registry resolution, nested/extracted/hybrid, `morrow.lock`, cache in `.morrow/packages` | `package_dependencies_can_be_nested_or_extracted` (including hybrid), `update_refreshes_*`, `add_install_and_remove_*` |
-| Headers/docs | JSON `.mh` headers, public `extend` methods, JSDoc/`@doc` extraction, `D001` validation, `doc --json` and `--from-header` | `doc_emits_a_machine_readable_header_with_jsdoc`, `doc_reports_a_documented_type_mismatch`; package header tests |
-| Language server | `morrow lsp`: diagnostics, completion, hover, signature help, definition, document symbols, inlay hints and semantic tokens for one file | 21 crate tests; CLI test `language_server_serves_diagnostics_hover_and_completion`; `docs/editors.md` |
+| `.mpk` container | Implemented: `MORROWPK` 1.0, manifest, index, SHA-256 hashes, DEFLATE, dedup, lazy entries, deterministic output, safe extraction | `cargo test -p morrow-package` (17 tests including semver and signatures) |
+| Package CLI | Implemented: `morrow pkg` add, remove, install, update, tree, search, info, download, publish, verify, keygen, sign, yank, owners, report, register, login, logout, whoami, token create/revoke; top-level aliases; JSON output for search, info, tree and whoami | CLI tests `package_command_*`, `add_install_*`, and `crates/morrow-cli/tests/ecosystem_v05.rs` |
+| Project kinds | `application`, `library`, `native-library`, `toolchain` in `[package] kind`; optional metadata (`authors`, `keywords`, `categories`, `homepage`, `repository`, `documentation`, `private`); semantic-version validation | Library and application package tests; ecosystem tests |
+| Dependencies | Path, git (`rev`, `tag`, `branch` pinned to a commit) and registry (HTTP(S) or local directory); lockfile with archive SHA-256, source, commit and dev flag; shared package cache and git cache; `--offline`; yanked versions skipped; dependency tree | `ecosystem_v05.rs`: `remote_registry_end_to_end_*`, `git_dependencies_are_pinned_in_the_lockfile`; unit tests in `morrow-cli` |
+| Signatures | Ed25519 detached signatures (`morrow-signature-v1`) over format, name, version and archive SHA-256; keygen/sign/verify; registry verifies, stores and returns signatures; download writes `.sig.json`; tampered archives and wrong keys rejected | `morrow-package` signature tests; `remote_registry_end_to_end_*` (unsigned, signed, tampered) |
+| Registry server | Implemented: `morrow-registry` storage and threaded HTTP/1.1 API `/api/v1`; accounts with PBKDF2-HMAC-SHA256; hashed tokens with revocation; organizations; publishing with authentication, immutability and signature verification; search; downloads; owners; yanking; private packages; reports; static website serving with SPA fallback and traversal guard | `cargo test -p morrow-registry` (5 tests); `remote_registry_end_to_end_*` starts a real server over TCP |
+| Hosted website and registry | Implemented: FreeBuff Sites Worker in `hosting/` serves the static site and the `/api/v1` registry API with D1 metadata and R2 archives; live at <https://morrow-mp0kh0.freebuff.site> (preview: <https://morrow-mp0kh0-preview.freebuff.site>) | `hosting/test/unit.test.mjs`; `hosting/test/api.test.mjs` against local `wrangler dev` and the deployed preview; CLI publish, download, install and toolchain install against the hosted API |
+| Toolchains | Implemented: `toolchain.toml` kinds `morrow`, `native`, `script`, `hybrid`; compiler, VM, linker, assembler and SDK declarations; host/target checks; `execute` plus project `[toolchain] grant` enforcement; install from directory, `.mpk` or registry name; project pin with `morrow toolchain use`; discovery project, user, environment, system; compiler and VM execution for script/native/Morrow components; packaging and publishing | `ecosystem_v05.rs`: `toolchains_select_compile_run_and_enforce_permissions`; `toolchain` unit tests |
+| Website | Implemented: static SPA in `website/` with home, searchable docs (Stable and Development channels), generated API reference, package and toolchain pages, accounts and dashboard, downloads from the GitHub Releases API, community pages and syntax highlighting for Morrow code blocks. `morrow registry serve` and the hosted Worker serve it beside `/api/v1` | `python3 tools/build_website.py --check` (data freshness); registry static serving tests; hosted Worker tests; `npm run test:browser` (`tests/browser/playground.spec.js`, six Playwright tests covering desktop and mobile Chrome) |
+| Online playground (WebAssembly) | Implemented: `crates/morrow-wasm` compiles the parser, checker, interpreter, bytecode encoder/VM and native C generator to `website/wasm/morrow.wasm`; `#/playground` runs it in a Web Worker (`website/assets/morrow-worker.js`) with vendored Monaco Editor 0.52.2 and a Morrow language definition. Users choose the bytecode VM (default), the interpreter or native C output, edit and run any example, run `@test` files, and see output, C source or rendered diagnostics. Browser sandbox: in-memory `Fs` seeded with `examples/words.txt`, `Assets` with `words.txt`, empty `Args`, `Clock.nowMillis` returns 0 | `node --test hosting/test/wasm.test.mjs` runs every example in `examples/manifest.tsv` through both the interpreter and bytecode VM, checks expected output and parity, checks the native C generator and its diagnostics, the in-memory filesystem, compile errors and failing tests; `tests/browser/playground.spec.js` checks Monaco, worker execution, all three engines, edits, Reset, reload, Ctrl+Enter, docs highlighting and mobile layout |
+| CI/CD | Workflows in `.github/workflows/ci.yml` and `release.yml`: Linux Rust tests and conformance checks, WebAssembly build and Node tests, Playwright browser tests, hosted Worker API tests, Linux/macOS/Windows builds and smoke tests; release validation, five-runner release matrix, archives, `SHA256SUMS`, `release-metadata.json` and GitHub Release publishing. The release workflow runs for a `v*` tag or for a `main` push whose workspace version has no tag yet; it creates the tag when starting from `main`. `tools/check_release.py` and `tools/build_release_metadata.py` validate metadata locally | GitHub Actions runs for `main` and the `v0.5.0` release; local checks: `check_release.py --tag v0.5.0`, `build_release_metadata.py` on a sample directory, `npm run test:browser`, `node --test hosting/test/wasm.test.mjs` |
 | Plugins | External executables, API version check, explicit permission grants, no execution on install, help discovery | `plugin_install_does_not_execute_*`; 11 plugin unit tests |
+| Editor support | Language server (`morrow lsp` and standalone `morrow-lsp`), VS Code extension, Zed extension, tree-sitter grammar | 21 crate tests; CLI LSP test; `docs/editors.md` |
 
-The hosted registry, package signatures, compiler import of `.mh` headers, DAP,
-C FFI and package build scripts are **not implemented**. The `.mpk` package
-itself is real, but a packaged Morrow library cannot yet be imported by the
-compiler; it is a distribution artifact plus documentation. The language server
-is implemented for one file: `morrow lsp` serves the same parser and checker as
-`morrow check`, and the VS Code and Zed extensions in `editors/` use it.
+Implemented limits that are not claimed as complete:
+
+- **Hosted service scope:** the website and registry API run on the FreeBuff
+  Sites free tier at <https://morrow-mp0kh0.freebuff.site> (preview:
+  <https://morrow-mp0kh0-preview.freebuff.site>), backed by D1 and R2. The
+  service has no email delivery, malware scanning, per-day analytics or
+  vulnerability database. `morrow registry serve` remains the self-hosted
+  reference server; it has no built-in TLS termination or CDN.
+- **Transitive dependencies:** `morrow pkg install` resolves the dependencies
+  declared in the root manifest. Dependencies declared inside a dependency are
+  stored and shown in metadata but are not installed automatically.
+- **Compiler import:** the checker still cannot import compiled `.mpk` libraries
+  or `.mh` headers. A packaged Morrow library is a distribution artifact with
+  headers and documentation; it is not linked into programs yet.
+- **Toolchain linker/assembler:** declared, listed and displayed, but the
+  built-in native backend does not invoke them.
+- **Plugins from the registry:** `morrow plugin install` accepts a local
+  directory or downloaded `.mpk`; it does not fetch by name from a registry.
+
+The language gaps below are unchanged from 0.4: user generics and traits parse
+and are refused with explicit diagnostics, FFI is refused, and source modules,
+concurrency and a fixed-width bytecode lowering are not implemented.
 
 ### Bytecode and the VM
 
@@ -157,7 +179,7 @@ New code should use the new spellings.
 | Variadic parameters | Parsed; explicit error (`T092`). |
 | Multi-dimensional indexing | `m[0, 1]` reports `P0010`; write `m[0][1]`. |
 | Array-to-`List` conversion | No implicit conversion; an array stays an array. |
-| `extern` / FFI | Parsed as a block and rejected with `P0100`; no foreign calls run. |
+| `extern` / FFI | Parsed as a block and rejected with `P0100`; no foreign calls run. `native-library` packages can be built, published and downloaded, but no binding exists yet. |
 | `static` | Reserved and rejected with `P0101`. |
 | Full borrow checker | Views are parameter modes plus direct-root alias checks (`M030`). No lifetimes, no view-returning functions. |
 | Copy-on-write | The interpreter and VM copy eagerly; the semantic model is value semantics. The native tier allocates text for the process lifetime. |
@@ -166,12 +188,15 @@ New code should use the new spellings.
 | Direct machine-code backend | Not implemented. Cranelift is the planned next tier; C11 is the current native backend. |
 | Fixed-width bytecode lowering | Not implemented; the image is a structured checked tree (D27). |
 | Bytecode as an untrusted sandbox | Images are integrity-checked and capability rules still apply, but the VM is not a security sandbox for hostile bytecode. |
-| Source modules and package linking | One source file per program; `use std.*` is accepted and ignored. `.mpk` distribution and headers work, but compiled libraries cannot yet be imported by the checker. |
-| Hosted registry, accounts, yanking, network fetch | Not implemented; `publish`/`search` use an explicit local registry directory. |
-| Package signatures and provenance | Not implemented; the header reserves flags and integrity is SHA-256 only. |
-| DAP/REPL, header import, FFI | Not implemented; `doc --from-header` can render a header outside a compiler. The LSP is implemented for one file (`morrow lsp`); there is no debug adapter or REPL. |
-| `morrow fmt`, `lint`, `repl` | Not implemented; the CLI says so. `update` is implemented for local registries. |
-| Cross-compilation CI | Targets and compiler discovery exist; only the host target is built in this repository's tests. |
+| Source modules and package linking | One source file per program; `use std.*` is accepted and ignored. `.mpk` distribution, registry resolution and headers work, but compiled libraries cannot yet be imported by the checker. |
+| Hosted registry and website | Implemented on FreeBuff Sites: the Worker in `hosting/` serves the static website and `/api/v1` with D1 and R2. Limits: FreeBuff free-tier quotas, one hosted region, no email delivery or malware scanning, and preview data is test data. |
+| Playground limits | The playground runs the interpreter and bytecode VM in WebAssembly and generates native C, but it cannot compile or run a native executable in the browser because there is no host C compiler. It uses an in-memory `Fs`, empty `Args`, one embedded asset and a fixed `Clock` value. It runs in one Web Worker under the shared 50 million step limit and cannot open multi-file projects or packages. |
+| Provenance, transparency logs and vulnerability scanning | Not implemented. Ed25519 package signatures, archive hashes, immutable versions and publisher metadata are implemented. |
+| DAP/REPL, header import, FFI | Not implemented; `doc --from-header` can render a header outside a compiler. The LSP is implemented for one file (`morrow lsp` and the standalone `morrow-lsp` binary); there is no debug adapter or REPL. |
+| `morrow fmt`, `lint`, `repl` | Not implemented; the CLI says so. |
+| Transitive dependency install | `morrow pkg install` resolves direct dependencies only; transitive packages are recorded in metadata and shown on the website but not installed automatically. |
+| Registry toolchain linker/assembler use | Declared and displayed in `toolchain.toml` and package pages; the built-in native backend does not call linker or assembler components. |
+| Cross-compilation CI | Targets and compiler discovery exist. Release workflows build native binaries on Linux x86_64/aarch64, macOS x86_64/aarch64 and Windows x86_64 runners and run the full suite only on Linux x86_64. Cross-compiled Morrow output is not tested. |
 
 ## Conformance
 
@@ -195,10 +220,22 @@ New code should use the new spellings.
   (`fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`).
 - The type table's start-offset collision is regression-tested implicitly by
   interpolation; the parser now shifts inline expression spans.
-- The workspace runs 178 tests: unit tests for each crate, package/plugin tests,
-and end-to-end CLI tests that build and execute real artifacts. One of those
-tests starts `morrow lsp` and exchanges initialize, diagnostics, completion,
-document symbols and shutdown messages over stdio.
+- The workspace runs 196 tests: unit tests for each crate, package/semver/
+  signature/registry/plugin tests, and end-to-end CLI tests that build and
+  execute real artifacts. `crates/morrow-cli/tests/ecosystem_v05.rs` starts a
+  real registry server over TCP, publishes, signs, searches, downloads,
+  installs online and offline, manages owners and yanking, pins a git
+  dependency, and compiles and runs programs with script and Morrow toolchains.
+  One CLI test starts `morrow lsp` and exchanges initialize, diagnostics,
+  completion, document symbols and shutdown messages over stdio.
+- `tools/check_release.py --tag v0.5.0`, `tools/build_website.py --check`,
+  `tools/check_spec.py` and `tools/check_examples.py --historical` pass.
+  `hosting/test/wasm.test.mjs` runs the examples through the interpreter and
+  bytecode VM, checks their output parity and checks native C generation.
+  `hosting/test/unit.test.mjs` and `hosting/test/api.test.mjs` cover the Worker
+  helpers and the Worker HTTP API against `wrangler dev`; the latter also runs in
+  the `hosted-worker` CI job. `tests/browser/playground.spec.js` runs six
+  Playwright tests in the `browser` CI job.
 
 ## How to check the claims
 
@@ -229,6 +266,26 @@ python3 tools/check_examples.py --historical
 ./target/debug/morrow package .
 ./target/debug/morrow inspect <name>-<version>.mpk --list --verify
 ./target/debug/morrow doc --json examples/functions.morrow
+
+# ecosystem flow (two terminals or background the server):
+./target/debug/morrow registry serve --root /tmp/morrow-registry --bind 127.0.0.1:8787 --website website
+MORROW_HOME=/tmp/morrow-home ./target/debug/morrow pkg register --username demo --password 'demo-pass-1' --registry http://127.0.0.1:8787
+MORROW_HOME=/tmp/morrow-home ./target/debug/morrow pkg publish examples/morrow-library --registry http://127.0.0.1:8787
+MORROW_HOME=/tmp/morrow-home ./target/debug/morrow pkg search geometry --json
+
+# hosted website worker (Node 20 or newer):
+node --test hosting/test/unit.test.mjs
+npx wrangler dev --config hosting/wrangler.jsonc --port 8788   # separate terminal
+MORROW_TEST_BASE=http://127.0.0.1:8788 node --test hosting/test/api.test.mjs
+
+# playground compiler (WebAssembly):
+python3 tools/build_wasm.py
+node --test hosting/test/wasm.test.mjs
+
+# browser tests (Playwright; needs the Chromium browser once):
+npm ci
+npx playwright install chromium
+npm run test:browser
 ```
 
 `tools/check_examples.py` reads `examples/manifest.tsv`, compares exact stdout
@@ -245,7 +302,17 @@ programs without running them.
 - `crates/morrow-native` — targets, C emitter, toolchain driver.
 - `crates/morrow-diagnostics` — codes, spans, rendering.
 - `crates/morrow-lsp` — the `morrow lsp` language server.
-- `crates/morrow-cli` — the `morrow` command.
+- `crates/morrow-package` — `.mpk` container, manifests, semver, signatures, headers and docs.
+- `crates/morrow-registry` — file-backed registry storage, accounts, API and HTTP server.
+- `crates/morrow-cli` — the `morrow` command, package and registry commands, toolchains and plugins.
+- `crates/morrow-wasm` — WebAssembly entry point and JSON bridge for the online playground.
+- `crates/morrow-vm` also builds the standalone `morrowvm` binary; `crates/morrow-lsp` builds `morrow-lsp`.
+- `website/` — static single-page website served by the registry; data is generated by `tools/build_website.py`. Contains the vendored Monaco Editor (`vendor/monaco/`) and the playground module (`wasm/morrow.wasm`).
+- `hosting/` — FreeBuff Sites Worker for the hosted website and registry API, local Wrangler config and Node tests.
+- `tests/browser/` — Playwright browser tests and a small static test server; `package.json`, `package-lock.json` and `playwright.config.js` configure them.
+- `site-manifest.json` — FreeBuff Sites deploy manifest (Worker modules, compatibility date, website assets).
+- `tools/` — `check_spec.py`, `check_examples.py`, `build_website.py`, `check_release.py`, `build_release_metadata.py`.
+- `.github/workflows/` — `ci.yml` and `release.yml`.
 - `editors/vscode` — the VS Code extension (TextMate grammar, LSP client, run
   commands).
 - `editors/zed` — the Zed extension, with a tree-sitter grammar in

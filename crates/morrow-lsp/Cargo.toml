@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 description = "Language Server Protocol server for Morrow"
 
+[[bin]]
+name = "morrow-lsp"
+path = "src/bin/morrow-lsp.rs"
+
 [dependencies]
 morrow-syntax.workspace = true
 morrow-semantics.workspace = true

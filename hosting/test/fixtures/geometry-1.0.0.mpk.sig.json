@@ -1,0 +1,8 @@
+{
+  "format": "morrow-signature-v1",
+  "package": "geometry",
+  "version": "1.0.0",
+  "sha256": "972bbd4f2f4922513599138bce6dd84d4743b508d7597812c9f748a1161340d8",
+  "public_key": "0a5a81dbe11737c432104bdfa6ffc29879f5bda72b3e4d2c16870c58da745e1e",
+  "signature": "58088e7d3666d1eda9779ba09fe275a6803c175ee25c1b9c1447e504a160c43137638ebd151dc2a1d164205485bc583dd62f83fa6abf8f61f32d0d58f70f6a0c"
+}

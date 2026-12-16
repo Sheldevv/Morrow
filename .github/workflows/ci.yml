@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests and conformance (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Build workspace
+        run: cargo build --workspace --locked
+      - name: Run Rust tests
+        run: cargo test --workspace --locked
+      - name: Check specification consistency
+        run: python3 tools/check_spec.py
+      - name: Check examples
+        run: python3 tools/check_examples.py --historical
+      - name: Check generated website docs
+        run: python3 tools/build_website.py --check
+      - name: Build WebAssembly playground compiler
+        run: python3 tools/build_wasm.py
+      - name: Check committed WebAssembly output
+        run: git diff --exit-code -- website/wasm/morrow.wasm
+      - name: Run Node unit and WebAssembly tests
+        run: node --test hosting/test/unit.test.mjs hosting/test/wasm.test.mjs
+
+  browser:
+    name: Browser tests (Playwright)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install browser test dependency
+        run: npm ci
+      - name: Install Chromium and system dependencies
+        run: npx playwright install --with-deps chromium
+      - name: Run browser tests
+        run: npm run test:browser
+
+  hosted-worker:
+    name: Hosted website Worker tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Start local Wrangler Worker
+        run: |
+          set -euo pipefail
+          npx --yes wrangler@4.173.1 dev --config hosting/wrangler.jsonc --ip 127.0.0.1 --port 8788 > wrangler.log 2>&1 &
+          echo $! > wrangler.pid
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8788/api/v1/health > /dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat wrangler.log
+          exit 1
+      - name: Run hosted Worker API tests
+        run: MORROW_TEST_BASE=http://127.0.0.1:8788 node --test hosting/test/api.test.mjs
+      - name: Stop local Wrangler Worker
+        if: always()
+        run: |
+          if [ -f wrangler.pid ]; then kill "$(cat wrangler.pid)" 2>/dev/null || true; fi
+
+  build:
+    name: Build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build workspace
+        run: cargo build --workspace --locked
+      - name: Smoke test built binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe=""
+          if [ "${{ runner.os }}" = "Windows" ]; then exe=".exe"; fi
+          "./target/debug/morrow$exe" --version
+          "./target/debug/morrowvm$exe" --version
+          mkdir -p "$RUNNER_TEMP/smoke"
+          cat > "$RUNNER_TEMP/smoke/main.morrow" <<'MORROW'
+          fn main() {
+              print("smoke ok")
+          }
+          MORROW
+          "./target/debug/morrow$exe" run "$RUNNER_TEMP/smoke/main.morrow" > "$RUNNER_TEMP/smoke/run.txt"
+          grep -q "smoke ok" "$RUNNER_TEMP/smoke/run.txt"
+          "./target/debug/morrow$exe" build "$RUNNER_TEMP/smoke/main.morrow" --bytecode -o "$RUNNER_TEMP/smoke/main.mbc"
+          "./target/debug/morrowvm$exe" "$RUNNER_TEMP/smoke/main.mbc" > "$RUNNER_TEMP/smoke/vm.txt"
+          grep -q "smoke ok" "$RUNNER_TEMP/smoke/vm.txt"

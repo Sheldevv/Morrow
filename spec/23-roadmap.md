@@ -4,13 +4,15 @@ Status: **proposal**. Dates are estimates with stated assumptions, not promises.
 The honest framing: a general-purpose language with this scope is a decade-scale
 effort, and the plan says so.
 
-Current state (v0.4.0): one front end in Rust (lexer, parser, checker) feeds
+Current state (v0.5.0): one front end in Rust (lexer, parser, checker) feeds
 four execution models: a value-semantics interpreter, a versioned bytecode VM,
 a native C11 backend for a documented scalar core, and a fused VM-plus-image
 executable with embedded assets. The ecosystem adds the `.mpk` package format,
-local path and local-registry dependencies, lockfiles, generated headers and
-documentation, and permission-checked external-command plugins. The hosted
-registry, package signatures, header import and FFI remain future work. 29 current programs and 10 historical v0.1
+path, git and registry dependencies with lockfiles and offline caches,
+generated headers and documentation, Ed25519 signatures, an HTTP registry with
+accounts and a hosted website, declarative toolchains and permission-checked
+external-command plugins. Compiler header import and FFI remain future work.
+29 current programs and 10 historical v0.1
 examples run or type-check. What is still missing: copy-on-write, traits,
 monomorphised generics, modules, concurrency, FFI, regions, a full borrow
 checker, a collector, a fixed-width bytecode lowering and native code for

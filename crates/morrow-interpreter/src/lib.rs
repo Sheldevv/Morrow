@@ -7,11 +7,21 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use morrow_diagnostics::Span;
 use morrow_semantics::Ty;
 use morrow_syntax::*;
+
+mod host_fs;
+
+/// Reset the in-memory filesystem used by the WebAssembly playground build.
+/// Native builds read and write real files and do not use this function.
+#[cfg(target_arch = "wasm32")]
+pub fn reset_virtual_files(seed: &[(&str, &str)]) {
+    host_fs::reset(seed);
+}
 
 #[derive(Clone, Debug)]
 pub struct RunResult {
@@ -1569,7 +1579,7 @@ impl<'a> Interpreter<'a> {
             }
             (Value::Capability(capability), "readText") if capability == "Fs" => {
                 let path = args.first().map(display_value).unwrap_or_default();
-                Some(Ok(match std::fs::read_to_string(&path) {
+                Some(Ok(match host_fs::read_text(&path) {
                     Ok(text) => ok_value(Value::Text(text)),
                     Err(error) => err_value(io_error(&error)),
                 }))
@@ -1577,14 +1587,14 @@ impl<'a> Interpreter<'a> {
             (Value::Capability(capability), "writeText") if capability == "Fs" => {
                 let path = args.first().map(display_value).unwrap_or_default();
                 let text = args.get(1).map(display_value).unwrap_or_default();
-                Some(Ok(match std::fs::write(&path, text) {
+                Some(Ok(match host_fs::write_text(&path, &text) {
                     Ok(()) => ok_value(Value::Unit),
                     Err(error) => err_value(io_error(&error)),
                 }))
             }
             (Value::Capability(capability), "exists") if capability == "Fs" => {
                 let path = args.first().map(display_value).unwrap_or_default();
-                Some(Ok(Value::Bool(std::path::Path::new(&path).exists())))
+                Some(Ok(Value::Bool(host_fs::exists(&path))))
             }
             (Value::Capability(capability), "exists") if capability == "Assets" => {
                 let name = args.first().map(display_value).unwrap_or_default();
@@ -1629,6 +1639,11 @@ impl<'a> Interpreter<'a> {
                 }))
             }
             (Value::Capability(capability), "nowMillis") if capability == "Clock" => {
+                // A browser sandbox has no system clock imported into the
+                // WebAssembly module; report zero instead of trapping.
+                #[cfg(target_arch = "wasm32")]
+                let millis = 0i64;
+                #[cfg(not(target_arch = "wasm32"))]
                 let millis = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map(|duration| duration.as_millis() as i64)

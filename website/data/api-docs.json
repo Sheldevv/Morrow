@@ -1,0 +1,128 @@
+{
+  "schema": "morrow-api-docs-v1",
+  "version": "0.5.0",
+  "modules": [
+    {
+      "source": "examples/morrow-library/src/lib.morrow",
+      "package": {
+        "name": "geometry",
+        "version": "1.0.0",
+        "kind": "library",
+        "private": false
+      },
+      "items": [
+        {
+          "name": "Rect",
+          "kind": "type",
+          "signature": "type Rect = { width: Int, height: Int }",
+          "docs": {
+            "summary": "A rectangle with integer sides.",
+            "params": {},
+            "throws": [],
+            "examples": [],
+            "since": "1.0.0",
+            "see": [],
+            "internal": false
+          },
+          "deprecated": false
+        },
+        {
+          "name": "Rect.area",
+          "kind": "method",
+          "signature": "fn Rect.area(self: view Rect) -> Int",
+          "docs": {
+            "summary": "Returns the area of the rectangle.",
+            "params": {},
+            "returns": "{Int} `width * height`.",
+            "throws": [],
+            "examples": [],
+            "see": [],
+            "internal": false
+          },
+          "deprecated": false
+        },
+        {
+          "name": "Rect.isValid",
+          "kind": "method",
+          "signature": "fn Rect.isValid(self: view Rect) -> Bool",
+          "docs": {
+            "summary": "Returns true when both sides are positive.",
+            "params": {},
+            "returns": "{Bool} Whether the rectangle has an area.",
+            "throws": [],
+            "examples": [],
+            "see": [],
+            "internal": false
+          },
+          "deprecated": false
+        },
+        {
+          "name": "Rect.scaled",
+          "kind": "method",
+          "signature": "fn Rect.scaled(self: view Rect, factor: Int) -> Rect",
+          "docs": {
+            "summary": "Returns a copy with both sides multiplied by `factor`.",
+            "params": {
+              "factor": {
+                "ty": "Int",
+                "text": "Multiplier for both sides."
+              }
+            },
+            "returns": "{Rect} The scaled rectangle.",
+            "throws": [],
+            "examples": [],
+            "see": [],
+            "internal": false
+          },
+          "deprecated": false
+        },
+        {
+          "name": "countValid",
+          "kind": "fn",
+          "signature": "fn countValid(shapes: List<Rect>) -> Int",
+          "docs": {
+            "summary": "Counts rectangles that have a positive area.",
+            "params": {
+              "shapes": {
+                "ty": "List<Rect>",
+                "text": "Rectangles to inspect."
+              }
+            },
+            "returns": "{Int} How many shapes are valid.",
+            "throws": [],
+            "examples": [],
+            "since": "1.0.0",
+            "see": [],
+            "internal": false
+          },
+          "deprecated": false
+        },
+        {
+          "name": "wider",
+          "kind": "fn",
+          "signature": "fn wider(a: Rect, b: Rect) -> Rect",
+          "docs": {
+            "summary": "Returns the wider of two rectangles. When the widths are equal the first argument wins.",
+            "params": {
+              "a": {
+                "ty": "Rect",
+                "text": "First candidate."
+              },
+              "b": {
+                "ty": "Rect",
+                "text": "Second candidate."
+              }
+            },
+            "returns": "{Rect} The rectangle with the greater width.",
+            "throws": [],
+            "examples": [],
+            "since": "1.0.0",
+            "see": [],
+            "internal": false
+          },
+          "deprecated": false
+        }
+      ]
+    }
+  ]
+}

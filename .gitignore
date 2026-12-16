@@ -16,3 +16,11 @@ editors/zed/grammars/
 editors/tree-sitter-morrow/build/
 editors/tree-sitter-morrow/*.o
 editors/tree-sitter-morrow/*.so
+
+# FreeBuff Sites local development state
+.wrangler/
+
+# Browser test dependencies and output
+node_modules/
+test-results/
+playwright-report/

@@ -1,3 +1,43 @@
+# Migration notes
+
+## From 0.4 to 0.5
+
+- **Project toolchain template changed.** `morrow new --toolchain NAME` now
+  creates a declarative toolchain project with `toolchain.toml` and a
+  `kind = "toolchain"` package manifest, not a `plugin.toml` template. Existing
+  plugins keep working with `plugin.toml` and `morrow plugin ...`; they are not
+  toolchains. To migrate a tool, keep it as a plugin or rewrite its manifest as
+  `toolchain.toml` with `[compiler]`/`[vm]` components.
+- **Lockfile format.** `morrow.lock` entries now include the archive `sha256`,
+  source prefixes (`registry+URL`, `git+URL`, `path+...`), optional `commit` for
+  git dependencies and optional `dev = "true"`. Run `morrow pkg install` to
+  rewrite an older lockfile in the new form.
+- **Dependency commands.** `morrow install`, `morrow add`, `morrow remove`,
+  `morrow update`, `morrow publish` and `morrow search` remain as top-level
+  aliases. Their full form is now `morrow pkg <command>`. `morrow pkg install`
+  resolves runtime and development dependencies; `--offline` uses only the
+  lockfile and caches.
+- **Registry publication.** `morrow publish --registry ./dir` still works with
+  a directory. For HTTP registries, register or log in first with
+  `morrow pkg register` / `morrow pkg login` and pass `--registry URL` or save
+  a default registry. Publishing requires a token and versions are immutable.
+- **Signatures.** Signing is optional. `morrow pkg publish . --sign KEY` and
+  `morrow pkg verify FILE --signature FILE` add Ed25519 signatures over the
+  package name, version and archive SHA-256. Unsigned packages still install.
+- **Package manifest metadata.** New optional fields are `authors`, `keywords`,
+  `categories`, `homepage`, `repository`, `documentation` and `private`.
+  `package.version` must now be a semantic version. Git dependencies may add
+  `rev`, `tag` or `branch`.
+- **Dependencies declared in a manifest.** A version requirement such as
+  `^1.0` is now resolved against an HTTP registry or a local registry directory.
+  Path and git dependencies are packaged on `morrow pkg install`. Transitive
+  dependencies are not installed automatically yet.
+- **Web and release assets.** There is no change to the `.mbc` or `.mpk` format
+  version; both stay compatible with 0.4 archives. New standalone binaries are
+  `morrowvm` and `morrow-lsp`.
+
+---
+
 # Migrating from Morrow v0.1
 
 The redesign is a breaking change. This guide lists each change, why it was
@@ -178,5 +218,6 @@ existing programs still run and build.
 | No plugins | `morrow plugin install DIR`; add `[plugins] grant = [...]` | Plugins are separate executables and need explicit permissions |
 
 A new project manifest now declares `kind = "application"`. Existing manifests
-without `kind` keep working and default to `application`. The hosted registry,
-package signatures, header import and FFI are not part of v0.4.
+without `kind` keep working and default to `application`. v0.4 had no hosted
+registry, package signatures, header import or FFI; v0.5 adds the registry, the
+hosted website and package signatures. Header import and FFI remain future work.

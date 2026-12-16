@@ -1,0 +1,237 @@
+{
+  "schema": "morrow-examples-v1",
+  "examples": [
+    {
+      "name": "assets",
+      "file": "examples/assets.morrow",
+      "mode": "check",
+      "args": null,
+      "description": "embedded assets in a fused build",
+      "source": "// Embedded resources are reached through the `Assets` capability, which never\n// touches the filesystem. Build a standalone program with:\n//   morrow build --fused examples/assets.morrow --asset examples/words.txt\nfn main(assets: Assets) throws IOError {\n    print(\"assets: {assets.entries().join(\\\", \\\")}\")\n    let text = assets.readText(\"words.txt\")?\n    print(\"words: {text.splitWhitespace().len()}\")\n    print(\"missing: {assets.exists(\\\"missing.txt\\\")}\")\n}\n"
+    },
+    {
+      "name": "args",
+      "file": "examples/args.morrow",
+      "mode": "run",
+      "args": "alpha beta",
+      "description": "program arguments",
+      "source": "// The `Args` capability is the only way to read process arguments.\nfn main(args: Args) {\n    print(\"argument count: {args.len()}\")\n    var index = 0\n    while index < args.len() {\n        let value = args.get(index) ?? \"?\"\n        print(\"{index}: {value}\")\n        index += 1\n    }\n}\n"
+    },
+    {
+      "name": "arrays",
+      "file": "examples/arrays.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "lists and fixed arrays",
+      "source": "// List literals, indexing, bounds-safe `get`, and nested lists.\nfn main() {\n    var numbers = [3, 1, 4, 1, 5]\n    numbers.push(9)\n    print(\"length {numbers.len()}\")\n    print(\"first {numbers[0]}, last {numbers[numbers.len() - 1]}\")\n\n    // `get` returns an Option instead of panicking on a bad index.\n    print(numbers.get(100) ?? -1)\n\n    let doubled = numbers.map(|value| value * 2)\n    print(doubled)\n\n    let evens = numbers.filter(|value| value % 2 == 0)\n    print(\"evens {evens}\")\n\n    let grid = [[1, 2], [3, 4]]\n    print(\"corner {grid[1][0]}\")\n}\n"
+    },
+    {
+      "name": "closures",
+      "file": "examples/closures.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "closures",
+      "source": "// Closures are values. Collection calls are eager, so the order of effects\n// matches the order of the calls.\nfn visit(value: Int) -> Int {\n    print(\"visit {value}\")\n    return value * 2\n}\n\nfn main() {\n    let factor = 3\n    let values = [5, 1, 4, 2]\n\n    let scaled = values.map(|value| value * factor)\n    print(scaled)\n\n    let small = values.filter(|value| value < 4)\n    print(small)\n\n    var sorted = values\n    sorted.sortBy(|value| value)\n    print(sorted)\n\n    for value in values {\n        print(\"visit {value}\")\n    }\n    let doubled = values.map(|value| value * 2)\n    print(doubled)\n}\n"
+    },
+    {
+      "name": "data",
+      "file": "examples/data.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "data processing",
+      "source": "// Records, arrays and nested objects are ordinary data.\nfn main() {\n    let user = {\n        name: \"Sheldi\",\n        age: 13,\n        active: true\n    }\n\n    print(\"Hello, {user.name}!\")\n    print(user[\"name\"])\n    print(\"age {user.age}, active {user.active}\")\n\n    let game = {\n        title: \"Morrow Quest\",\n        players: [\n            { name: \"Alice\", score: 100 },\n            { name: \"Bob\", score: 85 }\n        ],\n        settings: {\n            fullscreen: true,\n            volume: 0.8\n        }\n    }\n\n    print(\"{game.title}: {game.players.len()} players\")\n    for player in game.players {\n        print(\"{player.name}: {player.score}\")\n    }\n\n    if game.settings.fullscreen {\n        print(\"fullscreen at volume {game.settings.volume}\")\n    }\n\n    var scores = [10, 20, 30]\n    scores.push(40)\n    print(\"scores {scores}\")\n}\n"
+    },
+    {
+      "name": "enums",
+      "file": "examples/enums.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "enums and patterns",
+      "source": "// Sum types and exhaustive matching.\nenum Shape {\n    Circle(radius: Float)\n    Rect { width: Float, height: Float }\n}\n\nfn area(shape: Shape) -> Float {\n    return match shape {\n        .Circle(radius) => 3.14159 * radius * radius\n        .Rect { width, height } => width * height\n    }\n}\n\nfn main() {\n    let shapes = [\n        Shape.Circle(1.0),\n        Shape.Rect { width: 2.0, height: 3.0 }\n    ]\n    for shape in shapes {\n        print(\"{area(shape):.2}\")\n    }\n}\n"
+    },
+    {
+      "name": "errors",
+      "file": "examples/errors.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "Result, ?, throws IOError",
+      "source": "// Typed errors: throw, propagation with `?`, and handling with `catch`.\nenum ConfigError {\n    MissingPort\n    BadPort(port: Text)\n}\n\nfn parsePort(text: view Text) -> Int throws ConfigError {\n    let parsed = Int.parse(text) catch (e) {\n        throw ConfigError.BadPort(text)\n    }\n    if parsed < 1 || parsed > 65535 {\n        throw ConfigError.BadPort(text)\n    }\n    return parsed\n}\n\nfn loadPort(text: Text?) -> Int throws ConfigError {\n    let raw = text ?? throw ConfigError.MissingPort\n    return parsePort(raw)?\n}\n\nfn main() {\n    let good = loadPort(.Some(\"8080\")) catch { 0 }\n    let bad = loadPort(.None) catch (e) {\n        print(\"using default after {e}\")\n        -1\n    }\n    print(\"{good} {bad}\")\n}\n"
+    },
+    {
+      "name": "files",
+      "file": "examples/files.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "the Fs capability",
+      "source": "// Files are reached through the `Fs` capability, and every operation returns\n// a Result that must be handled.\nfn main(fs: Fs) throws IOError {\n    let path = \"target/morrow-example.txt\"\n    fs.writeText(path, \"Morrow wrote this file.\\nSecond line.\\n\")?\n\n    print(\"exists: {fs.exists(path)}\")\n    let text = fs.readText(path)?\n    for line in text.split(\"\\n\") {\n        if line.len() > 0 {\n            print(\"| {line}\")\n        }\n    }\n}\n"
+    },
+    {
+      "name": "fizzbuzz",
+      "file": "examples/fizzbuzz.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "loops and conditionals",
+      "source": "// FizzBuzz is a real program: loops, conditionals and integer remainder.\nfn main() {\n    for i in 1..=15 {\n        if i % 15 == 0 {\n            print(\"FizzBuzz\")\n        } else if i % 3 == 0 {\n            print(\"Fizz\")\n        } else if i % 5 == 0 {\n            print(\"Buzz\")\n        } else {\n            print(i)\n        }\n    }\n}\n"
+    },
+    {
+      "name": "functions",
+      "file": "examples/functions.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "functions, defaults, extension methods",
+      "source": "// Functions come in block form and expression form.\nfn square(value: Int) -> Int = value * value\n\nfn greet(name: Text) -> Text {\n    return \"Hello, {name}!\"\n}\n\nfn factorial(n: Int) -> Int {\n    if n <= 1 {\n        return 1\n    }\n    return n * factorial(n - 1)\n}\n\nfn main() {\n    print(square(7))\n    print(greet(\"Morrow\"))\n    print(\"5! = {factorial(5)}\")\n}\n"
+    },
+    {
+      "name": "generics",
+      "file": "examples/generics.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "generic types and methods",
+      "source": "// Generic collection types compose: a list of lists, a map of lists, and an\n// Option inside a Map.\ntype Matrix = List<List<Int>>\ntype Index = Map<Text, List<Int>>\n\nfn main() {\n    let matrix: Matrix = [[1, 2], [3, 4]]\n    print(\"{matrix.len()} rows\")\n\n    var index: Index = Map.new()\n    index.insert(\"evens\", [2, 4, 6])\n    index.insert(\"odds\", [1, 3, 5])\n\n    for (label, values) in index.sorted() {\n        print(\"{label}: {values.len()} values\")\n    }\n\n    let maybe: List<Int?> = [.Some(1), .None, .Some(3)]\n    for value in maybe {\n        print(value ?? 0)\n    }\n}\n"
+    },
+    {
+      "name": "hello",
+      "file": "examples/hello.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "the smallest program",
+      "source": "fn main() {\n    print(\"Hello from Morrow!\")\n}\n"
+    },
+    {
+      "name": "iteration",
+      "file": "examples/iteration.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "for, for mut, ranges",
+      "source": "// `for item in items` binds an immutable copy. `for mut item in items` is a\n// mutable place: the value is written back to the collection after every pass.\ntype Counter = {\n    label: Text,\n    value: Int\n}\n\nfn main() {\n    var counters = [\n        Counter { label: \"a\", value: 1 },\n        Counter { label: \"b\", value: 2 }\n    ]\n\n    for mut counter in counters {\n        counter.value += 10\n    }\n    for counter in counters {\n        print(\"{counter.label}: {counter.value}\")\n    }\n\n    var numbers = [1, 2, 3, 4]\n    for mut number in numbers {\n        if number % 2 == 0 {\n            continue\n        }\n        number *= 10\n    }\n    print(numbers)\n\n    var rows = [[1, 2], [3, 4]]\n    for mut row in rows {\n        row[0] += 100\n    }\n    print(rows)\n}\n"
+    },
+    {
+      "name": "json-decode",
+      "file": "examples/json-decode.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "decoding JSON into data",
+      "source": "// Decode JSON into a typed record. Field types drive the conversion, and a\n// missing optional field takes its declared default.\ntype User = {\n    name: Text,\n    age: Int,\n    email: Text? = .None\n}\n\nfn main() throws JsonError {\n    let source = \"\\{ \\\"name\\\": \\\"Ada\\\", \\\"age\\\": 36, \\\"email\\\": \\\"ada@example.com\\\" \\}\"\n    let user = Json.decode<User>(source)?\n    let email = user.email ?? \"no email\"\n    print(\"{user.name} is {user.age}: {email}\")\n\n    let partial = Json.decode<User>(\"\\{ \\\"name\\\": \\\"Grace\\\", \\\"age\\\": 85 \\}\")?\n    print(Json.encode(partial)?)\n\n    // A wrong type is an error, not a silent default.\n    let broken = Json.decode<User>(\"\\{ \\\"name\\\": 1, \\\"age\\\": 2 \\}\") catch (error) {\n        print(\"decode failed\")\n        return\n    }\n    print(broken.name)\n}\n"
+    },
+    {
+      "name": "json",
+      "file": "examples/json.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "the Json type",
+      "source": "// JSON is a first-class value. Parsing returns Result, so `?` propagates\n// failures; indexing returns Option, so a missing key is distinct from null.\nfn main() throws JsonError {\n    let text = \"\\{ \\\"name\\\": \\\"Morrow\\\", \\\"version\\\": 1, \\\"preview\\\": null \\}\"\n    let data = Json.parse(text)?\n\n    print(data.text(\"name\") ?? \"?\")\n    print(data.int(\"version\") ?? 0)\n    print(data.has(\"preview\"))\n    print(data.has(\"missing\"))\n\n    // A missing key is Option.None; an explicit null is Option.Some(Json.Null).\n    match data[\"missing\"] {\n        .None => print(\"missing key\")\n        .Some(value) => print(\"present {value}\")\n    }\n    match data[\"preview\"] {\n        .None => print(\"missing key\")\n        .Some(value) => print(\"present {value}\")\n    }\n\n    print(Json.stringify(data)?)\n    print(Json.encode(data)?)\n}\n"
+    },
+    {
+      "name": "maps",
+      "file": "examples/maps.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "map literals, lookup, sorted iteration",
+      "source": "// Maps hold arbitrary keys. A map is not a record: keys are looked up at\n// runtime, so use a map when the key is not fixed in the source.\nfn main() {\n    var scores = map { \"Ada\": 42, \"Grace\": 51 }\n    scores[\"Linus\"] = 37\n    let ada = scores[\"Ada\"] ?? 0\n    print(\"Ada has {ada}\")\n    let missing = scores.get(\"Nobody\") ?? 0\n    print(\"missing: {missing}\")\n\n    // Iteration order is not specified; `sorted` gives a stable order by key.\n    for (name, score) in scores.sorted() {\n        print(\"{name} -> {score}\")\n    }\n\n    var heights: Map<Int, Text> = Map.new()\n    heights.insert(1, \"one\")\n    heights.insert(2, \"two\")\n    print(heights[2] ?? \"missing\")\n}\n"
+    },
+    {
+      "name": "models",
+      "file": "examples/models.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "one program on all four execution models",
+      "source": "// One program for the conformance suite: it uses only the shared core, so the\n// interpreter, the bytecode VM, the fused executable and the native backend\n// must print exactly the same lines.\nfn step(value: Int) -> Int {\n    if value % 3 == 0 {\n        return value * 2\n    }\n    return value + 1\n}\n\nfn main() {\n    var total = 0\n    for i in 1..=5 {\n        total += step(i)\n    }\n    print(\"total {total}\")\n\n    // Checked arithmetic, float formatting and text concatenation.\n    let ratio = 3.5 / 2.0\n    print(\"ratio {ratio}\")\n    let word = \"join\"\n    print(\"text {word}\")\n    print(7 / 2)\n    print(!false)\n}\n"
+    },
+    {
+      "name": "nested",
+      "file": "examples/nested.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "nested data",
+      "source": "// Lists, records and maps nest freely. Every level keeps its static type.\ntype Person = {\n    name: Text,\n    tags: List<Text>,\n    scores: Map<Text, Int>\n}\n\ntype Team = {\n    name: Text,\n    members: List<Person>\n}\n\nfn main() {\n    var scores: Map<Text, Int> = Map.new()\n    scores.insert(\"math\", 90)\n    scores.insert(\"art\", 84)\n\n    let people: List<Person> = [\n        { name: \"Ada\", tags: [\"compiler\", \"math\"], scores: scores },\n        { name: \"Grace\", tags: [\"navy\", \"math\"], scores: scores }\n    ]\n\n    let team: Team = { name: \"Languages\", members: people }\n    print(team.name)\n\n    for person in team.members {\n        let first = person.tags[0]\n        let math = person.scores[\"math\"] ?? 0\n        print(\"{person.name}: {first}, math {math}\")\n    }\n\n    let matrix = [[1, 2, 3], [4, 5, 6]]\n    print(\"rows {matrix.len()}, middle {matrix[1][1]}\")\n}\n"
+    },
+    {
+      "name": "nullable",
+      "file": "examples/nullable.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "T?, .Some, .None, ??",
+      "source": "// `T?` is Option<T>: the value may be absent. `??` supplies a fallback, and\n// `match` handles both cases explicitly.\nfn find(names: view List<Text>, wanted: Text) -> Int? {\n    var index = 0\n    for name in names {\n        if name == wanted {\n            return .Some(index)\n        }\n        index += 1\n    }\n    return .None\n}\n\nfn main() {\n    let names = [\"Ada\", \"Grace\", \"Linus\"]\n\n    let ada = find(names, \"Ada\")\n    print(ada ?? -1)\n\n    match find(names, \"Nobody\") {\n        .Some(index) => print(\"found at {index}\")\n        .None => print(\"not found\")\n    }\n\n    let port: Int? = .Some(8080)\n    let chosen = port ?? 80\n    print(\"port {chosen}\")\n}\n"
+    },
+    {
+      "name": "objects",
+      "file": "examples/objects.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "methods and dynamic dispatch",
+      "source": "// Object literals are records. Fields can have different types, and a record\n// literal converts to a declared record type when the fields match exactly.\ntype Player = {\n    name: Text,\n    score: Int,\n    active: Bool\n}\n\nextend Player {\n    fn label(self: view Player) -> Text {\n        let state = if self.active { \"active\" } else { \"resting\" }\n        return \"{self.name}: {self.score} ({state})\"\n    }\n}\n\nfn main() {\n    let player: Player = {\n        name: \"Ada\",\n        score: 42,\n        active: true\n    }\n    print(player.label())\n\n    // Dot access and a fixed text key reach the same field.\n    print(player.name)\n    print(player[\"score\"])\n\n    // A record without a declared type keeps its inferred structural type.\n    let settings = {\n        title: \"Morrow\",\n        volume: 0.8,\n        fullscreen: false\n    }\n    print(\"{settings.title} at {settings.volume}\")\n}\n"
+    },
+    {
+      "name": "patterns",
+      "file": "examples/patterns.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "pattern matching",
+      "source": "// Match expressions as values, with payload and unit variants.\nenum Token {\n    Number(value: Int)\n    Plus\n    Minus\n}\n\nfn evaluate(tokens: view List<Token>) -> Int {\n    var total = 0\n    for token in tokens {\n        total += match token {\n            .Number(value) => value\n            .Plus => 1\n            .Minus => -1\n        }\n    }\n    return total\n}\n\nfn main() {\n    let tokens = [Token.Number(10), Token.Plus, Token.Minus]\n    print(evaluate(tokens))\n}\n"
+    },
+    {
+      "name": "pipelines",
+      "file": "examples/pipelines.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "the \\| pipeline",
+      "source": "// `|>` passes the value on the left as the first argument of the call on the\n// right, or as the receiver after a leading dot. Stages stay eager and run\n// left to right.\nfn sum(numbers: view List<Int>) -> Int {\n    var total = 0\n    for number in numbers {\n        total += number\n    }\n    return total\n}\n\nfn double(value: Int) -> Int = value * 2\n\nfn main() {\n    let numbers = [1, 2, 3, 4, 5, 6]\n\n    let evens = numbers |> .filter(|value| value % 2 == 0)\n    print(evens)\n\n    let total = numbers |> sum\n    print(\"total {total}\")\n\n    let doubledTotal = numbers |> sum |> double\n    print(\"doubled total {doubledTotal}\")\n\n    let scaled = numbers |> .map(|value| value * 10)\n    print(scaled)\n}\n"
+    },
+    {
+      "name": "ranges",
+      "file": "examples/ranges.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "0..n and 0..=n",
+      "source": "// `0..n` stops before n; `0..=n` includes it.\nfn main() {\n    var exclusive: List<Int> = []\n    for i in 0..4 {\n        exclusive.push(i)\n    }\n    print(exclusive)\n\n    var inclusive: List<Int> = []\n    for i in 0..=4 {\n        inclusive.push(i)\n    }\n    print(inclusive)\n\n    var countdown: List<Int> = []\n    for i in 3..0 {\n        countdown.push(i)\n    }\n    print(\"empty when the start is not below the end: {countdown.len()}\")\n}\n"
+    },
+    {
+      "name": "structs",
+      "file": "examples/structs.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "record types, extend, view and mut",
+      "source": "// Product types, extension methods, and read and write views.\ntype Point = { x: Int, y: Int }\n\nextend Point {\n    fn lengthSquared(self: view Point) -> Int = self.x * self.x + self.y * self.y\n\n    fn shift(self: mut Point, dx: Int, dy: Int) {\n        self.x += dx\n        self.y += dy\n    }\n}\n\nfn main() {\n    // A record literal converts to `Point` when the fields match exactly.\n    var point = { x: 3, y: 4 }\n    print(point.lengthSquared())\n    point.shift(2, -1)\n    print(\"({point.x}, {point.y})\")\n\n    // The named-constructor spelling also works.\n    var origin = Point { x: 0, y: 0 }\n    origin.shift(1, 1)\n    print(\"({origin.x}, {origin.y})\")\n}\n"
+    },
+    {
+      "name": "temperature",
+      "file": "examples/temperature.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "floats and typed functions",
+      "source": "// Temperature conversion, with a typed function and an array of readings.\nfn celsiusToFahrenheit(celsius: Float) -> Float = celsius * 9.0 / 5.0 + 32.0\n\nfn main() {\n    let readings = [0.0, 20.0, 37.0, 100.0]\n    for celsius in readings {\n        let fahrenheit = celsiusToFahrenheit(celsius)\n        print(\"{celsius} C = {fahrenheit} F\")\n    }\n}\n"
+    },
+    {
+      "name": "tests",
+      "file": "examples/tests.morrow",
+      "mode": "test",
+      "args": null,
+      "description": "@test functions and assert",
+      "source": "// `morrow test examples/tests.morrow` runs each function marked `@test`.\nfn add(a: Int, b: Int) -> Int = a + b\n\n@test\nfn addWorks() {\n    assert(add(2, 3) == 5, \"2 + 3 must be 5\")\n}\n\n@test\nfn addHandlesNegatives() {\n    assert(add(-2, 3) == 1, \"-2 + 3 must be 1\")\n}\n"
+    },
+    {
+      "name": "types",
+      "file": "examples/types.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "T[], T[N], {K: V}, records",
+      "source": "// Concise type syntax: T[] is List<T>, T[N] is a fixed array, and\n// {K: V} is Map<K, V>. Suffixes bind left to right.\ntype Index = {Text: Int[]}\ntype Grid = Int[3][4]\ntype Report = {\n    title: Text\n    index: {Text: Int[]}\n}\n\nfn total(values: {Text: Int[]}) -> Int {\n    var count = 0\n    for (_, items) in values {\n        count += items.len()\n    }\n    return count\n}\n\nfn main() {\n    let row: Int[3] = [1, 2, 3]\n    print(\"row sum {row[0] + row[1] + row[2]}\")\n\n    // Int[3][4] is four rows of three Int values.\n    let grid: Grid = [[1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12]]\n    print(\"grid {grid[3][2]}\")\n\n    let nested: Int[][3] = [[1], [2, 3], [4, 5, 6]]\n    print(\"nested {nested.len()} {nested[2].len()}\")\n\n    let fixedRows: Int[2][] = [[1, 2], [3, 4]]\n    print(\"fixed rows {fixedRows.len()} {fixedRows[1][0]}\")\n\n    // Optional array, then array of optional values.\n    let optionalArray: Int[]? = .Some([7, 8])\n    print(\"optional array {optionalArray.unwrapOr([0]).len()}\")\n\n    let optionalCells: Int?[] = [.Some(9), .None]\n    print(\"optional cells {optionalCells[0] ?? -1} {optionalCells[1] ?? -1}\")\n\n    var index: Index = Map.new()\n    index.insert(\"evens\", [2, 4, 6])\n    index.insert(\"odds\", [1, 3, 5])\n    let tags: {Text: Int[]} = index\n    let report: Report = { title: \"counts\", index: tags }\n    print(\"report {report.title} {total(report.index)}\")\n\n    // The generic spelling and the concise spelling are the same type.\n    var legacy: Map<Text, Int> = Map.new()\n    legacy.insert(\"Ada\", 42)\n    let scores: {Text: Int} = legacy\n    print(\"Ada score {scores[\\\"Ada\\\"] ?? 0}\")\n}\n"
+    },
+    {
+      "name": "variables",
+      "file": "examples/variables.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "let, var, interpolation",
+      "source": "// Bindings: `let` is fixed after its first value, `var` can change, and\n// `const` is computed once and belongs to the whole program.\nconst greeting = \"Hello\"\nconst limit: Int = 3\n\nfn main() {\n    let name = \"Ada\"\n    let age: Int = 36\n    var count = 0\n\n    count += 1\n    count += 1\n\n    let nickname: Text? = .None\n    let shown = nickname ?? name\n\n    print(\"{greeting}, {shown}!\")\n    print(\"{age} years old, counted {count} of {limit}\")\n}\n"
+    },
+    {
+      "name": "wordcount",
+      "file": "examples/wordcount.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "text, maps and files together",
+      "source": "// Read a file through the `Fs` capability and count words.\nfn countWords(text: view Text) -> Map<Text, Int> {\n    var counts: Map<Text, Int> = Map.new()\n    for word in text.splitWhitespace() {\n        let clean = word.trim().toLower()\n        if clean.len() == 0 {\n            continue\n        }\n        let seen = counts[clean] ?? 0\n        counts[clean] = seen + 1\n    }\n    return counts\n}\n\nfn main(fs: Fs) throws IOError {\n    let text = fs.readText(\"examples/words.txt\")?\n    let counts = countWords(text)\n    let morrow = counts[\"morrow\"] ?? 0\n    print(\"distinct words: {counts.len()}\")\n    print(\"morrow appears {morrow} times\")\n}\n"
+    }
+  ]
+}

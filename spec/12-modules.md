@@ -108,9 +108,10 @@ A package is distributed as a `.mpk` archive. The archive carries a manifest,
 native libraries and dependency archives or extracted directories. The container
 and its integrity rules are in [26](26-ecosystem.md). Runtime dependencies are
 copied under `dependencies/`; development dependencies stay in the manifest.
-`morrow install` writes `morrow.lock` with a SHA-256 for each resolved local
-package. A hosted registry that fills the role described in §12.5 is not
-implemented yet.
+`morrow install` writes `morrow.lock` with a SHA-256 for each resolved package
+from a path, git or registry source. A hosted registry with accounts and
+packages is implemented, but compiler import of packages as described in §12.5
+is not implemented yet.
 
 ### Workspaces
 

@@ -67,6 +67,22 @@ pub struct PackageInfo {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homepage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documentation: Option<String>,
+    /// Private packages are visible only to their owners and collaborators on a
+    /// registry. The archive itself has no enforcement; the registry does.
+    #[serde(default)]
+    pub private: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +108,13 @@ pub struct DependencySpec {
     pub git: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry: Option<String>,
+    /// Git revision (full or short commit hash). Pinned in `morrow.lock`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     #[serde(default)]
     pub representation: DependencyRepresentation,
 }
@@ -236,6 +259,9 @@ impl PackageManifest {
                 "`package.version` must not be empty".into(),
             ));
         }
+        crate::semver::Version::parse(&package.version).map_err(|error| {
+            PackageError::Invalid(format!("`package.version` is not semver: {error}"))
+        })?;
         let dependencies = parse_dependencies(raw.get("dependencies"))?;
         let dev_dependencies = parse_dependencies(
             raw.get("dev-dependencies")
@@ -287,6 +313,48 @@ impl PackageManifest {
         }
     }
 
+    /// The project's pinned toolchain reference from `[toolchain] use = "..."`.
+    pub fn toolchain_pin(&self) -> Option<String> {
+        self.raw
+            .get("toolchain")
+            .and_then(|toolchain| toolchain.get("use"))
+            .and_then(toml::Value::as_str)
+            .map(str::to_string)
+    }
+
+    /// Set or clear the project's toolchain pin, keeping the rest of the
+    /// manifest intact.
+    pub fn set_toolchain_pin(&mut self, value: Option<&str>) {
+        let root = match &mut self.raw {
+            toml::Value::Table(root) => root,
+            other => {
+                *other = toml::Value::Table(toml::map::Map::new());
+                match other {
+                    toml::Value::Table(root) => root,
+                    _ => unreachable!(),
+                }
+            }
+        };
+        match value {
+            Some(value) => {
+                let toolchain = root
+                    .entry("toolchain".to_string())
+                    .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
+                if let toml::Value::Table(table) = toolchain {
+                    table.insert("use".into(), toml::Value::String(value.to_string()));
+                }
+            }
+            None => {
+                if let Some(toml::Value::Table(table)) = root.get_mut("toolchain") {
+                    table.remove("use");
+                    if table.is_empty() {
+                        root.remove("toolchain");
+                    }
+                }
+            }
+        }
+    }
+
     pub fn to_toml_string(&self) -> Result<String, PackageError> {
         // Start from the original document so custom sections survive a
         // dependency edit. Known fields are refreshed from the typed view.
@@ -318,6 +386,35 @@ impl PackageManifest {
         }
         if let Some(license) = &self.package.license {
             package.insert("license".into(), toml::Value::String(license.clone()));
+        }
+        for (key, values) in [
+            ("authors", &self.package.authors),
+            ("keywords", &self.package.keywords),
+            ("categories", &self.package.categories),
+        ] {
+            if !values.is_empty() {
+                package.insert(
+                    key.into(),
+                    toml::Value::Array(
+                        values
+                            .iter()
+                            .map(|value| toml::Value::String(value.clone()))
+                            .collect(),
+                    ),
+                );
+            }
+        }
+        for (key, value) in [
+            ("homepage", &self.package.homepage),
+            ("repository", &self.package.repository),
+            ("documentation", &self.package.documentation),
+        ] {
+            if let Some(value) = value {
+                package.insert(key.into(), toml::Value::String(value.clone()));
+            }
+        }
+        if self.package.private {
+            package.insert("private".into(), toml::Value::Boolean(true));
         }
         root.insert("package".into(), toml::Value::Table(package));
         if !self.dependencies.is_empty() {
@@ -411,11 +508,41 @@ fn parse_dependencies(
                     )))
                 }
             };
+            let rev = table
+                .get("rev")
+                .and_then(toml::Value::as_str)
+                .map(str::to_string);
+            let tag = table
+                .get("tag")
+                .and_then(toml::Value::as_str)
+                .map(str::to_string);
+            let branch = table
+                .get("branch")
+                .and_then(toml::Value::as_str)
+                .map(str::to_string);
+            if [&rev, &tag, &branch]
+                .iter()
+                .filter(|value| value.is_some())
+                .count()
+                > 1
+            {
+                return Err(PackageError::Invalid(format!(
+                    "dependency `{name}` names more than one of rev, tag and branch"
+                )));
+            }
+            if git.is_none() && (rev.is_some() || tag.is_some() || branch.is_some()) {
+                return Err(PackageError::Invalid(format!(
+                    "dependency `{name}` uses rev, tag or branch without `git`"
+                )));
+            }
             DependencySpec {
                 version,
                 path,
                 git,
                 registry,
+                rev,
+                tag,
+                branch,
                 representation,
             }
         } else {
@@ -464,6 +591,15 @@ fn dependencies_to_table(
             }
             if let Some(registry) = &spec.registry {
                 entry.insert("registry".into(), toml::Value::String(registry.clone()));
+            }
+            for (key, value) in [
+                ("rev", &spec.rev),
+                ("tag", &spec.tag),
+                ("branch", &spec.branch),
+            ] {
+                if let Some(value) = value {
+                    entry.insert(key.into(), toml::Value::String(value.clone()));
+                }
             }
             entry.insert(
                 "representation".into(),

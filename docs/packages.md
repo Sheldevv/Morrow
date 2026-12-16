@@ -1,0 +1,253 @@
+# Packages and dependencies
+
+Morrow has one package format for everything it distributes.
+
+- `.mbc` is Morrow bytecode: a portable image for MorrowVM.
+- `.mpk` is a Morrow Package: a versioned archive with a manifest, metadata,
+  code, resources, headers, documentation and integrity hashes.
+
+The package subsystem is implemented in the `morrow-package` crate and the
+`morrow pkg` commands. `morrow-registry` stores and serves packages over HTTP.
+The format is defined in [spec/26](../spec/26-ecosystem.md).
+
+## The four package kinds
+
+| Kind | Manifest value | Typical contents |
+|---|---|---|
+| Application | `application` | `bytecode/main.mbc`, assets, generated docs |
+| Morrow library | `library` | `bytecode/lib.mbc`, generated header `headers/<name>.mh`, docs, README |
+| Morrow C library | `native-library` | Platform native libraries, optional Morrow and C headers, docs |
+| Toolchain | `toolchain` | `toolchain.toml`, compiler and VM components, SDKs, native binaries |
+
+All four use the same archive, registry API, search, ownership and signature
+rules.
+
+## Archive format
+
+An `.mpk` file is a custom container, not a ZIP file:
+
+- Magic `MORROWPK` with a 160-byte header and a format version (1.0).
+- A TOML manifest and an offset-indexed entry table.
+- SHA-256 hashes for the manifest, the entry index, each entry and an internal
+  package hash.
+- Per-entry DEFLATE for compressible data; already compressed files are stored.
+- Content deduplication between identical entries and deterministic output for
+  the same input.
+- Lazy entry reads: `morrow inspect --list` does not decompress every entry.
+
+There are two different hashes and they must not be confused:
+
+1. The **package hash** (`PackageReader::package_hash_hex`) is an internal
+   checksum over the archive with the hash field zeroed. `inspect --verify`
+   checks it.
+2. The **archive SHA-256** (`sha256` in the registry, lockfile and signatures)
+   is the SHA-256 of the whole `.mpk` file as distributed. `morrow pkg verify`
+   and the registry use this value.
+
+Archives never run code while they are installed. Extraction rejects absolute
+paths, `..` components and escaping paths; `morrow inspect` and the registry
+read entries through validated relative paths.
+
+## Project manifest
+
+```toml
+[package]
+name = "geometry"
+version = "1.2.0"
+kind = "library"
+description = "Rectangles, areas and scaling"
+license = "MIT"
+authors = ["Ada Lovelace"]
+keywords = ["geometry", "math"]
+categories = ["math"]
+homepage = "https://example.org/geometry"
+repository = "https://github.com/example/geometry"
+documentation = "https://example.org/geometry/docs"
+private = false
+
+[dependencies]
+units = "^1.0"
+helpers = { path = "../helpers" }
+upstream = { git = "https://example.com/lib.git", tag = "v2.0.0" }
+internal = { version = "^0.3", registry = "https://registry.example.org", dev = true }
+```
+
+- `name` and `version` are required. `version` must be valid semantic version.
+- `kind` defaults to `application`.
+- `authors`, `keywords`, `categories`, `homepage`, `repository`, `documentation`
+  and `private` are published as metadata and shown by the website.
+- A dependency is a version requirement, a `path`, a `git` repository with an
+  optional `rev`, `tag` or `branch`, or a registry-qualified entry. `dev = true`
+  marks a development dependency.
+- For a toolchain project, `[toolchain] use = "name@version"` pins a toolchain
+  and `grant = [...]` grants its permissions. See [toolchains](toolchains.md).
+
+Semantic version requirements follow Cargo-style rules. A bare version like
+`1.2` means `^1.2`. Supported forms are `^`, `~`, `=`, `>=`, `<=`, `>`, `<`,
+`*` and comma-separated comparators. Pre-release versions are only selected
+when the requirement names a pre-release.
+
+## Development workflow
+
+```bash
+morrow new --lib geometry             # create a library project
+cd geometry
+morrow check
+morrow test
+morrow package .                      # writes geometry-1.0.0.mpk and store/ docs
+morrow inspect geometry-1.0.0.mpk --list --verify
+morrow doc --json src/lib.morrow      # machine-readable API header
+```
+
+`morrow package` compiles the library to bytecode, generates public headers
+(`headers/<name>.mh`), renders API documentation (`docs/<name>.md`), includes
+the README and writes `<name>-<version>.mpk`. `morrow inspect PKG` shows
+metadata; `--list` lists entries; `--verify` validates every hash.
+
+`morrow doc` reads JSDoc-style comments (`@param`, `@returns`, `@throws`,
+`@example`, `@deprecated`, `@since`, `@see`, `@internal`) and attribute-style
+tags.
+
+## Adding and installing dependencies
+
+```bash
+morrow pkg add geometry                       # latest matching registry version
+morrow pkg add geometry@1.2.0                 # exact version
+morrow pkg add geometry --dev
+morrow pkg add --path ../geometry             # local path dependency
+morrow pkg add --git https://example.com/lib.git --tag v1.0.0
+morrow pkg install                            # resolve, verify, cache, write morrow.lock
+morrow pkg install --offline                  # use lockfile and caches only
+morrow pkg remove geometry
+morrow update                                 # refresh non-git dependencies to newer versions
+morrow pkg tree [--json]
+morrow pkg info geometry[@1.2.0] [--json]
+```
+
+The top-level aliases `morrow add`, `morrow remove`, `morrow install`,
+`morrow update`, `morrow publish` and `morrow search` call the same code.
+
+`morrow pkg add` edits `morrow.toml` and adds the dependency. It does not
+install dependency packages globally; applications are not installed as a
+side effect of adding a library.
+
+`morrow pkg install` resolves every runtime and development dependency from
+the project manifest:
+
+- **Path dependencies** are packaged from their directory into
+  `.morrow/packages/<name>.mpk`.
+- **Git dependencies** are cloned with the system `git` command into the
+  shared cache (`cache/git/<sha16>`), checked out at `rev`, `tag` or the tip of
+  `branch` (or the default branch), and pinned to a full commit hash in
+  `morrow.lock`. Later installs reuse the locked commit; `--offline` reuses
+  the cached clone.
+- **Registry dependencies** select the highest version that satisfies the
+  requirement and is not yanked, download the `.mpk`, verify its archive
+  SHA-256 and package hash, and cache it both in `.morrow/packages/<name>.mpk`
+  and in the shared user cache `cache/packages/<name>-<version>.mpk`.
+
+Each installed archive is written to `.morrow/packages/<name>.mpk`.
+
+### Lockfile
+
+`morrow.lock` records the exact resolution:
+
+```toml
+version = 1
+
+[[package]]
+name = "geometry"
+version = "1.2.0"
+source = "registry+https://registry.example.org"
+sha256 = "0123456789abcdef..."
+
+[[package]]
+name = "upstream"
+version = "2.0.0"
+source = "git+https://example.com/lib.git"
+sha256 = "..."
+commit = "4f1c0a8..."
+
+[[package]]
+name = "helpers"
+version = "0.3.0"
+source = "path+../helpers"
+sha256 = "..."
+dev = "true"
+```
+
+A locked registry or git dependency is only reused if its source and version
+still satisfy the manifest. If the lockfile points to a missing cache entry
+while `--offline` is set, install fails with a clear error.
+
+**Current limit:** resolution is one level deep. `install` resolves the
+dependencies declared in the root project. Dependencies declared inside a
+dependency's own manifest are stored in its metadata and shown by the registry
+and website, but they are not installed automatically yet.
+
+**Current limit:** packaged libraries are distribution artifacts with headers
+and documentation. The checker does not import compiled library code or
+generated `.mh` headers from an `.mpk` yet; programs still compile from one
+source file. This is listed in
+[IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md).
+
+## Installation locations
+
+1. **Project-local** (implemented): `.morrow/packages/*.mpk`, `.morrow/toolchains/`
+   and `morrow.lock` inside the project. This is where dependencies for a
+   project are installed. Vendoring by copying `.morrow/packages` is possible
+   but there is no `vendor` command yet.
+2. **Global user store** (implemented as a shared cache and toolchain store):
+   the shared package cache is reused across projects so the same archive is
+   not downloaded twice, and `morrow toolchain install` writes to
+   `<morrow home>/toolchains/`.
+3. **System-wide** (implemented for toolchain discovery): `morrow` also looks
+   in system toolchain directories (`/usr/local/share/morrow`,
+   `/usr/share/morrow` on Unix) when `MORROW_TOOLCHAIN_HOME` and user roots do
+   not contain a toolchain. There is no system-wide package install command.
+
+## Publishing and signatures
+
+```bash
+morrow pkg register --username alice --password '...' --registry http://127.0.0.1:8787
+morrow pkg publish .                                  # to the saved default registry
+morrow pkg publish . --dry-run                        # build and validate only
+morrow pkg keygen -o alice.key                        # Ed25519 key pair, mode 0600
+morrow pkg publish . --sign alice.key                 # attach a detached signature
+morrow pkg sign geometry-1.0.0.mpk --key alice.key    # writes geometry-1.0.0.mpk.sig
+morrow pkg verify geometry-1.0.0.mpk --public-key HEX
+```
+
+- `keygen` writes a private key file with the public key in its header and
+  prints the public key in hex. `sign` writes a detached JSON signature file
+  (`<file>.sig`, format `morrow-signature-v1`).
+- A signature signs the exact text `format`, `name`, `version` and `sha256` of
+  the archive. It proves who published that archive and that it was not
+  changed afterwards.
+- `publish --sign KEY` uploads the signature in the `X-Morrow-Public-Key` and
+  `X-Morrow-Signature` headers. The registry verifies it, stores it with the
+  version and returns it on download. `morrow pkg download` writes the
+  signature next to the archive as `<file>.sig.json` when the registry has one.
+- `morrow pkg verify FILE` checks the package's own hashes. With
+  `--signature FILE` and optionally `--public-key HEX`, it also checks the
+  signature against the archive SHA-256.
+- Published versions are immutable: publishing the same version twice fails.
+  Yanking a version (`morrow pkg yank NAME@VERSION --reason TEXT`) keeps it
+  downloadable for existing lockfiles but excludes it from new resolution.
+  Owners (`morrow pkg owners NAME --add USER`) can yank and manage a package.
+- Private packages are visible only to owners, organization members and
+  authenticated users with access.
+
+## Package cache and offline installation
+
+The shared cache lives under the platform cache directory described in
+[installation](installation.md). Registry packages are stored as
+`cache/packages/<name>-<version>.mpk`; git clones are stored under
+`cache/git/`. With `--offline`, install never opens a network connection and
+works only from the lockfile, project cache, shared cache and git cache.
+
+## Related guides
+
+- [Registry API and self-hosting](registry.md)
+- [Toolchains](toolchains.md)
+- [Libraries and headers](libraries.md)

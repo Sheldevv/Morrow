@@ -12,6 +12,8 @@ mod container;
 mod error;
 mod headers;
 mod manifest;
+pub mod semver;
+mod signature;
 
 pub use container::{
     data_offsets, entry_count_without_manifest, format_version, hex, is_compressed_extension,
@@ -28,6 +30,10 @@ pub use manifest::{
     PackageManifest, PluginManifest, ProjectType, MANIFEST_FILE, PLUGIN_API_VERSION,
     PLUGIN_MANIFEST_FILE,
 };
+pub use signature::{
+    decode_key_file, encode_key_file, generate_seed, public_key_hex, sign_package_hash,
+    verify_package_signature, PackageSignature, KEY_FILE_HEADER, SIGNATURE_FORMAT,
+};
 
 #[cfg(test)]
 mod tests {
@@ -43,6 +49,13 @@ mod tests {
                 edition: Some("2026".into()),
                 description: Some("test package".into()),
                 license: Some("MIT".into()),
+                authors: Vec::new(),
+                keywords: Vec::new(),
+                categories: Vec::new(),
+                homepage: None,
+                repository: None,
+                documentation: None,
+                private: false,
             },
             dependencies: Default::default(),
             dev_dependencies: Default::default(),

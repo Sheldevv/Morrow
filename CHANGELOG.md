@@ -1,5 +1,141 @@
 # Changelog
 
+## 0.5.0 — 16 December 2026
+
+The ecosystem release. Morrow gains a network registry with accounts and
+signatures, declarative toolchains, a unified website, standalone VM and LSP
+binaries, and multi-platform CI/CD with automated GitHub Releases.
+
+### Added
+
+- **Registry server** (`morrow-registry` crate, `morrow registry serve`):
+  file-backed storage and a threaded HTTP/1.1 API under `/api/v1` for accounts,
+  tokens, organizations, publishing, search, downloads, owners, yanking and
+  reports. It also serves the static website on the same address.
+- **Registry client and CLI**: `morrow pkg` commands for `search`, `info`,
+  `install`, `add`, `remove`, `update`, `tree`, `download`, `publish`, `verify`,
+  `keygen`, `sign`, `yank`, `owners`, `report`, `register`, `login`, `logout`,
+  `whoami` and `token create|revoke`. Top-level aliases `add`, `remove`,
+  `install`, `update`, `publish` and `search` use the same code.
+- **Remote dependencies**: HTTP(S) registries with saved logins, tokens and a
+  default registry in `<morrow home>/config.toml`; git dependencies with
+  `rev`, `tag` or `branch` pinned to a commit in `morrow.lock`; local registry
+  directories remain supported. A shared package cache and `--offline` install
+  reuse cached archives and git clones.
+- **Semantic versioning**: `morrow-package` now has `Version` and `VersionReq`
+  with bare caret requirements, `^`, `~`, `=`, `>=`, `<=`, `>`, `<`, `*`,
+  comma-separated comparators and pre-release rules. `package.version` is
+  validated on load.
+- **Ed25519 package signatures**: `morrow pkg keygen`, `sign` and `verify`
+  with detached `morrow-signature-v1` JSON files (`<file>.sig.json` when
+  downloaded from a registry). Signatures cover format, name, version and
+  archive SHA-256. The registry verifies and returns them in
+  `X-Morrow-Public-Key` / `X-Morrow-Signature` headers.
+- **Package metadata**: `authors`, `keywords`, `categories`, `homepage`,
+  `repository`, `documentation` and `private`, shown by search, `pkg info` and
+  the website. Package detail exposes README, rendered API docs, `.mh` headers,
+  archive entries and parsed `toolchain.toml`.
+- **Declarative toolchains** (`morrow toolchain` and `toolchain.toml`):
+  `morrow`, `native`, `script` and `hybrid` implementation kinds; compiler, VM,
+  linker, assembler and SDK components; host and target lists; permissions
+  checked against a project `[toolchain] grant`; project pinning with
+  `morrow toolchain use`; install from a directory, `.mpk` or registry name;
+  discovery from project, user, environment and system stores. Running a
+  component sets `MORROW_TOOLCHAIN_ACTIVE` so nested `morrow` calls do not
+  recurse. `morrow build --toolchain` and `morrow run` select compilers and VMs.
+- **Unified static website** (`website/`): home, searchable documentation with
+  Stable/Development channels, generated API reference, package discovery and
+  detail pages (including toolchain details), account and dashboard pages,
+  downloads read live from the GitHub Releases API, and community pages.
+  `tools/build_website.py` generates docs, version channels, API data and
+  playground examples.
+- **Online playground and WebAssembly compiler** (`crates/morrow-wasm`,
+  `website/#/playground`): the parser, checker, interpreter, bytecode VM and
+  native C generator compile to a self-contained WebAssembly module with a
+  virtual in-memory `Fs` for the browser sandbox. A Web Worker runs programs
+  off the main thread; users choose the bytecode VM (default), the interpreter
+  or native C output. The page embeds Monaco Editor with a custom Morrow
+  language definition, lets users edit and run any example (or `@test` file),
+  and shows program output, generated C, test results and rendered compile
+  errors. Docs and package code fences labeled `morrow` get syntax
+  highlighting. `tools/build_wasm.py` rebuilds `website/wasm/morrow.wasm`;
+  `hosting/test/wasm.test.mjs` runs all manifest examples through both the
+  interpreter and the VM against it, and `tests/browser/playground.spec.js`
+  covers the real page in Playwright.
+- **Hosted website and registry** (`hosting/`, `site-manifest.json`): a FreeBuff
+  Sites Worker serves the static site and the same `/api/v1` registry API with
+  D1 metadata and R2 archive storage. Live at
+  <https://morrow-mp0kh0.freebuff.site> (preview:
+  <https://morrow-mp0kh0-preview.freebuff.site>). Node tests cover the `.mpk`
+  reader, TOML, semver, signatures and the full HTTP API.
+- **Standalone binaries**: `morrowvm` (VM runner for `.mbc` images) and
+  `morrow-lsp` (language server) in addition to `morrow`.
+- **CI and releases**: `.github/workflows/ci.yml` (format, build, full Rust
+  tests, specification, examples, website data check, WebAssembly build check,
+  Node and WASM tests, Playwright browser tests, hosted Worker tests,
+  Linux/macOS/Windows builds and smoke tests) and `release.yml` (release
+  validation, native builds for Linux x86_64/aarch64, macOS x86_64/aarch64 and
+  Windows x86_64, smoke tests, archives, `SHA256SUMS`, `release-metadata.json`
+  and GitHub Release publishing). A push to `main` with a new version or a
+  `v*` tag starts a release. Scripts: `tools/check_release.py`,
+  `tools/build_release_metadata.py`.
+- **Integration tests** (`crates/morrow-cli/tests/ecosystem_v05.rs`): a real
+  registry server flow with accounts, publishing, immutability, search,
+  download, signatures, installs, offline installs, owners, yanking and
+  registry toolchain install; git dependency pinning and offline git install;
+  toolchain selection, permission refusal, script and Morrow components and
+  packaging.
+- **Documentation**: new guides for installation, packages, registry API,
+  toolchains, plugins, the website, CI/CD and contributing, plus the v0.5
+  changelog section.
+
+### Changed
+
+- Workspace version is `0.5.0`.
+- `morrow.toml` validation now enforces semantic versions and accepts
+  `private`, author/keyword/category/link metadata and git `rev`/`tag`/`branch`.
+- `morrow.lock` entries carry the archive `sha256`, source, optional `commit`
+  and optional `dev = "true"`.
+- Registry dependencies are represented as `registry+URL`, git as `git+URL`
+  and path as `path+...`. Path dependencies are packaged live on install.
+- `morrow pkg download` writes the signature file next to the archive when the
+  registry attached one, and verifies the download checksum and signature.
+- `morrow new --toolchain` creates a declarative `toolchain.toml` project
+  instead of a `plugin.toml` template. Plugins remain available through
+  `morrow plugin`.
+- `morrow toolchain use` edits `[toolchain] use` in `morrow.toml`; plugin grants
+  stay in `[plugins] grant`.
+
+### Security
+
+- Passwords use PBKDF2-HMAC-SHA256 with per-account salts; tokens are stored as
+  SHA-256 hashes and can be revoked.
+- Published versions are immutable; publishing requires authentication and
+  re-validates the archive, manifest and optional signature.
+- Archive extraction rejects absolute and parent paths; packages and toolchains
+  never execute during install.
+- Toolchain components run only when they declare `execute` and every declared
+  permission is granted by the project. This is CLI policy, not an OS sandbox.
+
+### Not included in 0.5.0
+
+- The hosted registry is a FreeBuff Sites free-tier deployment with D1 and R2
+  storage. It has no email delivery, malware scanning, per-day analytics or
+  custom domain. `morrow registry serve` remains the self-hosted reference
+  server.
+- The playground generates native C on the core, but it cannot compile or run
+  a native executable in the browser; it reports native `N001`/`N002`
+  diagnostics. It keeps the in-memory `Fs`, empty `Args`, one embedded asset
+  and fixed clock limits, and runs in one Web Worker under the shared step
+  limit.
+- Dependency installation resolves the root manifest's dependencies; transitive
+  dependencies are recorded and shown but not installed automatically.
+- The compiler still cannot import compiled `.mpk` libraries or `.mh` headers.
+- Language gaps remain: user generics and traits are checked and refused,
+  FFI/`extern` is rejected, source modules, concurrency and `fmt`/`lint`/`repl`
+  are not implemented.
+
+
 ## 0.4.0 — 14 December 2026
 
 The ecosystem release. Morrow gains a real package format, local dependency
