@@ -508,8 +508,11 @@ export async function packageDetail(env, viewerToken, name) {
       if (object) {
         const reader = await readPackage(new Uint8Array(await object.arrayBuffer()));
         entryPaths = reader.entryPaths;
-        docsMarkdown = await readTextEntry(reader, `docs/${name}.md`);
-        const headerText = await readTextEntry(reader, `headers/${name}.mh`);
+        const shortName = name.startsWith('@') ? name.slice(name.indexOf('/') + 1) : name;
+        docsMarkdown = (await readTextEntry(reader, `docs/${name}.md`))
+          ?? (await readTextEntry(reader, `docs/${shortName}.md`));
+        const headerText = (await readTextEntry(reader, `headers/${name}.mh`))
+          ?? (await readTextEntry(reader, `headers/${shortName}.mh`));
         if (headerText !== null) {
           try {
             apiHeader = JSON.parse(headerText);

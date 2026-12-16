@@ -294,7 +294,11 @@ test('Morrow website and hosted registry API', async (t) => {
     const qualifiedName = `@morrow/qualified_${run}`;
     const qualifiedArchive = buildMPK({
       manifest: makeManifest({ name: qualifiedName, version: '0.1.0', kind: 'library', description: 'Qualified test package' }),
-      entries: { 'README.md': '# Qualified\n' },
+      entries: {
+        'README.md': '# Qualified\n',
+        [`docs/${qualifiedName}.md`]: '# Qualified docs\n',
+        [`headers/${qualifiedName}.mh`]: JSON.stringify({ format: 1, package: { name: qualifiedName, version: '0.1.0', kind: 'library' }, items: [] }),
+      },
     });
     const qualifiedPublished = await call('/api/v1/packages', { method: 'POST', token: state.aliceToken, raw: qualifiedArchive });
     assert.equal(qualifiedPublished.status, 201);
@@ -304,6 +308,8 @@ test('Morrow website and hosted registry API', async (t) => {
     assert.equal(qualifiedDetail.status, 200);
     assert.equal(qualifiedDetail.data.name, qualifiedName);
     assert.equal(qualifiedDetail.data.readme, '# Qualified\n');
+    assert.equal(qualifiedDetail.data.docs_markdown, '# Qualified docs\n');
+    assert.equal(qualifiedDetail.data.api_header.format, 1);
     const qualifiedDownload = await call(`/api/v1/packages/${encodeURIComponent(qualifiedName)}/download`);
     assert.equal(qualifiedDownload.status, 200);
     assert.equal(Buffer.compare(qualifiedDownload.buffer, qualifiedArchive), 0);

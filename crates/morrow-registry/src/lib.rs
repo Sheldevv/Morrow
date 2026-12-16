@@ -938,12 +938,15 @@ impl Registry {
             match PackageReader::open(&archive_path) {
                 Ok(reader) => {
                     let entries = reader.entry_paths();
+                    let short_name = name.rsplit('/').next().unwrap_or(name);
                     let docs = reader
                         .read(&format!("docs/{name}.md"))
+                        .or_else(|_| reader.read(&format!("docs/{short_name}.md")))
                         .ok()
                         .and_then(|bytes| String::from_utf8(bytes).ok());
                     let header = reader
                         .read(&format!("headers/{name}.mh"))
+                        .or_else(|_| reader.read(&format!("headers/{short_name}.mh")))
                         .ok()
                         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
                     let readme = reader
