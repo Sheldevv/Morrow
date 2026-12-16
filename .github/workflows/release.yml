@@ -31,13 +31,7 @@ jobs:
             python3 tools/check_release.py --tag "$tag"
             release=true
           else
-            version="$(python3 - <<'PY'
-            import tomllib
-            from pathlib import Path
-            data = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
-            print(data["workspace"]["package"]["version"])
-            PY
-            )"
+            version="$(python3 -c 'import tomllib; from pathlib import Path; print(tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"])')"
             tag="v${version}"
             if git rev-parse -q --verify "refs/tags/${tag}" > /dev/null || git ls-remote --exit-code --tags origin "refs/tags/${tag}" > /dev/null 2>&1; then
               echo "Tag ${tag} already exists; this push does not create a release."
@@ -86,10 +80,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run full test suite (Linux x86_64)
         if: matrix.full_tests
+        shell: bash
         run: |
-          cargo test --workspace --locked
+          set -o pipefail
+          cargo test --workspace --locked --no-fail-fast 2>&1 | tee rust-tests.log
           python3 tools/check_spec.py
           python3 tools/check_examples.py --historical
+      - name: Report failed Rust tests (Linux x86_64)
+        if: failure() && matrix.full_tests
+        shell: bash
+        run: |
+          if [ -f rust-tests.log ]; then
+            grep -E '^failures:|^---- |panicked at|assertion|test result: FAILED|error: test failed' rust-tests.log | tail -120 | while IFS= read -r line; do echo "::error::${line}"; done
+          fi
       - name: Build release binaries
         run: cargo build --release --workspace --locked --bins
       - name: Smoke test release binaries (Unix)

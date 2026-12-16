@@ -13,6 +13,10 @@ fn repo_root() -> PathBuf {
         .expect("repo root")
 }
 
+fn ensure_example_output_dir() {
+    std::fs::create_dir_all(repo_root().join("target")).expect("create target directory");
+}
+
 fn morrow() -> Command {
     Command::new(env!("CARGO_BIN_EXE_morrow"))
 }
@@ -51,6 +55,7 @@ fn runs_hello_world() {
 
 #[test]
 fn runs_every_manifest_example() {
+    ensure_example_output_dir();
     let manifest = std::fs::read_to_string(repo_root().join("examples/manifest.tsv"))
         .expect("examples/manifest.tsv");
     let mut checked = 0;
@@ -483,6 +488,7 @@ fn target_list_and_optimisation_levels_are_available() {
 
 #[test]
 fn bytecode_vm_matches_the_interpreter_for_every_manifest_program() {
+    ensure_example_output_dir();
     let directory = temp_project();
     let manifest = std::fs::read_to_string(repo_root().join("examples/manifest.tsv"))
         .expect("examples/manifest.tsv");

@@ -28,7 +28,17 @@ jobs:
       - name: Build workspace
         run: cargo build --workspace --locked
       - name: Run Rust tests
-        run: cargo test --workspace --locked
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --workspace --locked --no-fail-fast 2>&1 | tee rust-tests.log
+      - name: Report failed Rust tests
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f rust-tests.log ]; then
+            grep -E '^failures:|^---- |panicked at|assertion|test result: FAILED|error: test failed' rust-tests.log | tail -120 | while IFS= read -r line; do echo "::error::${line}"; done
+          fi
       - name: Check specification consistency
         run: python3 tools/check_spec.py
       - name: Check examples

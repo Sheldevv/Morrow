@@ -150,6 +150,8 @@ def main() -> int:
         print(f"missing {BINARY.relative_to(ROOT)}; run `cargo build` first", file=sys.stderr)
         return 2
 
+    (ROOT / "target").mkdir(parents=True, exist_ok=True)
+
     try:
         entries = read_manifest()
         check_coverage(entries)
