@@ -132,7 +132,7 @@ def main() -> int:
         "artifacts": artifacts,
         "support_policy": {
             "fully-tested": "Built and passed the full test suite and smoke tests in CI.",
-            "compiled-and-smoke-tested": "Built on a native runner and passed CLI, VM and fused smoke tests.",
+            "compiled-and-smoke-tested": "Built in CI and passed CLI, VM and fused smoke tests, or the architecture check for cross-compiled macOS aarch64.",
             "experimental": "Built but not verified for release use.",
         },
     }
