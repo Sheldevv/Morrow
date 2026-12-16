@@ -52,10 +52,10 @@ jobs:
         run: |
           if ! git diff --exit-code -- website/wasm/morrow.wasm; then
             echo "::error::website/wasm/morrow.wasm differs after rebuild"
-            echo "committed: $(git show HEAD:website/wasm/morrow.wasm | sha256sum)"
-            echo "rebuilt:   $(sha256sum website/wasm/morrow.wasm)"
-            git diff --summary -- website/wasm/morrow.wasm
-            stat -c '%a %s' website/wasm/morrow.wasm
+            echo "::error::committed: $(git show HEAD:website/wasm/morrow.wasm | sha256sum)"
+            echo "::error::rebuilt: $(sha256sum website/wasm/morrow.wasm)"
+            git diff --summary -- website/wasm/morrow.wasm | sed 's/^/::error::/'
+            echo "::error::mode $(stat -c '%a' website/wasm/morrow.wasm), size $(stat -c '%s' website/wasm/morrow.wasm)"
             exit 1
           fi
       - name: Run Node unit and WebAssembly tests

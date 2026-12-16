@@ -12,6 +12,7 @@ Prerequisites: the Rust target must be installed once with
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -27,6 +28,14 @@ def main() -> int:
     if not cargo:
         print("build_wasm: `cargo` was not found in PATH", file=sys.stderr)
         return 1
+    env = os.environ.copy()
+    cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+    remaps = [
+        f"--remap-path-prefix={cargo_home}=/cargo",
+        f"--remap-path-prefix={ROOT}=/morrow",
+    ]
+    existing = env.get("RUSTFLAGS", "").strip()
+    env["RUSTFLAGS"] = " ".join(([existing] if existing else []) + remaps)
     result = subprocess.run(
         [
             cargo,
@@ -39,6 +48,7 @@ def main() -> int:
             "wasm32-unknown-unknown",
         ],
         cwd=ROOT,
+        env=env,
     )
     if result.returncode != 0:
         return result.returncode
