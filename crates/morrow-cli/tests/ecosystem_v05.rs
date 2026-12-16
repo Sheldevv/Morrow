@@ -753,21 +753,50 @@ fn toolchains_select_compile_run_and_enforce_permissions() {
         info.contains("compiler: [native] bin/compiler.sh"),
         "{info}"
     );
-    // A different target than the toolchain lists is rejected before execution.
+    // A target that the toolchain does not list is rejected before execution.
+    let limited = base.join("limited-toolchain");
+    write(
+        &limited.join("morrow.toml"),
+        "[package]\nname = \"limited-toolchain\"\nversion = \"0.1.0\"\nkind = \"toolchain\"\n",
+    );
+    write(
+        &limited.join("toolchain.toml"),
+        "[toolchain]\nname = \"limited\"\nversion = \"0.1.0\"\nkind = \"native\"\ntargets = [\"riscv64-linux-gnu\"]\npermissions = [\"execute\", \"project-read\"]\n\n[compiler]\nkind = \"native\"\ncommand = \"bin/compiler.sh\"\n",
+    );
+    write(
+        &limited.join("bin/compiler.sh"),
+        "#!/bin/sh\ntouch should-not-run\nexit 0\n",
+    );
+    std::fs::set_permissions(
+        limited.join("bin/compiler.sh"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    ok(&morrow(
+        &home,
+        &base,
+        &["toolchain", "install", limited.to_str().unwrap()],
+    ));
     let bad_target = morrow(
         &home,
         &app,
         &[
             "build",
             "--toolchain",
-            "custom",
-            "--target",
-            "riscv64-linux-gnu",
+            "limited",
             "src/main.morrow",
+            "-o",
+            "rejected",
         ],
     );
     assert_eq!(bad_target.status.code(), Some(1));
-    assert!(err(&bad_target).contains("target"), "{}", err(&bad_target));
+    let bad_target_error = err(&bad_target);
+    assert!(
+        bad_target_error.contains("does not list target"),
+        "{bad_target_error}"
+    );
+    assert!(!app.join("rejected").exists());
+    assert!(!app.join("should-not-run").exists());
 
     let _ = std::fs::remove_dir_all(&base);
 }
