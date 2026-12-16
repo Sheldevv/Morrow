@@ -29,6 +29,12 @@ morrow lsp                         # language server on stdin/stdout
 
 `morrow doc --json FILE` prints a machine-readable `.mh` header.
 
+`morrow run`, `morrow vm` and fused executables inherit standard input and
+flush pending output before `input()` or `readLine()` waits, so interactive
+programs work in a terminal and with pipes. Use `morrow run app.morrow <
+input.txt` or `printf 'Ada\n' | ...`. See [io.md](io.md) for the `std.io`
+functions and stream capabilities.
+
 Not implemented yet: `fmt`, `lint` and `repl`. They print a message and exit 2.
 
 ## Build options
@@ -53,6 +59,30 @@ writes nothing when it refuses a construct with `N001`.
 toolchain's compiler. On `morrow run` it calls the toolchain's VM with a
 temporary `.mbc` image. Without the flag, a `[toolchain] use` pin in
 `morrow.toml` is used if present and granted.
+
+## Project syntax settings
+
+`morrow.toml` may set the default leniency profile and individual rules for the
+project:
+
+```toml
+[syntax]
+leniency = "slight"
+
+[syntax.rules]
+implicit_casts = true
+dynamic_values = false
+recoverable_errors = "explicit"
+```
+
+The built-in default remains `strict`. `morrow run`, `check`, `test`, `build`,
+`test` packages and `doc` load these settings. A file can override them with
+`@file:leniency("slight")`; functions, declarations, blocks and statements can
+override narrower scopes with the same attribute family. The native direct
+build refuses non-strict programs with `N001`; use `morrow run`,
+`morrow build --fused` or `morrow build --bytecode`. See
+[leniency.md](leniency.md) for every profile, conversion rule and the
+`isolate` boundary.
 
 ## Packages and registries
 

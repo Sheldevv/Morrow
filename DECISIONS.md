@@ -354,3 +354,41 @@ inventing those without infrastructure would produce unsafe or non-reproducible
 behaviour. `publish`/`search` work against `--registry` or `MORROW_REGISTRY`;
 without one they fail with a clear message. The same `.mpk` bytes are the
 contract a future hosted registry must serve.
+
+## D38 — Leniency is a lexical policy on the strict type system
+
+The default stays `strict`; existing programs do not change. Five profiles
+(`strict`, `slight`, `lenient`, `dynamic`, `fault-tolerant`) expand to three
+independent rule switches (`implicit_casts`, `dynamic_values`,
+`recoverable_errors`) with `@leniency` resetting overrides to the profile's
+defaults. Project `[syntax]` is the base, and file, declaration/function/struct/
+extend/method, block and statement attributes refine it lexically. The checker
+records each accepted implicit conversion at the exact expression span; the
+interpreter, bytecode VM, fused builds and WebAssembly apply the same map.
+`Int -> Float` widening never changes two-`Int` arithmetic, `Float` narrowing
+is never implicit, and dynamic values are limited to runtime-checked `Json`
+boundaries, not a second dynamic type system. The native direct backend refuses
+non-strict programs with `N001` rather than compiling different semantics.
+
+## D39 — Fault isolation is independent of leniency and catches only declared errors
+
+`isolate(|| expr)` returns `Result<T, ErrorSet>` for a closure with a non-empty
+declared error set. It is enabled by `recoverable_errors = "isolated"` at any
+profile and by `fault-tolerant`; it is a type-checked boundary (`E023` when
+disabled, `T030` when the closure cannot fail). It catches only declared
+error signals, never panics, assertions, overflow, bounds or limits, and never
+fabricates success. `throws`, `?`, `catch` and error sets keep their existing
+rules.
+
+## D40 — Official namespace shorthand is one identity resolution step
+
+`@morrow` and `@morrowlang` are official namespaces. Unqualified requests
+resolve to the unique official package, fail as ambiguous when both exist, and
+fall back to a legacy unqualified package only when neither official package
+exists. Explicit qualified names are never rewritten and never fall back.
+Resolution lives in `morrow_package::identity`, used by every package command;
+manifests written by `add` and lockfiles always store the canonical identity,
+duplicate spellings are rejected, existing legacy locks keep their identity,
+and cache/registry filenames use a collision-free percent-encoded stem.
+Registries split the raw path before percent-decoding each segment so a
+qualified name is one route segment over HTTP.

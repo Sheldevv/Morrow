@@ -364,3 +364,17 @@ pre code .tok-fn { color: #fcd34d; }
   .playground-editor-card, .playground-editor, .playground-output-card { min-height: 400px; }
   .playground-output { max-height: 360px; }
 }
+
+.playground-toolbar .playground-stdin-field {
+  min-width: 15rem;
+  max-width: none;
+  flex: 1 1 15rem;
+}
+
+.playground-stdin-field textarea {
+  width: 100%;
+  min-height: 2.5rem;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85rem;
+}

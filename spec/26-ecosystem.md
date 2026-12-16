@@ -201,6 +201,53 @@ dependencies/graphics/resources/...
 - **D-8.** The resolver is deterministic for the same local registry and
   manifest. Entries are sorted and hashes are content-based.
 
+### Package identity and official namespace shorthand
+
+A package name is either an unqualified legacy name `name` or a qualified
+identity `@publisher/name`. Each segment contains only ASCII letters, digits,
+`-`, `_` and `.`; a qualified identity has exactly one `/`. Canonical storage
+and display use the qualified spelling when a publisher is present and the
+plain name otherwise. The Morrow project owns `@morrow` and `@morrowlang`.
+
+- **N-1.** Shorthand resolution lives in one package-identity layer
+  (`morrow_package::identity`) and is used by `add`, `install`, `remove`,
+  `update`, `search`, `pkg info`, `pkg download` and `pkg tree`.
+- **N-2.** An explicit qualified request is never rewritten. If the exact
+  identity is absent, resolution fails; it does not fall back to the other
+  official namespace or to a legacy unqualified package.
+- **N-3.** An unqualified request resolves to `@morrow/<name>` when only that
+  official package exists, or to `@morrowlang/<name>` when only that one
+  exists. If both exist, resolution fails with an ambiguity error listing both
+  candidates. If neither exists, a legacy package with that exact unqualified
+  name resolves to itself. Third-party packages are reachable only by their
+  complete qualified name.
+- **N-4.** `morrow add` stores the canonical identity as the manifest
+  dependency key (TOML-quoted when it contains `@` or `/`). `install` resolves
+  hand-written shorthand keys and stores canonical identities in `morrow.lock`.
+  If a manifest contains two spellings that resolve to the same package,
+  `install` fails instead of creating a duplicate. Version requirements,
+  sources, hashes and commits are unchanged.
+- **N-5.** `remove` matches an exact manifest key first, then resolves shorthand
+  against existing dependency keys and reports ambiguity. `update` accepts
+  shorthand package filters, writes updated dependencies under canonical names,
+  and reports ambiguity when a filter matches more than one package. `search`
+  matches canonical names: an unqualified query finds packages in both official
+  namespaces, while a qualified query restricts results to that namespace.
+- **N-6.** Cache and local-registry filenames use a deterministic safe stem:
+  legacy names are unchanged; qualified identities percent-encode `@` and `/`
+  (for example `@morrowlang/raylib` becomes `%40morrowlang%2Fraylib`). A
+  qualified identity can never create or escape a cache subdirectory.
+- **N-7.** In `morrow.lock`, `name` is always the canonical identity. Shorthand
+  and fully qualified requests for the same package produce the same lock
+  entry and the same cached archive bytes.
+- **N-8.** A dependency already locked under an unqualified legacy identity
+  keeps that identity when an official package with the same short name appears
+  later. `install` and `update` do not silently migrate it; `morrow add` reports
+  a conflict and leaves the existing dependency unchanged. An explicit
+  qualified request is the only way to select the official package, and
+  removing the legacy dependency is required before adding it under the same
+  unqualified name.
+
 ## 26.5 Headers and documentation
 
 A generated header `headers/<name>.mh` is JSON with this schema:
@@ -318,8 +365,10 @@ morrow add graphics --registry https://registry.example.org
 
 Rules:
 
-- **R-1.** A published `<name>-<version>.mpk` is immutable. Re-publishing the
-  same version is refused.
+- **R-1.** A published `<safe-name>-<version>.mpk` is immutable. Re-publishing
+  the same version is refused. `<safe-name>` is the legacy name unchanged or
+  the percent-encoded qualified identity from N-6. Registries match packages by
+  the canonical `package.name` in the archive manifest, not by filename.
 - **R-2.** `morrow publish --dry-run` builds and verifies the package without
   writing to a registry.
 - **R-3.** Accounts, tokens, ownership, yanking with a reason, private packages,
@@ -340,7 +389,9 @@ Registry rules:
 - signatures over the archive SHA-256 (implemented); a transparency log is not;
 - public, private and organization-owned packages (implemented); dependency
   confusion is limited by making the registry part of package identity, while
-  third-party namespaces remain design work;
+  official namespace shorthand and fully qualified `@publisher/name` requests
+  are implemented centrally; hosted registry namespace provisioning and
+  ownership policy for arbitrary publishers remain design work;
 - capability auditing and a vulnerability database are still design work;
 - source packages and compiled `.mpk` packages distributed separately, never
   bundled into the compiler by default.

@@ -56,6 +56,51 @@ pub const PREDECLARED: &[FunctionDoc] = &[
         doc: "Write `value` and a newline to stderr.",
     },
     FunctionDoc {
+        name: "println",
+        signature: "fn println<T: Display>(value: T) -> Unit",
+        doc: "Write `value` and a newline to stdout. Same as `print`.",
+    },
+    FunctionDoc {
+        name: "writeln",
+        signature: "fn writeln<T: Display>(value: T) -> Unit",
+        doc: "Write `value` and a newline to stdout. Same as `print`.",
+    },
+    FunctionDoc {
+        name: "write",
+        signature: "fn write<T: Display>(value: T) -> Unit",
+        doc: "Write `value` to stdout without a newline.",
+    },
+    FunctionDoc {
+        name: "writeLine",
+        signature: "fn writeLine<T: Display>(value: T) -> Unit",
+        doc: "Write `value` and a newline to stdout. Same as `print`.",
+    },
+    FunctionDoc {
+        name: "eprint",
+        signature: "fn eprint<T: Display>(value: T) -> Unit",
+        doc: "Write `value` to stderr without a newline.",
+    },
+    FunctionDoc {
+        name: "flush",
+        signature: "fn flush() -> Unit",
+        doc: "Flush buffered stdout and stderr.",
+    },
+    FunctionDoc {
+        name: "input",
+        signature: "fn input(prompt: Text = \"\") -> Text",
+        doc: "Write `prompt`, flush stdout, read one line from stdin and strip its line ending. Panics at end of input.",
+    },
+    FunctionDoc {
+        name: "readLine",
+        signature: "fn readLine() -> Text?",
+        doc: "Read one line from stdin and strip its line ending. Returns `.None` at end of input.",
+    },
+    FunctionDoc {
+        name: "readAll",
+        signature: "fn readAll() -> Text",
+        doc: "Read all remaining text from stdin. Returns empty text at end of input.",
+    },
+    FunctionDoc {
         name: "panic",
         signature: "fn panic(message: view Text) -> Never",
         doc: "Abort the program. Record why in the message.",
@@ -113,6 +158,18 @@ pub const TYPES: &[(&str, &str)] = &[
     (
         "Assets",
         "Read-only embedded assets from `--asset` and `--assets`.",
+    ),
+    (
+        "Stdin",
+        "Standard input capability: `readLine`, `readAll`, `readText`.",
+    ),
+    (
+        "Stdout",
+        "Standard output capability: `write`, `writeLine`, `flush`.",
+    ),
+    (
+        "Stderr",
+        "Standard error capability: `write`, `writeLine`, `flush`.",
     ),
 ];
 
@@ -539,6 +596,42 @@ const CLOCK_METHODS: &[MethodDoc] = &[MethodDoc {
     doc: "Milliseconds since the Unix epoch.",
 }];
 
+const STDIN_METHODS: &[MethodDoc] = &[
+    MethodDoc {
+        name: "readLine",
+        signature: "fn readLine() -> Text?",
+        doc: "Read one line and strip its line ending; `.None` at end of input.",
+    },
+    MethodDoc {
+        name: "readAll",
+        signature: "fn readAll() -> Text",
+        doc: "Read all remaining text from standard input.",
+    },
+    MethodDoc {
+        name: "readText",
+        signature: "fn readText() -> Result<Text, IOError>",
+        doc: "Read all remaining text from standard input, or return an `IOError`.",
+    },
+];
+
+const STDOUT_METHODS: &[MethodDoc] = &[
+    MethodDoc {
+        name: "write",
+        signature: "fn write<T: Display>(value: T) -> Unit",
+        doc: "Write `value` to this stream without a newline.",
+    },
+    MethodDoc {
+        name: "writeLine",
+        signature: "fn writeLine<T: Display>(value: T) -> Unit",
+        doc: "Write `value` and a newline to this stream.",
+    },
+    MethodDoc {
+        name: "flush",
+        signature: "fn flush() -> Unit",
+        doc: "Flush buffered output.",
+    },
+];
+
 /// Every type has `clone`, because every value has copy semantics.
 pub const CLONE: MethodDoc = MethodDoc {
     name: "clone",
@@ -558,6 +651,8 @@ pub fn builtin_methods(type_name: &str) -> &'static [MethodDoc] {
         "Assets" => ASSETS_METHODS,
         "Args" => ARGS_METHODS,
         "Clock" => CLOCK_METHODS,
+        "Stdin" => STDIN_METHODS,
+        "Stdout" | "Stderr" => STDOUT_METHODS,
         _ => &[],
     }
 }

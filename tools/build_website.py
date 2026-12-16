@@ -41,6 +41,8 @@ SECTION_ORDER = {
         "docs/getting-started",
         "docs/installation",
         "docs/cli",
+        "docs/io",
+        "docs/leniency",
         "docs/packages",
         "docs/registry",
         "docs/toolchains",

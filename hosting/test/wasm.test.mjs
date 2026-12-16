@@ -87,6 +87,35 @@ test('every manifest example compiles and runs with the interpreter and bytecode
   assert.deepEqual(results.get('vm'), results.get('interpreter'), 'VM and interpreter outputs differ');
 });
 
+test('standard input is passed to the interpreter and bytecode VM', () => {
+  const greeting = 'use std.io\n\nfn main() {\n    let name: Text = input("What\'s your name? ")\n    print("Hello, {name}!")\n}\n';
+  for (const engine of ['interpreter', 'vm']) {
+    const result = runtime.run(greeting, { engine, stdin: 'Ada\r\n' });
+    assert.equal(result.ok, true, `${engine}: ${result.diagnostics || result.stderr}`);
+    assert.equal(result.exit_code, 0, engine);
+    assert.equal(normalize(result.stdout), "What's your name? Hello, Ada!", engine);
+    assert.equal(result.stderr, '', engine);
+  }
+
+  const lines = 'use std.io\n\nfn main() {\n    let first = readLine() ?? "none"\n    print(first)\n    match readLine() {\n        .None => print("done")\n        .Some(line) => print(line)\n    }\n    print(readAll())\n}\n';
+  for (const engine of ['interpreter', 'vm']) {
+    const result = runtime.run(lines, { engine, stdin: 'one\ntwo\nrest' });
+    assert.equal(result.ok, true, `${engine}: ${result.diagnostics || result.stderr}`);
+    assert.equal(result.exit_code, 0, engine);
+    assert.equal(normalize(result.stdout), 'one\ntwo\nrest', engine);
+  }
+
+  for (const engine of ['interpreter', 'vm']) {
+    const eof = runtime.run(greeting, { engine });
+    assert.equal(eof.exit_code, 101, engine);
+    assert.match(eof.stderr, /input: unexpected end of input/, engine);
+
+    const empty = runtime.run('fn main() {\n    print(readAll().len())\n    print(readLine().isNone())\n}\n', { engine });
+    assert.equal(empty.ok, true, `${engine}: ${empty.diagnostics || empty.stderr}`);
+    assert.equal(normalize(empty.stdout), '0\ntrue', engine);
+  }
+});
+
 test('browser file capability uses an isolated in-memory filesystem', () => {
   for (const engine of ['interpreter', 'vm']) {
     const write = runtime.run(

@@ -12,7 +12,7 @@
 
 use morrow_bytecode::decode;
 pub use morrow_bytecode::{BytecodeError, Module};
-use morrow_interpreter::{run_with_assets, RunResult};
+use morrow_interpreter::{run_with_assets_and_conversions, RunResult};
 
 #[derive(Clone, Debug)]
 pub enum VmError {
@@ -60,7 +60,40 @@ pub fn run_module(module: &Module, args: Vec<String>) -> RunResult {
         .iter()
         .map(|(offset, ty)| (*offset as usize, ty.clone()))
         .collect();
-    run_with_assets(&module.program, &types, args, assets)
+    let conversions = module
+        .conversions
+        .iter()
+        .map(|((start, end), ty)| ((*start as usize, *end as usize), ty.clone()))
+        .collect();
+    run_with_assets_and_conversions(&module.program, &types, &conversions, args, assets)
+}
+
+/// Execute an already-validated module with a fixed standard input buffer.
+/// Output is captured in `RunResult`; used by the WebAssembly playground.
+pub fn run_module_with_stdin(module: &Module, args: Vec<String>, stdin: String) -> RunResult {
+    let assets = module
+        .assets
+        .iter()
+        .map(|asset| (asset.name.clone(), asset.bytes.clone()))
+        .collect();
+    let types = module
+        .types
+        .iter()
+        .map(|(offset, ty)| (*offset as usize, ty.clone()))
+        .collect();
+    let conversions = module
+        .conversions
+        .iter()
+        .map(|((start, end), ty)| ((*start as usize, *end as usize), ty.clone()))
+        .collect();
+    morrow_interpreter::run_with_stdin_and_conversions(
+        &module.program,
+        &types,
+        &conversions,
+        args,
+        assets,
+        stdin,
+    )
 }
 
 #[cfg(test)]
@@ -80,6 +113,7 @@ mod tests {
             source.len(),
             parsed.program,
             checked.types,
+            checked.conversions,
             assets,
         );
         encode(&module).expect("encode")
@@ -118,5 +152,34 @@ mod tests {
             run_image(&image, Vec::new()),
             Err(VmError::Bytecode(BytecodeError::UnsupportedVersion { .. }))
         ));
+    }
+
+    #[test]
+    fn vm_reads_standard_input_from_a_buffer() {
+        let image = image(
+            "use std.io\nfn main() {\n    let name: Text = input(\"Name: \")\n    print(\"Hello, {name}!\")\n}\n",
+            Vec::new(),
+        );
+        let module = load(&image).expect("load");
+        let result = run_module_with_stdin(&module, Vec::new(), "Ada\r\n".into());
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "Name: Hello, Ada!\n");
+    }
+
+    #[test]
+    fn vm_input_at_eof_panics_with_exit_101() {
+        let image = image(
+            "fn main() {\n    let line = readLine()\n    print(line.isNone())\n    let name = input(\"\")\n    print(name)\n}\n",
+            Vec::new(),
+        );
+        let module = load(&image).expect("load");
+        let result = run_module_with_stdin(&module, Vec::new(), String::new());
+        assert_eq!(result.exit_code, 101);
+        assert!(
+            result.stderr.contains("input: unexpected end of input"),
+            "{}",
+            result.stderr
+        );
+        assert_eq!(result.stdout, "true\n");
     }
 }

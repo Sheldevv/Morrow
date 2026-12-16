@@ -8,6 +8,8 @@ They describe what the toolchain does today.
 | [Getting started](getting-started.md) | build the compiler, run your first program, use the four execution models |
 | [Installation](installation.md) | prebuilt releases, support levels, checksums, building from source, file locations |
 | [Command reference](cli.md) | every implemented command, options, environment variables and exit codes |
+| [Input and output](io.md) | `std.io`, Python-style `input`, `readLine`, `readAll`, output helpers and the stream capabilities |
+| [Configurable leniency](leniency.md) | leniency profiles, attribute targets, project `[syntax]` configuration, conversions, `isolate` error boundaries and safety guarantees |
 | [Packages and dependencies](packages.md) | `.mpk` format, four package kinds, manifests, semver, lockfiles, git and registry dependencies, signatures, offline installs |
 | [Package registry](registry.md) | self-hosted and hosted registries, CLI configuration, the `/api/v1` HTTP API, security model and limits |
 | [Toolchains](toolchains.md) | `toolchain.toml`, component kinds and contracts, permissions, selection, packaging and publishing |

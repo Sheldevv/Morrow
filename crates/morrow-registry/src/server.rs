@@ -382,7 +382,7 @@ fn read_request(stream: &mut TcpStream, max_body: usize) -> Result<Option<Reques
     let query = parse_query(raw_query);
     Ok(Some(Request {
         method,
-        path: percent_decode(raw_path),
+        path: raw_path.to_string(),
         query,
         headers,
         body,
@@ -428,12 +428,16 @@ fn write_response(
 }
 
 fn dispatch(registry: &Registry, request: &Request) -> Result<Response, RegistryError> {
-    let segments: Vec<&str> = request
+    // Split the raw path first, then decode each segment, so a qualified
+    // package name sent as `%40publisher%2Fname` stays one route segment.
+    let decoded: Vec<String> = request
         .path
         .trim_start_matches('/')
         .split('/')
         .filter(|segment| !segment.is_empty())
+        .map(percent_decode)
         .collect();
+    let segments: Vec<&str> = decoded.iter().map(String::as_str).collect();
     // Every API route starts with /api/v1.
     if segments.len() < 3 || segments[0] != "api" || segments[1] != "v1" {
         return Err(RegistryError::NotFound(format!(
@@ -731,7 +735,8 @@ fn serve_static(root: &Path, request: &Request) -> Response {
             json!({ "error": { "code": "method_not_allowed", "message": "static files are read-only" } }),
         );
     }
-    let decoded = request.path.trim_start_matches('/');
+    let decoded_path = percent_decode(request.path.trim_start_matches('/'));
+    let decoded = decoded_path.as_str();
     let candidate = if decoded.is_empty() {
         "index.html".to_string()
     } else {
@@ -907,6 +912,73 @@ mod tests {
             }
         }
         (status, map, response[end + 4..].to_vec())
+    }
+
+    #[test]
+    fn http_server_serves_qualified_package_names_as_one_encoded_segment() {
+        let root = temp_dir("qualified-serve");
+        std::fs::create_dir_all(&root).unwrap();
+        let registry = Registry::open(&root).unwrap();
+        let mut server = start(registry, None, "127.0.0.1:0", 8 * 1024 * 1024).unwrap();
+        let addr = server.addr;
+
+        let (status, _, body) = http(
+            addr,
+            "POST",
+            "/api/v1/accounts",
+            &[("Content-Type", "application/json")],
+            br#"{"username":"alice","password":"password one"}"#,
+        );
+        assert_eq!(status, 201, "{}", String::from_utf8_lossy(&body));
+        let auth: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let token = auth["token"].as_str().unwrap().to_string();
+        let auth_header = format!("Bearer {token}");
+
+        let manifest = PackageManifest::parse(
+            "[package]\nname = \"@morrowlang/raylib\"\nversion = \"0.1.0\"\nkind = \"library\"\n",
+        )
+        .unwrap();
+        let mut builder = PackageBuilder::new(manifest);
+        builder.add_bytes("bytecode/main.mbc", b"MORROWBC".to_vec());
+        let directory = temp_dir("qualified-archive");
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("qualified.mpk");
+        builder.write(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_dir_all(directory);
+
+        let (status, _, body) = http(
+            addr,
+            "POST",
+            "/api/v1/packages",
+            &[("Authorization", auth_header.as_str())],
+            &bytes,
+        );
+        assert_eq!(status, 201, "{}", String::from_utf8_lossy(&body));
+
+        let (status, _, body) = http(
+            addr,
+            "GET",
+            "/api/v1/packages/%40morrowlang%2Fraylib",
+            &[],
+            b"",
+        );
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        let detail: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(detail["name"], "@morrowlang/raylib");
+
+        let (status, _, body) = http(
+            addr,
+            "GET",
+            "/api/v1/packages/%40morrowlang%2Fraylib/0.1.0/download",
+            &[],
+            b"",
+        );
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        assert_eq!(body, bytes);
+
+        server.stop();
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

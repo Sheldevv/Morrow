@@ -18,7 +18,7 @@ use std::sync::Mutex;
 
 use morrow_bytecode::{encode, Asset, Module};
 use morrow_diagnostics::{has_errors, render_all};
-use morrow_interpreter::{run_tests, run_with_assets, TestOutcome};
+use morrow_interpreter::{run_tests_with_conversions, run_with_stdin_and_conversions, TestOutcome};
 use morrow_native::{generate_c, NativeError};
 use morrow_semantics::{check, CheckResult};
 use morrow_syntax::{parse_program, ItemKind};
@@ -154,7 +154,7 @@ fn native_result_json(c_source: &str) -> String {
     )
 }
 
-fn run_source(source: &str, engine: Engine) {
+fn run_source(source: &str, engine: Engine, stdin: &str) {
     // Give every run a clean virtual filesystem with the example data the
     // browser build ships. Native builds use the real working directory.
     #[cfg(target_arch = "wasm32")]
@@ -167,6 +167,7 @@ fn run_source(source: &str, engine: Engine) {
         CheckResult {
             diagnostics: Vec::new(),
             types: HashMap::new(),
+            conversions: HashMap::new(),
         }
     } else {
         check(&parsed.program)
@@ -210,6 +211,7 @@ fn run_source(source: &str, engine: Engine) {
                 source.len(),
                 parsed.program,
                 checked.types,
+                checked.conversions,
                 assets,
             );
             let image = match encode(&module) {
@@ -234,7 +236,7 @@ fn run_source(source: &str, engine: Engine) {
                     return;
                 }
             };
-            let result = morrow_vm::run_module(&decoded, Vec::new());
+            let result = morrow_vm::run_module_with_stdin(&decoded, Vec::new(), stdin.to_string());
             set_result(&run_result_json(
                 engine,
                 &result.stdout,
@@ -246,7 +248,14 @@ fn run_source(source: &str, engine: Engine) {
                 .into_iter()
                 .map(|asset| (asset.name, asset.bytes))
                 .collect();
-            let result = run_with_assets(&parsed.program, &checked.types, Vec::new(), assets);
+            let result = run_with_stdin_and_conversions(
+                &parsed.program,
+                &checked.types,
+                &checked.conversions,
+                Vec::new(),
+                assets,
+                stdin.to_string(),
+            );
             set_result(&run_result_json(
                 engine,
                 &result.stdout,
@@ -261,6 +270,7 @@ fn run_source(source: &str, engine: Engine) {
                 source.len(),
                 parsed.program,
                 checked.types,
+                checked.conversions,
                 Vec::new(),
             );
             let image = match encode(&module) {
@@ -290,9 +300,14 @@ fn run_source(source: &str, engine: Engine) {
                 .iter()
                 .map(|(offset, ty)| (*offset as usize, ty.clone()))
                 .collect();
-            run_tests(&decoded.program, &types)
+            let conversions = decoded
+                .conversions
+                .iter()
+                .map(|((start, end), ty)| ((*start as usize, *end as usize), ty.clone()))
+                .collect();
+            run_tests_with_conversions(&decoded.program, &types, &conversions)
         } else {
-            run_tests(&parsed.program, &checked.types)
+            run_tests_with_conversions(&parsed.program, &checked.types, &checked.conversions)
         };
         set_result(&test_result_json(engine, &outcomes));
     } else {
@@ -301,24 +316,28 @@ fn run_source(source: &str, engine: Engine) {
     }
 }
 
-fn run_encoded(ptr: *const u8, len: usize, engine: Engine) {
-    let source = if len == 0 {
-        String::new()
-    } else {
-        let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
-        match std::str::from_utf8(bytes) {
-            Ok(text) => text.to_string(),
-            Err(_) => {
-                set_result(&diagnostics_json(
-                    &format!("{SOURCE_NAME}:1:1: error[W0001]: source is not valid UTF-8\n"),
-                    "check",
-                    engine,
-                ));
-                return;
-            }
-        }
+fn decode_text(ptr: *const u8, len: usize) -> Option<String> {
+    if len == 0 {
+        return Some(String::new());
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    std::str::from_utf8(bytes).ok().map(str::to_string)
+}
+
+fn run_encoded_with_input(ptr: *const u8, len: usize, engine: Engine, stdin: &str) {
+    let Some(source) = decode_text(ptr, len) else {
+        set_result(&diagnostics_json(
+            &format!("{SOURCE_NAME}:1:1: error[W0001]: source is not valid UTF-8\n"),
+            "check",
+            engine,
+        ));
+        return;
     };
-    run_source(&source, engine);
+    run_source(&source, engine, stdin);
+}
+
+fn run_encoded(ptr: *const u8, len: usize, engine: Engine) {
+    run_encoded_with_input(ptr, len, engine, "");
 }
 
 /// Allocate a zeroed source buffer in WebAssembly linear memory.
@@ -369,6 +388,32 @@ pub unsafe extern "C" fn morrow_run(ptr: *const u8, len: usize) {
 pub unsafe extern "C" fn morrow_run_engine(ptr: *const u8, len: usize, engine: u32) {
     let engine = Engine::from_id(engine).unwrap_or(Engine::Interpreter);
     run_encoded(ptr, len, engine);
+}
+
+/// Parse, check and run a Morrow program with an explicit engine and a
+/// standard input buffer. `input_ptr..input_ptr+input_len` is UTF-8 text.
+///
+/// # Safety
+/// When either length is not zero, its pointer must point to that many
+/// readable bytes that stay valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn morrow_run_engine_with_input(
+    ptr: *const u8,
+    len: usize,
+    engine: u32,
+    input_ptr: *const u8,
+    input_len: usize,
+) {
+    let engine = Engine::from_id(engine).unwrap_or(Engine::Interpreter);
+    let Some(stdin) = decode_text(input_ptr, input_len) else {
+        set_result(&diagnostics_json(
+            &format!("{SOURCE_NAME}:1:1: error[W0001]: standard input is not valid UTF-8\n"),
+            "check",
+            engine,
+        ));
+        return;
+    };
+    run_encoded_with_input(ptr, len, engine, &stdin);
 }
 
 /// Start of the JSON result from the most recent run.

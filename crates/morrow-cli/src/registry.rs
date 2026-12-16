@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use morrow_package::semver::{Version, VersionReq};
 use morrow_package::{
-    hex, sha256, DependencySpec, PackageManifest, PackageReader, PackageSignature,
+    cache_stem, hex, resolve_request, sha256, DependencySpec, PackageId, PackageManifest,
+    PackageReader, PackageSignature,
 };
 use serde::{Deserialize, Serialize};
 
@@ -530,6 +531,23 @@ impl RemoteRegistry {
         response.json()
     }
 
+    /// Fetch package metadata, returning `None` only for a definite HTTP 404.
+    /// Network and server errors stay errors so shorthand probing cannot hide
+    /// them or fall back to a different package.
+    pub fn package_optional(&self, name: &str) -> Result<Option<serde_json::Value>, String> {
+        let response = self.request(
+            "GET",
+            &format!("/api/v1/packages/{}", encode_segment(name)),
+            &[],
+            None,
+        )?;
+        if response.status == 404 {
+            return Ok(None);
+        }
+        response.require_success()?;
+        response.json().map(Some)
+    }
+
     pub fn version(&self, name: &str, version: &str) -> Result<serde_json::Value, String> {
         let response = self.request(
             "GET",
@@ -769,8 +787,92 @@ fn check_locked_hash(
     Ok(())
 }
 
-/// Find the best matching `.mpk` in a local registry directory.
+/// Whether a local registry directory contains any package with this
+/// canonical identity.
+pub fn dir_package_exists(registry: &Path, canonical: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(registry) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("mpk") {
+            continue;
+        }
+        let Ok(reader) = PackageReader::open(&path) else {
+            continue;
+        };
+        if reader.manifest().package.name == canonical {
+            return true;
+        }
+    }
+    false
+}
+
+/// Resolve a request using the official namespace shorthand rules against a
+/// local registry directory.
+pub fn resolve_dir_request(registry: &Path, request: &str) -> Result<PackageId, String> {
+    if !registry.is_dir() {
+        return Err(format!(
+            "registry `{}` is not a directory or an http(s) URL",
+            registry.display()
+        ));
+    }
+    resolve_request(request, |canonical| dir_package_exists(registry, canonical))
+        .map_err(|error| error.to_string())
+}
+
+/// Resolve a request against a remote registry. Only definite 404 responses
+/// count as missing; transport errors and server failures are reported.
+pub fn resolve_remote_request(
+    remote: &RemoteRegistry,
+    request: &str,
+) -> Result<(PackageId, serde_json::Value), String> {
+    let mut lookup_error: Option<String> = None;
+    let mut details: BTreeMap<String, Option<serde_json::Value>> = BTreeMap::new();
+    let resolved = resolve_request(request, |canonical| {
+        if let Some(found) = details.get(canonical) {
+            return found.is_some();
+        }
+        match remote.package_optional(canonical) {
+            Ok(found) => {
+                let exists = found.is_some();
+                details.insert(canonical.to_string(), found);
+                exists
+            }
+            Err(error) => {
+                if lookup_error.is_none() {
+                    lookup_error = Some(error);
+                }
+                false
+            }
+        }
+    });
+    if let Some(error) = lookup_error {
+        return Err(error);
+    }
+    let id = resolved.map_err(|error| error.to_string())?;
+    let detail = details
+        .remove(&id.canonical())
+        .flatten()
+        .ok_or_else(|| format!("registry returned no metadata for `{}`", id.canonical()))?;
+    Ok((id, detail))
+}
+
+/// Find the best matching `.mpk` in a local registry directory after
+/// resolving official namespace shorthand.
 pub fn find_dir_package(
+    registry: &Path,
+    name: &str,
+    requirement: Option<&str>,
+) -> Result<ResolvedPackage, String> {
+    let id = resolve_dir_request(registry, name)?;
+    find_dir_package_exact(registry, &id.canonical(), requirement)
+}
+
+/// Find the best matching `.mpk` for an already-resolved canonical identity.
+/// This never rewrites the identity, so a locked legacy name cannot be
+/// switched to an official package that was added later.
+pub fn find_dir_package_exact(
     registry: &Path,
     name: &str,
     requirement: Option<&str>,
@@ -817,7 +919,8 @@ pub fn find_dir_package(
     }
     if candidates.is_empty() {
         return Err(format!(
-            "no package `{name}` matches {requirement:?} in `{}`",
+            "no package `{name}` matches {} in `{}`",
+            requirement.unwrap_or("any version"),
             registry.display()
         ));
     }
@@ -908,14 +1011,16 @@ pub(crate) fn pick_remote_version(
 }
 
 fn cached_project_package(project: &Path, name: &str) -> Option<Vec<u8>> {
-    let path = project.join(".morrow/packages").join(format!("{name}.mpk"));
+    let path = project
+        .join(".morrow/packages")
+        .join(format!("{}.mpk", cache_stem(name)));
     std::fs::read(path).ok()
 }
 
 fn cached_global_package(name: &str, version: &str) -> Option<Vec<u8>> {
     let path = cache_root()
         .join("packages")
-        .join(format!("{}-{}.mpk", name, version));
+        .join(format!("{}-{}.mpk", cache_stem(name), version));
     std::fs::read(path).ok()
 }
 
@@ -931,11 +1036,40 @@ pub fn resolve_registry_dependency(
     locked: Option<&DependencyLock>,
     offline: bool,
 ) -> Result<ResolvedPackage, String> {
+    resolve_registry_dependency_with(registry, project, name, spec, locked, offline, true)
+}
+
+/// Resolve a dependency whose canonical identity was already selected. No
+/// shorthand probing or identity rewriting happens here.
+pub fn resolve_registry_dependency_exact(
+    registry: &RegistryRef,
+    project: &Path,
+    name: &str,
+    spec: &DependencySpec,
+    locked: Option<&DependencyLock>,
+    offline: bool,
+) -> Result<ResolvedPackage, String> {
+    resolve_registry_dependency_with(registry, project, name, spec, locked, offline, false)
+}
+
+fn resolve_registry_dependency_with(
+    registry: &RegistryRef,
+    project: &Path,
+    name: &str,
+    spec: &DependencySpec,
+    locked: Option<&DependencyLock>,
+    offline: bool,
+    resolve_shorthand: bool,
+) -> Result<ResolvedPackage, String> {
     let requirement = spec.version.as_deref();
     let pinned = locked.map(|entry| entry.version.as_str());
     match registry {
         RegistryRef::Dir(path) => {
-            let resolved = find_dir_package(path, name, requirement)?;
+            let resolved = if resolve_shorthand {
+                find_dir_package(path, name, requirement)?
+            } else {
+                find_dir_package_exact(path, name, requirement)?
+            };
             check_locked_hash(name, &resolved.sha256, locked)?;
             Ok(resolved)
         }
@@ -976,7 +1110,13 @@ pub fn resolve_registry_dependency(
                 });
             }
             let remote = RemoteRegistry::new(url, None);
-            let detail = remote.package(name)?;
+            let (canonical, detail) = if resolve_shorthand {
+                let (resolved_id, detail) = resolve_remote_request(&remote, name)?;
+                (resolved_id.canonical(), detail)
+            } else {
+                (name.to_string(), remote.package(name)?)
+            };
+            let name = canonical.as_str();
             let version = pick_remote_version(&detail, name, requirement, pinned)?;
             let (bytes, headers) = remote.download(name, Some(&version))?;
             let sha256_hex = archive_sha256(&bytes);
@@ -995,7 +1135,7 @@ pub fn resolve_registry_dependency(
             if let Err(error) = std::fs::create_dir_all(&cache) {
                 return Err(format!("cannot create package cache: {error}"));
             }
-            let cache_path = cache.join(format!("{name}-{parsed_version}.mpk"));
+            let cache_path = cache.join(format!("{}-{}.mpk", cache_stem(name), parsed_version));
             if cache_path.exists() {
                 let _ = std::fs::remove_file(&cache_path);
             }
@@ -1183,6 +1323,27 @@ pub fn resolve_remote_dependency(
         )
     })?;
     resolve_registry_dependency(&registry, project, name, spec, locked, offline)
+}
+
+/// Resolve a git or registry dependency whose canonical identity was already
+/// selected by the installer.
+pub fn resolve_remote_dependency_exact(
+    project: &Path,
+    name: &str,
+    spec: &DependencySpec,
+    locked: Option<&DependencyLock>,
+    registry_flag: Option<&str>,
+    offline: bool,
+) -> Result<ResolvedPackage, String> {
+    if spec.git.is_some() {
+        return resolve_git_dependency(project, name, spec, locked, offline);
+    }
+    let registry = resolve_registry(registry_flag, spec.registry.as_deref()).ok_or_else(|| {
+        format!(
+            "dependency `{name}` has no registry configured; use `--registry URL|DIR`, set MORROW_REGISTRY, or run `morrow login --registry URL --token TOKEN`"
+        )
+    })?;
+    resolve_registry_dependency_exact(&registry, project, name, spec, locked, offline)
 }
 
 #[cfg(test)]

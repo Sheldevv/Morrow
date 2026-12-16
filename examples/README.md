@@ -19,6 +19,7 @@ cargo build
 | [variables.morrow](variables.morrow) | `let`, `var`, interpolation |
 | [functions.morrow](functions.morrow) | functions, defaults, extension methods |
 | [args.morrow](args.morrow) | program arguments |
+| [io.morrow](io.morrow) | `std.io` standard input and output |
 | [tests.morrow](tests.morrow) | `@test` functions and `assert` |
 
 ## Data and types
@@ -52,6 +53,7 @@ cargo build
 | Example | Shows |
 |---|---|
 | [errors.morrow](errors.morrow) | `Result`, `?`, `throws IOError` |
+| [leniency.morrow](leniency.morrow) | `@file:leniency`, strict overrides, widening and `isolate` |
 | [files.morrow](files.morrow) | the `Fs` capability |
 | [json.morrow](json.morrow) | the `Json` type |
 | [json-decode.morrow](json-decode.morrow) | decoding JSON into data |

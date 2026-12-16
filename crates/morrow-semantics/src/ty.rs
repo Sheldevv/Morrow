@@ -234,8 +234,9 @@ impl fmt::Display for Ty {
 
 /// Capability names that the checker accepts. Membership is closed so a typo is
 /// a clear error rather than a new authority.
-pub const CAPABILITIES: [&str; 9] = [
-    "Fs", "Net", "Clock", "Rng", "Args", "Dyn", "Gpu", "Process", "Assets",
+pub const CAPABILITIES: [&str; 12] = [
+    "Fs", "Net", "Clock", "Rng", "Args", "Dyn", "Gpu", "Process", "Assets", "Stdin", "Stdout",
+    "Stderr",
 ];
 
 pub fn capability(name: &str) -> Option<Ty> {

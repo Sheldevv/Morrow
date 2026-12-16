@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use morrow_cli::{
-    analyze, bytecode_image, collect_assets, current_executable_has_fused_footer,
-    current_fused_payload, execute, execute_tests, fuse_current_executable, fused_host_marked,
-    human_size, project_template_for, read_source, resolve_main_path, write_executable, Analysis,
-    HELLO_TEMPLATE, LIBRARY_TEMPLATE,
+    analyze_with_leniency, bytecode_image, collect_assets, current_executable_has_fused_footer,
+    current_fused_payload, execute_tests_with_conversions, execute_with_conversions,
+    fuse_current_executable, fused_host_marked, human_size, project_template_for, read_source,
+    resolve_main_path, write_executable, Analysis, HELLO_TEMPLATE, LIBRARY_TEMPLATE,
 };
 mod ecosystem;
 mod pkg;
@@ -413,8 +413,28 @@ fn load(path: &str) -> Result<(String, Analysis), ExitCode> {
             return Err(ExitCode::from(2));
         }
     };
-    let analysis = analyze(&source);
+    let config = match project_syntax_config(Path::new(path)) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("morrow: {error}");
+            return Err(ExitCode::from(2));
+        }
+    };
+    let analysis = analyze_with_leniency(&source, true, config);
     Ok((source, analysis))
+}
+
+fn project_syntax_config(path: &Path) -> Result<morrow_syntax::LeniencyConfig, String> {
+    let Some(root) = toolchain::project_for_path(path) else {
+        return Ok(morrow_syntax::LeniencyConfig::default());
+    };
+    if !ecosystem::manifest_path(&root).is_file() {
+        return Ok(morrow_syntax::LeniencyConfig::default());
+    }
+    let manifest = ecosystem::load_manifest(&root)?;
+    manifest
+        .syntax_config()
+        .map_err(|error| format!("invalid `[syntax]` configuration in morrow.toml: {error}"))
 }
 
 fn command_run(arguments: &[String]) -> ExitCode {
@@ -488,6 +508,7 @@ fn command_run(arguments: &[String]) -> ExitCode {
             source.len(),
             &analysis.program,
             &analysis.types,
+            &analysis.conversions,
             Vec::new(),
         ) {
             Ok(payload) => payload,
@@ -523,7 +544,12 @@ fn command_run(arguments: &[String]) -> ExitCode {
             }
         };
     }
-    let result = execute(&analysis.program, &analysis.types, program_args);
+    let result = execute_with_conversions(
+        &analysis.program,
+        &analysis.types,
+        &analysis.conversions,
+        program_args,
+    );
     print!("{}", result.stdout);
     eprint!("{}", result.stderr);
     ExitCode::from(result.exit_code.clamp(0, 255) as u8)
@@ -859,6 +885,7 @@ fn command_build(arguments: &[String]) -> ExitCode {
         source.len(),
         &analysis.program,
         &analysis.types,
+        &analysis.conversions,
         assets,
     ) {
         Ok(payload) => payload,
@@ -1060,7 +1087,8 @@ fn command_test(arguments: &[String]) -> ExitCode {
         eprint!("{}", analysis.render(&path, &source));
         return ExitCode::from(1);
     }
-    let outcomes = execute_tests(&analysis.program, &analysis.types);
+    let outcomes =
+        execute_tests_with_conversions(&analysis.program, &analysis.types, &analysis.conversions);
     if outcomes.is_empty() {
         eprintln!("morrow test: no `@test` functions in {path}");
         return ExitCode::from(1);

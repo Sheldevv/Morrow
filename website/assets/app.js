@@ -540,6 +540,7 @@
               type: 'run',
               source,
               engine: options.engine || state.playgroundEngine || 'vm',
+              stdin: options.stdin || '',
             }),
           });
         })
@@ -645,6 +646,10 @@
             <option value="native"${state.playgroundEngine === 'native' ? ' selected' : ''}>Native C output</option>
           </select>
         </div>
+        <div class="field playground-stdin-field">
+          <label for="playground-stdin">Standard input</label>
+          <textarea id="playground-stdin" rows="2" spellcheck="false" placeholder="Text passed to input() and readLine()"></textarea>
+        </div>
         <button class="btn primary" id="playground-run" type="button" disabled>Run</button>
         <button class="btn" id="playground-reset" type="button">Reset example</button>
         <span class="muted small">Ctrl+Enter runs the code. Edits are not saved.</span>
@@ -686,7 +691,9 @@
       try {
         const runtime = await loadMorrowRuntime();
         if (state.playground !== session || !session.editor) return;
-        const result = await runtime.run(session.editor.getValue(), { engine });
+        const stdinField = document.getElementById('playground-stdin');
+        const stdin = stdinField ? stdinField.value : '';
+        const result = await runtime.run(session.editor.getValue(), { engine, stdin });
         if (state.playground !== session) return;
         const formatted = formatPlaygroundResult(result);
         setPlaygroundOutput(session, formatted.text, {
@@ -1185,8 +1192,12 @@
       const position = order.indexOf(selected.id);
       const previous = position > 0 ? docMap[order[position - 1]] : null;
       const next = position >= 0 && position < order.length - 1 ? docMap[order[position + 1]] : null;
+      const designNotice = String(selected.id || '').startsWith('spec/')
+        ? `<div class="notice"><strong>Specification document.</strong> Examples in the specification are design sketches unless marked as current; many use APIs that are not implemented yet. Runnable programs are in the <a href="#/playground">Playground</a> and the <a href="#/docs/examples">example index</a>.</div>`
+        : '';
       bodyHtml = `<article class="docs-article">
         <div class="docs-meta">${esc(section ? section.title : selected.section)} · ${esc(selected.source)}</div>
+        ${designNotice}
         ${selected.html}
         <hr>
         <div class="row between">

@@ -96,8 +96,9 @@ These are the teaching moments, and they are specified as text.
 
 1. **Missing `?`** → "this call can fail; add `?` to propagate, or `catch` to
    handle" with both edits.
-2. **`Int` vs `Float`** → "no implicit numeric conversion; use `.toFloat()`" with
-   a one-key fix.
+2. **`Int` vs `Float`** → "no implicit numeric conversion by default; use an
+   explicit `as Float` cast or opt into a leniency profile" with an edit that
+   names the conversion.
 3. **Using a moved value** → shows the move, explains why no copy exists, offers
    a read view.
 4. **Rebinding a `let`** → "`let` bindings are immutable; use `var`" with the

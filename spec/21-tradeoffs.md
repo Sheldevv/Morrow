@@ -462,12 +462,15 @@ cost.
 **Why.** The error message is the teaching moment, and the fix-it gives both
 options with their costs. Cost: one keyword.
 
-## 21.25 No implicit numeric conversion, no `?.`, no ternary, no placeholder lambda
+## 21.25 No implicit numeric conversion by default, no `?.`, no ternary, no placeholder lambda
 
 Each is a small convenience with a large cost:
 
 - **Implicit numeric conversion** hides a real bug class (float money, integer
-  division) and makes inference and errors worse. Fix-it instead.
+  division) and makes inference and errors worse. The default stays exact.
+  Configurable leniency ([02 §2.10](02-types.md#210-leniency-profiles-and-conversions))
+  permits only opt-in widening and convenience conversions with lexical scope;
+  it never adds implicit narrowing or changes integer division.
 - **`?.`** hides a closure and produces type errors that span two invisible
   functions; `??` and `match` cover the cases.
 - **Ternary `?:`** duplicates `if` expressions with worse readability.

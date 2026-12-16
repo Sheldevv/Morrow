@@ -521,7 +521,12 @@ pub fn run_component(
                 analysis.render(&entry.display().to_string(), &source)
             ));
         }
-        let result = morrow_cli::execute(&analysis.program, &analysis.types, all_args);
+        let result = morrow_cli::execute_with_conversions(
+            &analysis.program,
+            &analysis.types,
+            &analysis.conversions,
+            all_args,
+        );
         print!("{}", result.stdout);
         eprint!("{}", result.stderr);
         return Ok(result.exit_code);

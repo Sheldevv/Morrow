@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use morrow_cli::{
-    analyze, analyze_library, bytecode_image, collect_assets, read_source, resolve_main_path,
+    analyze_with_leniency, bytecode_image, collect_assets, read_source, resolve_main_path,
 };
 use morrow_package::{
     generate_header, validate_docs, DependencyRepresentation, DependencySpec, PackageBuilder,
@@ -155,11 +155,14 @@ fn build_project_package_inner(
         })?;
         let source_name = source_path.display().to_string();
         let source = read_source(&source_name)?;
-        let analysis = if manifest.package.kind == ProjectType::Library {
-            analyze_library(&source)
-        } else {
-            analyze(&source)
-        };
+        let syntax_config = manifest
+            .syntax_config()
+            .map_err(|error| format!("invalid `[syntax]` configuration: {error}"))?;
+        let analysis = analyze_with_leniency(
+            &source,
+            manifest.package.kind != ProjectType::Library,
+            syntax_config,
+        );
         if analysis.has_errors() {
             return Err(analysis.render(&source_name, &source));
         }
@@ -175,6 +178,7 @@ fn build_project_package_inner(
             source.len(),
             &analysis.program,
             &analysis.types,
+            &analysis.conversions,
             assets,
         )?;
         let bytecode_name = if manifest.package.kind == ProjectType::Library {
@@ -689,7 +693,10 @@ pub fn command_doc(arguments: &[String]) -> ExitCode {
         Ok(source) => source,
         Err(error) => return usage("doc", error),
     };
-    let analysis = analyze_library(&source);
+    let syntax_config = manifest_for_source(Path::new(&path))
+        .and_then(|manifest| manifest.syntax_config().ok())
+        .unwrap_or_default();
+    let analysis = analyze_with_leniency(&source, false, syntax_config);
     if analysis.has_errors() {
         eprint!("{}", analysis.render(&path, &source));
         return ExitCode::from(1);

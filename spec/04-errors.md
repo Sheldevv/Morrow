@@ -444,3 +444,35 @@ or use `catch`. A diagnostic about a missing `?` on a `Result` MUST show the
 The implementation notes are in
 [09 §9.9](09-compiler.md#99-diagnostics) and the rendered examples are in
 [15 §15.4](15-tooling.md#154-what-a-good-error-looks-like).
+
+## 4.10 Leniency and fault isolation
+
+Leniency profiles are defined in [02 §2.10](02-types.md#210-leniency-profiles-and-conversions).
+Error handling is controlled by the independent `recoverable_errors` rule
+(`"explicit"`, the default, or `"isolated"`), which is enabled by the
+`fault-tolerant` profile and can be enabled at any profile with
+`@recoverable_errors("isolated")` or `recoverable_errors = "isolated"`.
+
+When the effective policy is `isolated`, the predeclared builtin
+`isolate(|| expr)` is available. Its closure takes no parameters and must have
+a non-empty declared error set; otherwise checking reports `T030`. The result
+type is `Result<T, ErrorSet>`, where `T` is the closure's result type and
+`ErrorSet` is the set of declared error types its body can raise. Outside an
+isolation boundary, `throws` and `?` error-set checking is unchanged (`E022`).
+Calling `isolate` under the explicit policy is `E023`.
+
+- **E-19.** `isolate` catches only recoverable, declared error signals raised
+  inside its closure and returns them as `.Err(error)`. It never converts a
+  failed operation into `.Ok` and never invents a fallback value.
+- **E-20.** `isolate` does not catch panics, failed `assert`/contracts, checked
+  integer overflow or division by zero, bounds failures, capacity/step limits,
+  cancellation or process signals. Unrecoverable failures propagate and keep
+  their existing behavior.
+- **E-21.** The returned `Result` is an ordinary value: callers handle it with
+  `match`, `isOk`/`isErr` or `unwrapOr`, or use loops for retries and `catch`
+  for non-isolated fallbacks. Isolation does not suspend, restart or skip
+  unrelated code automatically.
+- **E-22.** Leniency never relaxes error-set checking of `throws` outside an
+  isolation boundary, never weakens `catch`'s rule that it does not catch
+  panics, and never changes the error value representation. The guide with
+  examples is [`docs/leniency.md`](../docs/leniency.md).

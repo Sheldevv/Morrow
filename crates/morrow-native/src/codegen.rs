@@ -89,6 +89,16 @@ pub fn generate(program: &Program, types: &HashMap<usize, Ty>) -> Result<String,
 
 impl<'a> Codegen<'a> {
     fn emit(&mut self, program: &Program) -> Cg<()> {
+        if program_uses_non_strict_leniency(program) {
+            return Err(Diagnostic::error(
+                "N001",
+                "configurable leniency is not implemented by the native direct backend",
+                program.span,
+            )
+            .with_note(
+                "use `morrow run`, `morrow build --fused` or `morrow build --bytecode` for lenient programs; strict code keeps the native backend",
+            ));
+        }
         if !program
             .items
             .iter()
@@ -985,6 +995,10 @@ impl<'a> Codegen<'a> {
                 };
                 Ok(format!("{function}({value})"))
             }
+            "input" | "readLine" | "readAll" | "write" | "writeln" | "println" | "eprint"
+            | "flush" => {
+                return Err(self.unsupported("`std.io` input and formatted output", expr.span))
+            }
             "panic" => {
                 if args.len() != 1 {
                     return Err(self.unsupported("`panic` without one argument", expr.span));
@@ -1275,6 +1289,42 @@ fn c_string(value: &str) -> String {
 
 /// Runtime prelude for generated C. Every helper is `static`, so one program is
 /// one translation unit and there is no name to collide with the C library.
+fn program_uses_non_strict_leniency(program: &Program) -> bool {
+    if !program.default_leniency.is_strict() {
+        return true;
+    }
+    let Ok(value) = serde_json::to_value(program) else {
+        return true;
+    };
+    fn walk(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Object(map) => {
+                if let (Some(name), Some(args)) = (
+                    map.get("name").and_then(serde_json::Value::as_str),
+                    map.get("args").and_then(serde_json::Value::as_array),
+                ) {
+                    if is_leniency_attribute(name) {
+                        let args: Vec<String> = args
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .map(str::to_string)
+                            .collect();
+                        let mut config = LeniencyConfig::default();
+                        match config.apply_attribute(name, &args) {
+                            Some(Ok(())) if config.is_strict() => {}
+                            _ => return true,
+                        }
+                    }
+                }
+                map.values().any(walk)
+            }
+            serde_json::Value::Array(items) => items.iter().any(walk),
+            _ => false,
+        }
+    }
+    walk(&value)
+}
+
 const RUNTIME_C: &str = r#"/* Morrow native runtime (generated) */
 #include <inttypes.h>
 #include <math.h>

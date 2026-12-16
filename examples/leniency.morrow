@@ -1,0 +1,40 @@
+// Leniency profiles and error isolation. The file uses `slight`; a strict
+// function and an isolated fault-tolerant block override it locally.
+@file:leniency("slight")
+
+enum LoadError {
+    Missing(name: Text)
+}
+
+fn load(name: Text, fail: Bool) -> Int throws LoadError {
+    if fail {
+        throw LoadError.Missing(name)
+    }
+    return 40
+}
+
+@leniency("strict")
+fn strictValue() -> Int {
+    return 7
+}
+
+fn main() {
+    // Both operands are Int, so `/` divides as integers before the result
+    // widens to Float.
+    let ratio: Float = 5 / 2
+    print(ratio)
+
+    // Mixed arithmetic widens the Int operand before the operation.
+    let mixed: Float = 1 + 2.5
+    print(mixed)
+
+    print(strictValue())
+
+    @leniency("fault-tolerant") {
+        let result = isolate(|| load("config", true))
+        match result {
+            .Ok(value) => print(value)
+            .Err(error) => print("isolated: {error}")
+        }
+    }
+}

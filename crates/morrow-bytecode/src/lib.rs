@@ -64,6 +64,7 @@ pub struct Module {
     pub source_len: u64,
     pub program: Program,
     pub types: BTreeMap<u64, Ty>,
+    pub conversions: BTreeMap<(u64, u64), Ty>,
     pub assets: Vec<Asset>,
 }
 
@@ -73,6 +74,7 @@ impl Module {
         source_len: usize,
         program: Program,
         types: HashMap<usize, Ty>,
+        conversions: HashMap<(usize, usize), Ty>,
         assets: Vec<Asset>,
     ) -> Module {
         Module {
@@ -86,6 +88,10 @@ impl Module {
             types: types
                 .into_iter()
                 .map(|(offset, ty)| (offset as u64, ty))
+                .collect(),
+            conversions: conversions
+                .into_iter()
+                .map(|((start, end), ty)| ((start as u64, end as u64), ty))
                 .collect(),
             assets,
         }
@@ -393,6 +399,7 @@ mod tests {
             "demo.morrow",
             source.len(),
             parsed.program,
+            HashMap::new(),
             HashMap::new(),
             Vec::new(),
         )

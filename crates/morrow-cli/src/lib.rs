@@ -9,11 +9,12 @@ use std::path::Path;
 use morrow_diagnostics::{has_errors, render_all, Diagnostic};
 use morrow_interpreter::{run, run_tests, RunResult, TestOutcome};
 use morrow_semantics::{check, Ty};
-use morrow_syntax::{parse_program, Program};
+use morrow_syntax::{parse_program, LeniencyConfig, Program};
 
 pub struct Analysis {
     pub program: Program,
     pub types: HashMap<usize, Ty>,
+    pub conversions: HashMap<(usize, usize), Ty>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -28,23 +29,31 @@ impl Analysis {
 }
 
 pub fn analyze(source: &str) -> Analysis {
-    analyze_with_options(source, true)
+    analyze_with_options(source, true, LeniencyConfig::default())
 }
 
 /// Analyze a library module: no `main` is required, but all public and private
 /// declarations are checked exactly like an executable.
 pub fn analyze_library(source: &str) -> Analysis {
-    analyze_with_options(source, false)
+    analyze_with_options(source, false, LeniencyConfig::default())
 }
 
-fn analyze_with_options(source: &str, require_main: bool) -> Analysis {
-    let parsed = parse_program(source);
+/// Analyze with the project's `[syntax]` leniency configuration as the base
+/// default. File, declaration, block and statement attributes override it.
+pub fn analyze_with_leniency(source: &str, require_main: bool, config: LeniencyConfig) -> Analysis {
+    analyze_with_options(source, require_main, config)
+}
+
+fn analyze_with_options(source: &str, require_main: bool, config: LeniencyConfig) -> Analysis {
+    let mut parsed = parse_program(source);
+    parsed.program.default_leniency = config;
     let mut diagnostics = parsed.diagnostics;
     let parse_failed = has_errors(&diagnostics);
     let checked = if parse_failed {
         morrow_semantics::CheckResult {
             diagnostics: Vec::new(),
             types: HashMap::new(),
+            conversions: HashMap::new(),
         }
     } else if require_main {
         check(&parsed.program)
@@ -55,6 +64,7 @@ fn analyze_with_options(source: &str, require_main: bool) -> Analysis {
     Analysis {
         program: parsed.program,
         types: checked.types,
+        conversions: checked.conversions,
         diagnostics,
     }
 }
@@ -63,8 +73,25 @@ pub fn execute(program: &Program, types: &HashMap<usize, Ty>, args: Vec<String>)
     run(program, types, args)
 }
 
+pub fn execute_with_conversions(
+    program: &Program,
+    types: &HashMap<usize, Ty>,
+    conversions: &HashMap<(usize, usize), Ty>,
+    args: Vec<String>,
+) -> RunResult {
+    morrow_interpreter::run_with_conversions(program, types, conversions, args)
+}
+
 pub fn execute_tests(program: &Program, types: &HashMap<usize, Ty>) -> Vec<TestOutcome> {
     run_tests(program, types)
+}
+
+pub fn execute_tests_with_conversions(
+    program: &Program,
+    types: &HashMap<usize, Ty>,
+    conversions: &HashMap<(usize, usize), Ty>,
+) -> Vec<TestOutcome> {
+    morrow_interpreter::run_tests_with_conversions(program, types, conversions)
 }
 
 pub fn read_source(path: &str) -> Result<String, String> {
@@ -137,6 +164,7 @@ pub fn bytecode_image(
     source_len: usize,
     program: &Program,
     types: &HashMap<usize, Ty>,
+    conversions: &HashMap<(usize, usize), Ty>,
     assets: Vec<Asset>,
 ) -> Result<Vec<u8>, String> {
     let module = Module::new(
@@ -144,6 +172,7 @@ pub fn bytecode_image(
         source_len,
         program.clone(),
         types.clone(),
+        conversions.clone(),
         assets,
     );
     encode(&module).map_err(|error| error.to_string())

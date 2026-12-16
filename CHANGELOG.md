@@ -1,5 +1,69 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`std.io` standard input and output**: Python-style
+  `let name: Text = input("What's your name? ")` reads a line after writing and
+  flushing the prompt, stripping `\n`/`\r\n` and panicking at end of input.
+  `readLine() -> Text?`, `readAll() -> Text`, `write`, `print`, `println`,
+  `writeln`, `writeLine`, `eprint`, `eprintln` and `flush` are predeclared and also available
+  as `std.io.<name>`. The `Stdin`, `Stdout` and `Stderr` capabilities provide
+  explicit stream methods. Input and output are rejected in `pure` functions.
+- Standard input works in `morrow run`, bytecode VM images, fused executables
+  and the WebAssembly playground (which now has a standard-input box). Prompts
+  are flushed before reads for interactive CLI use. The native C backend refuses
+  `std.io` input and formatted output with `N001`.
+- New `io` example and [docs/io.md](docs/io.md); fixed the `docs/leniency.md`
+  example to declare its `Point` type.
+- **Configurable leniency profiles** (`strict`, `slight`, `lenient`, `dynamic`,
+  `fault-tolerant`) integrated with Morrow's existing `@` attribute system.
+  Leniency attributes work on files (`@file:leniency("slight")`), functions,
+  `type`/`enum` declarations, `extend` blocks and methods, block scopes
+  (`@leniency("dynamic") { ... }`), constants and individual statements, with
+  lexical inheritance and restoration and `project < file < declaration < block
+  < statement` precedence. The built-in default remains `strict`.
+- Project configuration in `morrow.toml`:
+  `[syntax] leniency = "..."` and `[syntax.rules]` with independent
+  `implicit_casts`, `dynamic_values` and `recoverable_errors` switches. Unknown
+  settings and profiles are rejected at manifest load. See
+  [`docs/leniency.md`](docs/leniency.md), [02 §2.10](spec/02-types.md#210-leniency-profiles-and-conversions)
+  and the `leniency` example.
+- Documented conversion rules: `slight` adds `Int -> Float` widening and mixed
+  `Int`/`Float` arithmetic; `lenient` adds `Char -> Text` and `T -> Option<T>`;
+  `dynamic` adds runtime-checked `Json` conversions (`T -> Json` and supported
+  static targets, failing loudly on a runtime mismatch); `fault-tolerant` adds
+  `isolate` error boundaries. Two-integer `/` always remains integer division,
+  even when its result is later widened to `Float`; narrowing stays explicit.
+- `isolate(|| expr)` error-isolation boundary, available whenever effective
+  `recoverable_errors = "isolated"` (independently of profile, or through
+  `fault-tolerant`). It returns `Result<T, ErrorSet>`, catches only declared
+  recoverable errors and never catches panics or fabricates success.
+- Conversions are carried through the checker, interpreter, bytecode images,
+  VM, fused executables, WebAssembly and tests. The native direct C backend
+  refuses programs that request non-strict leniency with `N001` and writes no
+  executable.
+- **Official package namespace shorthand**: unqualified names resolve
+  centrally to `@morrow/<name>` or `@morrowlang/<name>` when that official
+  package exists, with deterministic ambiguity errors when both exist and a
+  legacy fallback only when neither does. Explicit qualified names never fall
+  back or get rewritten. Shorthand works across `add`, `install`, `remove`,
+  `update`, `search`, `pkg info`, `pkg download` and `pkg tree`; `morrow add`
+  writes canonical manifest keys and `morrow.lock` always stores canonical
+  identities. Cache and registry names use safe percent-encoded stems, and
+  HTTP registry routing keeps percent-encoded qualified names as one segment.
+- End-to-end leniency tests (`crates/morrow-cli/tests/leniency.rs`, covering
+  every profile, attribute target, precedence rule, config rule, dynamic
+  failure, panic propagation, VM/fused parity and native refusal) and package
+  shorthand tests (`crates/morrow-cli/tests/namespace_shorthand.rs`, plus a
+  qualified-package HTTP registry test).
+
+### Fixed
+
+- Package manifest names are validated with the canonical package identity
+  rules, and `[syntax]` is validated when a manifest is parsed.
+
 ## 0.5.0 — 16 December 2026
 
 The ecosystem release. Morrow gains a network registry with accounts and

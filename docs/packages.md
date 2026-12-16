@@ -108,18 +108,84 @@ metadata; `--list` lists entries; `--verify` validates every hash.
 `@example`, `@deprecated`, `@since`, `@see`, `@internal`) and attribute-style
 tags.
 
+## Package names and official shorthand
+
+A package has one canonical identity:
+
+- a **qualified name** `@publisher/name`, such as `@morrowlang/raylib`, or
+- a **legacy unqualified name** `name`, such as `geometry`.
+
+Each part uses letters, digits, `-`, `_` and `.`, with exactly one `/` in a
+qualified name. The Morrow project owns two official namespaces: `@morrow` and
+`@morrowlang`. Packages in those namespaces can be requested without the
+namespace:
+
+```bash
+morrow add raylib            # resolves to @morrowlang/raylib when it exists
+morrow add gui               # resolves to @morrow/gui when it exists
+morrow add @morrowlang/raylib
+morrow add @morrow/gui
+```
+
+The package manager applies one central resolution policy to `add`, `install`,
+`remove`, `update`, `search`, `pkg info`, `pkg download` and `pkg tree`:
+
+1. An explicit qualified name is preserved and never rewritten. If that exact
+   package does not exist, the command fails; it does not fall back to another
+   namespace or to a legacy package with the same short name.
+2. An unqualified name resolves to `@morrow/<name>` if only that official
+   package exists, or to `@morrowlang/<name>` if only that one exists.
+3. If both `@morrow/<name>` and `@morrowlang/<name>` exist, resolution is
+   **ambiguous**. The command fails and lists both qualified names. Use one of
+   them explicitly.
+4. If neither official package exists, an unqualified name resolves to a
+   legacy unqualified package with that exact name. If that package also does
+   not exist, resolution fails and lists the names that were tried.
+5. Third-party packages are always addressed by their complete publisher
+   name, for example `@acme/tool`. They are never selected by shorthand.
+
+`morrow add raylib` writes the canonical key to `morrow.toml` (TOML quotes keys
+containing `@` and `/`):
+
+```toml
+[dependencies]
+"@morrowlang/raylib" = "^1.2.0"
+"@morrow/gui" = { version = "^0.4.0", registry = "../registry" }
+```
+
+Install also accepts a hand-written shorthand key such as `raylib = "^1.2.0"`.
+It resolves that key with the same policy and writes the canonical identity to
+`morrow.lock`. If a manifest contains both a shorthand key and its canonical
+spelling, `install` fails instead of creating a duplicate dependency.
+`morrow remove` first matches an exact manifest key so existing dependencies
+keep their identity; otherwise it resolves shorthand against existing
+dependencies. `morrow update [PACKAGE...]` accepts shorthand filters, rewrites
+updated dependencies under their canonical names, and reports ambiguity when a
+shorthand filter matches more than one dependency. `search` matches canonical
+names, so searching `raylib` shows `@morrowlang/raylib` and searching
+`@morrow/gui` restricts the result to that namespace.
+
+An existing dependency that is already locked under an unqualified legacy
+identity keeps that identity if an official package with the same short name
+appears later. `install` and `update` keep using the legacy package, and
+`morrow add raylib` reports an identity conflict instead of silently migrating
+the dependency. Remove the legacy dependency first if the official package is
+intended.
+
 ## Adding and installing dependencies
 
 ```bash
 morrow pkg add geometry                       # latest matching registry version
 morrow pkg add geometry@1.2.0                 # exact version
-morrow pkg add geometry --dev
+morrow pkg add raylib                         # official namespace shorthand
+morrow pkg add --dev geometry
 morrow pkg add --path ../geometry             # local path dependency
 morrow pkg add --git https://example.com/lib.git --tag v1.0.0
 morrow pkg install                            # resolve, verify, cache, write morrow.lock
 morrow pkg install --offline                  # use lockfile and caches only
 morrow pkg remove geometry
-morrow update                                 # refresh non-git dependencies to newer versions
+morrow update                                 # refresh registry dependencies to newer versions
+morrow update raylib                          # update one package by shorthand
 morrow pkg tree [--json]
 morrow pkg info geometry[@1.2.0] [--json]
 ```
@@ -141,12 +207,18 @@ the project manifest:
   `branch` (or the default branch), and pinned to a full commit hash in
   `morrow.lock`. Later installs reuse the locked commit; `--offline` reuses
   the cached clone.
-- **Registry dependencies** select the highest version that satisfies the
-  requirement and is not yanked, download the `.mpk`, verify its archive
-  SHA-256 and package hash, and cache it both in `.morrow/packages/<name>.mpk`
-  and in the shared user cache `cache/packages/<name>-<version>.mpk`.
+- **Registry dependencies** resolve their canonical identity, select the
+  highest version that satisfies the requirement and is not yanked, download
+  the `.mpk`, verify its archive SHA-256 and package hash, and cache it both in
+  the project cache and in the shared user cache.
 
-Each installed archive is written to `.morrow/packages/<name>.mpk`.
+Each installed archive is written to `.morrow/packages/<safe-name>.mpk`; the
+shared cache uses `cache/packages/<safe-name>-<version>.mpk`. For a legacy
+unqualified name `<safe-name>` is the name itself. For a qualified identity it
+is percent-encoded: `@morrowlang/raylib` becomes
+`%40morrowlang%2Fraylib`, so a publisher name can never create or escape a
+subdirectory. The same safe stem is used for archives published into a local
+registry directory.
 
 ### Lockfile
 
@@ -174,6 +246,18 @@ version = "0.3.0"
 source = "path+../helpers"
 sha256 = "..."
 dev = "true"
+```
+
+Lockfile keys are canonical identities, so a dependency added as `raylib`,
+`@morrowlang/raylib`, or hand-written shorthand all produce the same
+reproducible lock entry:
+
+```toml
+[[package]]
+name = "@morrowlang/raylib"
+version = "1.2.0"
+source = "registry+../registry"
+sha256 = "..."
 ```
 
 A locked registry or git dependency is only reused if its source and version
@@ -242,9 +326,12 @@ morrow pkg verify geometry-1.0.0.mpk --public-key HEX
 
 The shared cache lives under the platform cache directory described in
 [installation](installation.md). Registry packages are stored as
-`cache/packages/<name>-<version>.mpk`; git clones are stored under
-`cache/git/`. With `--offline`, install never opens a network connection and
-works only from the lockfile, project cache, shared cache and git cache.
+`cache/packages/<safe-name>-<version>.mpk` (see the safe-name rule above);
+git clones are stored under `cache/git/`. With `--offline`, install never opens
+a network connection and works only from the lockfile, project cache, shared
+cache and git cache. An unqualified dependency in an offline project resolves
+from canonical lockfile entries or cached official packages using the same
+precedence and ambiguity rules as an online install.
 
 ## Related guides
 

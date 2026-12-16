@@ -173,8 +173,8 @@ ecosystem of half-maintained crates.
 
 ### P10. When in doubt, choose the rule that makes the error message better
 
-This is a tiebreaker, not a slogan. It is why there is no implicit numeric
-conversion, why a bare trait name in type position is an error rather than
+This is a tiebreaker, not a slogan. It is why implicit numeric conversion is
+off by default (leniency is an opt-in lexical policy with explicit conversions; see [02 §2.10](02-types.md#210-leniency-profiles-and-conversions)), why a bare trait name in type position is an error rather than
 dynamic dispatch, and why `mut T` replaced `&mut T`: the error text becomes
 "cannot borrow `prices` as write because it is also borrowed as read here",
 which names the two *ideas*, instead of a puzzle about ampersands.

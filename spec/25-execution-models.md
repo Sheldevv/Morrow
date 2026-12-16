@@ -170,8 +170,9 @@ would violate X-3.
 checked overflow and division-by-zero panic with exit code 101, `print` writes
 the same bytes (including embedded NUL bytes), integer division truncates toward
 zero, and ranges are half-open or closed as written. The shared checker permits
-no implicit numeric conversion, and the native tier must not convert operands,
-arguments or annotated bindings on its own. Float text follows the interpreter's rule: a whole value
+no implicit numeric conversion under the default `strict` profile, and the
+native tier refuses non-strict leniency with `N001`; it must not convert
+operands, arguments or annotated bindings on its own. Float text follows the interpreter's rule: a whole value
 is printed with one fixed decimal (the exact binary value), and any other value
 uses the shortest decimal that round-trips, expanded to plain notation without
 an exponent.

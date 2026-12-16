@@ -12,6 +12,8 @@ fizzbuzz	run	-	examples/expected/fizzbuzz.out
 functions	run	-	examples/expected/functions.out
 generics	run	-	examples/expected/generics.out
 hello	run	-	examples/expected/hello.out
+io	run	-	examples/expected/io.out
+leniency	run	-	examples/expected/leniency.out
 iteration	run	-	examples/expected/iteration.out
 json-decode	run	-	examples/expected/json-decode.out
 json	run	-	examples/expected/json.out

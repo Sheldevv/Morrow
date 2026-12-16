@@ -11,6 +11,7 @@
 mod container;
 mod error;
 mod headers;
+pub mod identity;
 mod manifest;
 pub mod semver;
 mod signature;
@@ -24,6 +25,10 @@ pub use error::PackageError;
 pub use headers::{
     format_type, generate_header, validate_docs, ApiHeader, DocBlock, DocParam, DocWarning,
     HeaderItem, HEADER_FORMAT,
+};
+pub use identity::{
+    cache_stem, resolve_request, validate_package_id, PackageId, PackageIdError, ResolveError,
+    OFFICIAL_NAMESPACES,
 };
 pub use manifest::{
     validate_name, validate_relative_path, DependencyRepresentation, DependencySpec, PackageInfo,

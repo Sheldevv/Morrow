@@ -5,15 +5,18 @@ effect polymorphism (§7.4) and the verifier (§7.7).
 
 **Implementation status.** The reference interpreter accepts capability
 parameters on `main` and implements `Fs` (`readText`, `writeText`, `exists`),
-`Args` (`len`, `get`), `Clock` (`nowMillis`) and `Assets` (`exists`,
-`readText`, `entries`; embedded resources only, never the filesystem). `Rng`,
-`Net`, `Process`, `Dyn` and `Gpu` parameters are accepted by the checker but
-have no operations yet.
-The effect set, profiles, policies and the verifier below are design-only. There
-is no `async` or `await` in Morrow; suspension is an effect, not syntax.
-The reference interpreter does not sandbox `Fs` paths: the root restriction in
-§7.2 is design-only. Standard output is reached through `print`, not through a
-`Stdout` parameter.
+`Args` (`len`, `get`), `Clock` (`nowMillis`), `Assets` (`exists`, `readText`,
+`entries`; embedded resources only, never the filesystem), and `Stdin`
+(`readLine`, `readAll`, `readText`), `Stdout` and `Stderr` (`write`, `writeLine`,
+`flush`). `Rng`, `Net`, `Process`, `Dyn` and `Gpu` parameters are accepted by the
+checker but have no operations yet.
+The effect set, profiles, policies and verifier below are design-only. There is
+no `async` or `await` in Morrow; suspension is an effect, not syntax. The
+reference interpreter does not sandbox `Fs` paths: the root restriction in §7.2
+is design-only. Standard streams are available through the `Stdin`, `Stdout` and
+`Stderr` capabilities and through the predeclared `std.io` helpers `input`,
+`readLine`, `readAll`, `write`, `print`, `println`, `writeln`, `writeLine`, `eprint`,
+`eprintln` and `flush`; these helpers are forbidden in `pure` functions.
 
 Fallible functions declare `throws E`; a call returns its ordinary value and
 propagates a typed failure. `Result<T, E>` is a separate explicit value type.
@@ -244,7 +247,14 @@ Consequences to be honest about:
 
 A profile is a build-wide contract. It is not a dialect: the *language* is the
 same; the profile narrows what the runtime may do and therefore which programs
-are accepted.
+are accepted. These build profiles (`core`, `embedded`, `realtime`, `system`,
+`app`, `script`, `wasm`, `plugin`) are distinct from the source-level leniency
+profiles in [02 §2.10](02-types.md#210-leniency-profiles-and-conversions):
+leniency changes which documented conversions and error-isolation boundaries
+are available, while a build profile restricts effects and capabilities.
+Leniency cannot enable an effect, bypass a capability or relax a build profile;
+`isolate` handles declared recoverable errors and does not catch panics
+([04 §4.10](04-errors.md#410-leniency-and-fault-isolation)).
 
 | Profile | Runtime linked | Forbidden effects | Forbidden capabilities | Typical use |
 |---|---|---|---|---|

@@ -6,6 +6,7 @@
 //! line or the parser is inside `(...)` or `[...]`.
 
 use crate::ast::*;
+use crate::leniency::LeniencyConfig;
 use crate::lexer::{lex, Punct, Token, TokenKind};
 use morrow_diagnostics::{Diagnostic, Span};
 
@@ -43,12 +44,28 @@ struct Parser<'a> {
 impl<'a> Parser<'a> {
     fn parse_items(&mut self) -> Program {
         let start = self.span().start;
+        let mut file_attributes = Vec::new();
+        let mut seen_item = false;
         let mut items = Vec::new();
         loop {
             self.skip_newlines();
             if self.at_eof() {
                 break;
             }
+            if self.at_punct(Punct::At) && self.file_attribute_ahead() {
+                let attribute = self.parse_one_attribute();
+                if seen_item {
+                    self.error(
+                        "P0016",
+                        "`@file:` attributes must appear before any item",
+                        attribute.span,
+                    );
+                } else {
+                    file_attributes.push(attribute);
+                }
+                continue;
+            }
+            seen_item = true;
             let before = self.pos;
             let item = self.parse_item();
             if let Some(item) = item {
@@ -60,9 +77,16 @@ impl<'a> Parser<'a> {
             }
         }
         Program {
+            file_attributes,
+            default_leniency: LeniencyConfig::default(),
             items,
             span: Span::new(start, self.span().end),
         }
+    }
+
+    fn file_attribute_ahead(&self) -> bool {
+        matches!(self.peek_kind(1), TokenKind::Ident(name) if name == "file")
+            && matches!(self.peek_kind(2), TokenKind::Punct(Punct::Colon))
     }
 
     // ------------------------------------------------------------------
@@ -309,47 +333,66 @@ impl<'a> Parser<'a> {
             if !self.at_punct(Punct::At) {
                 break;
             }
-            let start = self.span().start;
-            self.bump();
-            let (name, _) = self.expect_ident();
-            let mut args = Vec::new();
-            if self.eat_punct(Punct::LParen) {
-                let mut depth = 1;
-                while depth > 0 && !self.at_eof() {
-                    match self.kind().clone() {
-                        TokenKind::Punct(Punct::LParen) => {
-                            depth += 1;
-                            self.bump();
-                        }
-                        TokenKind::Punct(Punct::RParen) => {
-                            depth -= 1;
-                            self.bump();
-                        }
-                        TokenKind::Ident(value) => {
-                            args.push(value);
-                            self.bump();
-                        }
-                        TokenKind::Text(value) | TokenKind::RawText(value) => {
-                            args.push(value);
-                            self.bump();
-                        }
-                        TokenKind::Newline => {
-                            self.bump();
-                        }
-                        _ => {
-                            self.bump();
-                        }
-                    }
-                }
+            let attribute = self.parse_one_attribute();
+            if attribute.qualifier.is_some() {
+                self.error(
+                    "P0016",
+                    "`@file:` attributes are only allowed at the top of a file; other qualifiers are not supported",
+                    attribute.span,
+                );
             }
-            attributes.push(Attribute {
-                name,
-                args,
-                span: Span::new(start, self.span().end),
-            });
+            attributes.push(attribute);
             self.skip_newlines();
         }
         attributes
+    }
+
+    fn parse_one_attribute(&mut self) -> Attribute {
+        let start = self.span().start;
+        self.bump();
+        let (first, _) = self.expect_ident();
+        let (qualifier, name) = if self.eat_punct(Punct::Colon) {
+            let (name, _) = self.expect_ident();
+            (Some(first), name)
+        } else {
+            (None, first)
+        };
+        let mut args = Vec::new();
+        if self.eat_punct(Punct::LParen) {
+            let mut depth = 1;
+            while depth > 0 && !self.at_eof() {
+                match self.kind().clone() {
+                    TokenKind::Punct(Punct::LParen) => {
+                        depth += 1;
+                        self.bump();
+                    }
+                    TokenKind::Punct(Punct::RParen) => {
+                        depth -= 1;
+                        self.bump();
+                    }
+                    TokenKind::Ident(value) => {
+                        args.push(value);
+                        self.bump();
+                    }
+                    TokenKind::Text(value) | TokenKind::RawText(value) => {
+                        args.push(value);
+                        self.bump();
+                    }
+                    TokenKind::Newline => {
+                        self.bump();
+                    }
+                    _ => {
+                        self.bump();
+                    }
+                }
+            }
+        }
+        Attribute {
+            name,
+            qualifier,
+            args,
+            span: Span::new(start, self.span().end),
+        }
     }
 
     fn parse_visibility(&mut self) -> Visibility {
@@ -466,12 +509,14 @@ impl<'a> Parser<'a> {
         } else {
             self.error("P0005", "expected a function body", self.span());
             FnBody::Block(Block {
+                attributes: Vec::new(),
                 statements: Vec::new(),
                 tail: None,
                 span: self.span(),
             })
         };
         FnDecl {
+            attributes,
             name,
             name_span,
             generics,
@@ -1176,10 +1221,11 @@ impl<'a> Parser<'a> {
             }
             let is_expression = matches!(&stmt.kind, StmtKind::Expr(_));
             // A final expression, with or without a newline before `}`, is the
-            // block value.
+            // block value. An attributed expression stays a statement so its
+            // attribute applies only to that line.
             let save = self.pos;
             self.skip_newlines();
-            if self.at_punct(Punct::RBrace) && is_expression {
+            if self.at_punct(Punct::RBrace) && is_expression && stmt.attributes.is_empty() {
                 if let StmtKind::Expr(expr) = stmt.kind {
                     tail = Some(Box::new(expr));
                     continue;
@@ -1210,6 +1256,7 @@ impl<'a> Parser<'a> {
             self.recover_to_terminator();
         }
         Block {
+            attributes: Vec::new(),
             statements,
             tail,
             span: Span::new(start, end),
@@ -1218,13 +1265,25 @@ impl<'a> Parser<'a> {
 
     fn parse_statement(&mut self) -> Stmt {
         let start = self.span().start;
+        let attributes = self.parse_attributes();
+        if !attributes.is_empty() && self.at_punct(Punct::LBrace) {
+            let mut block = self.parse_block();
+            block.attributes = attributes;
+            let span = Span::new(start, self.span().end);
+            return Stmt {
+                attributes: Vec::new(),
+                span,
+                kind: StmtKind::Expr(Expr::new(ExprKind::Block(block), span)),
+            };
+        }
         if self.at_kw("let") || self.at_kw("var") {
-            return self.parse_binding();
+            return self.parse_binding(attributes);
         }
         if self.at_kw("defer") {
             self.bump();
             let block = self.parse_block();
             return Stmt {
+                attributes,
                 span: Span::new(start, self.span().end),
                 kind: StmtKind::Defer(block),
             };
@@ -1234,6 +1293,7 @@ impl<'a> Parser<'a> {
             let (name, _) = self.expect_ident();
             let block = self.parse_block();
             return Stmt {
+                attributes,
                 span: Span::new(start, self.span().end),
                 kind: StmtKind::Region { name, block },
             };
@@ -1245,6 +1305,7 @@ impl<'a> Parser<'a> {
             }
             let block = self.parse_block();
             return Stmt {
+                attributes,
                 span: Span::new(start, self.span().end),
                 kind: StmtKind::Scope { block },
             };
@@ -1287,6 +1348,7 @@ impl<'a> Parser<'a> {
             let value = self.parse_expr();
             let span = Span::new(start, self.span().end);
             return Stmt {
+                attributes,
                 span,
                 kind: StmtKind::Assign {
                     place: expr,
@@ -1297,6 +1359,7 @@ impl<'a> Parser<'a> {
         }
         let span = expr.span;
         Stmt {
+            attributes,
             span,
             kind: StmtKind::Expr(std::mem::replace(
                 &mut expr,
@@ -1305,7 +1368,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_binding(&mut self) -> Stmt {
+    fn parse_binding(&mut self, attributes: Vec<Attribute>) -> Stmt {
         let start = self.span().start;
         let mutable = self.at_kw("var");
         self.bump();
@@ -1323,6 +1386,7 @@ impl<'a> Parser<'a> {
                 None
             };
             return Stmt {
+                attributes,
                 span: Span::new(start, self.span().end),
                 kind: StmtKind::Var {
                     name,
@@ -1344,6 +1408,7 @@ impl<'a> Parser<'a> {
         self.skip_newlines();
         let value = self.parse_expr();
         Stmt {
+            attributes,
             span: Span::new(start, self.span().end),
             kind: StmtKind::Let {
                 pattern,
@@ -2246,11 +2311,12 @@ impl<'a> Parser<'a> {
             }
             _ => {}
         }
-        // A path. Only an upper-case first segment can continue with `.` in
-        // expression position; `user.name` is field access, not a path.
+        // A path. Only an upper-case first segment, or the standard-library
+        // root `std`, can continue with `.` in expression position;
+        // `user.name` is field access, not a path.
         let mut path = vec![name];
         self.bump();
-        if path[0].chars().next().is_some_and(char::is_uppercase) {
+        if path[0].chars().next().is_some_and(char::is_uppercase) || path[0] == "std" {
             while self.at_punct(Punct::Dot) && matches!(self.peek_kind(1), TokenKind::Ident(_)) {
                 self.bump();
                 let (segment, _) = self.expect_ident();

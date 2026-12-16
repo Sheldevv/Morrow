@@ -436,6 +436,7 @@ dependencies = [
  "morrow-diagnostics",
  "morrow-semantics",
  "morrow-syntax",
+ "serde_json",
 ]
 
 [[package]]

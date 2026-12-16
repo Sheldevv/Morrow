@@ -79,6 +79,9 @@ pub struct CheckResult {
     /// Expression type by the byte offset of its first token. The interpreter
     /// uses this for leading-dot variants, which need the expected enum type.
     pub types: HashMap<usize, Ty>,
+    /// Implicit conversions keyed by the expression's full span, so a conversion
+    /// on a binary expression cannot affect its left operand (they share a start).
+    pub conversions: HashMap<(usize, usize), Ty>,
 }
 
 pub fn check(program: &Program) -> CheckResult {
@@ -97,6 +100,7 @@ fn check_with_options(program: &Program, require_main: bool) -> CheckResult {
     CheckResult {
         diagnostics: checker.diagnostics,
         types: checker.expr_types,
+        conversions: checker.conversions,
     }
 }
 
@@ -113,6 +117,7 @@ struct Checker<'a> {
 
     diagnostics: Vec<Diagnostic>,
     expr_types: HashMap<usize, Ty>,
+    conversions: HashMap<(usize, usize), Ty>,
     scopes: Vec<HashMap<String, VarInfo>>,
     generic_names: HashSet<String>,
     return_ty: Ty,
@@ -126,6 +131,8 @@ struct Checker<'a> {
     /// Roots of collections under an active `for mut`: writing the collection
     /// itself would invalidate the iteration.
     iter_roots: Vec<String>,
+    /// Effective leniency for the scope being checked.
+    leniency: LeniencyConfig,
 }
 
 impl<'a> Checker<'a> {
@@ -142,6 +149,7 @@ impl<'a> Checker<'a> {
             method_decls: HashMap::new(),
             diagnostics: Vec::new(),
             expr_types: HashMap::new(),
+            conversions: HashMap::new(),
             scopes: Vec::new(),
             generic_names: HashSet::new(),
             return_ty: Ty::Unit,
@@ -151,10 +159,26 @@ impl<'a> Checker<'a> {
             labels: Vec::new(),
             caught: 0,
             iter_roots: Vec::new(),
+            leniency: LeniencyConfig::default(),
         }
     }
 
     fn run_with_options(&mut self, require_main: bool) {
+        self.leniency = self.program.default_leniency.clone();
+        let file_attributes = self.program.file_attributes.clone();
+        let mut settings = self.leniency.clone();
+        for attribute in &file_attributes {
+            if attribute.qualifier.as_deref() != Some("file") {
+                self.error(
+                    "T096",
+                    "a file attribute must use `@file:name(...)`",
+                    attribute.span,
+                );
+                continue;
+            }
+            self.apply_leniency_attribute(&mut settings, attribute);
+        }
+        self.leniency = settings;
         self.register_builtin_enums();
         self.register_names();
         self.resolve_aliases();
@@ -177,6 +201,77 @@ impl<'a> Checker<'a> {
     fn error(&mut self, code: &'static str, message: impl Into<String>, span: Span) {
         self.diagnostics
             .push(Diagnostic::error(code, message, span));
+    }
+
+    /// Apply one leniency attribute to a settings value, reporting invalid
+    /// qualifiers, arguments or placements.
+    fn apply_leniency_attribute(&mut self, settings: &mut LeniencyConfig, attribute: &Attribute) {
+        if let Some(result) = settings.apply_attribute(&attribute.name, &attribute.args) {
+            if let Err(message) = result {
+                self.error("T095", message, attribute.span);
+            }
+        }
+    }
+
+    fn enter_attributes(&mut self, attributes: &[Attribute]) -> LeniencyConfig {
+        let saved = self.leniency.clone();
+        let mut next = saved.clone();
+        for attribute in attributes {
+            if attribute.qualifier.is_some() {
+                self.error(
+                    "T096",
+                    format!(
+                        "`@{}:` is only valid on a file attribute; use `@{}` here",
+                        attribute.qualifier.as_deref().unwrap_or_default(),
+                        attribute.name
+                    ),
+                    attribute.span,
+                );
+                continue;
+            }
+            if is_leniency_attribute(&attribute.name) {
+                self.apply_leniency_attribute(&mut next, attribute);
+            }
+        }
+        self.leniency = next;
+        saved
+    }
+
+    fn leave_attributes(&mut self, saved: LeniencyConfig) {
+        self.leniency = saved;
+    }
+
+    fn record_conversion(&mut self, span: Span, actual: &Ty, expected: &Ty) {
+        if span.end > span.start {
+            self.conversions
+                .insert((span.start, span.end), expected.clone());
+        }
+        let _ = actual;
+    }
+
+    fn implicit_conversion_allowed(&self, actual: &Ty, expected: &Ty) -> bool {
+        if self.leniency.implicit_casts_enabled() {
+            if *actual == Ty::Int && *expected == Ty::Float {
+                return true;
+            }
+            if self.leniency.extended_casts_enabled() {
+                if *actual == Ty::Char && *expected == Ty::Text {
+                    return true;
+                }
+                if matches!(expected, Ty::Option(inner) if **inner == *actual) {
+                    return true;
+                }
+            }
+        }
+        if self.leniency.dynamic_values_enabled() {
+            if *expected == Ty::Json && json_encodable(actual) {
+                return true;
+            }
+            if *actual == Ty::Json && dynamic_target_supported(expected) {
+                return true;
+            }
+        }
+        false
     }
 
     fn push_scope(&mut self) {
@@ -603,6 +698,7 @@ impl<'a> Checker<'a> {
             let ItemKind::Constant(constant) = &item.kind else {
                 continue;
             };
+            let saved = self.enter_attributes(&item.attributes);
             self.scopes.clear();
             self.push_scope();
             let expected = constant.ty.as_ref().map(|ty| self.resolve_type(ty));
@@ -614,6 +710,7 @@ impl<'a> Checker<'a> {
             self.consts.insert(constant.name.clone(), ty.clone());
             self.declare_global(&constant.name, ty);
             self.pop_scope();
+            self.leave_attributes(saved);
         }
     }
 
@@ -621,8 +718,13 @@ impl<'a> Checker<'a> {
         let program: &'a Program = self.program;
         for item in &program.items {
             let ItemKind::Struct(decl) = &item.kind else {
+                if !matches!(item.kind, ItemKind::Function(_) | ItemKind::Extend(_)) {
+                    let saved = self.enter_attributes(&item.attributes);
+                    self.leave_attributes(saved);
+                }
                 continue;
             };
+            let saved = self.enter_attributes(&item.attributes);
             let info = self.structs.get(&decl.name).cloned().unwrap_or_default();
             self.scopes.clear();
             self.push_scope();
@@ -636,6 +738,7 @@ impl<'a> Checker<'a> {
                 }
             }
             self.pop_scope();
+            self.leave_attributes(saved);
         }
     }
 
@@ -912,6 +1015,10 @@ impl<'a> Checker<'a> {
         {
             return;
         }
+        if self.implicit_conversion_allowed(actual, expected) {
+            self.record_conversion(span, actual, expected);
+            return;
+        }
         if self.record_fits_struct(actual, expected) {
             return;
         }
@@ -969,6 +1076,7 @@ impl<'a> Checker<'a> {
         let program: &'a Program = self.program;
         for item in &program.items {
             if let ItemKind::Function(function) = &item.kind {
+                let saved = self.enter_attributes(&item.attributes);
                 if item.attributes.iter().any(|attribute| attribute.is("test"))
                     && !function.params.is_empty()
                 {
@@ -979,14 +1087,19 @@ impl<'a> Checker<'a> {
                     );
                 }
                 self.check_function(function, None);
+                self.leave_attributes(saved);
             }
         }
         for item in &program.items {
             if let ItemKind::Extend(decl) = &item.kind {
+                let saved = self.enter_attributes(&item.attributes);
                 let receiver = self.resolve_type(&decl.target);
                 for method in &decl.methods {
+                    let method_saved = self.enter_attributes(&method.attributes);
                     self.check_function(method, Some(&receiver));
+                    self.leave_attributes(method_saved);
                 }
+                self.leave_attributes(saved);
             }
         }
     }
@@ -1038,17 +1151,29 @@ impl<'a> Checker<'a> {
             FnBody::Block(block) => self.check_block(block, Some(&self.return_ty.clone())),
             FnBody::Expr(expr) => {
                 let expected = self.return_ty.clone();
-                self.check_expr(expr, Some(&expected))
+                let ty = self.check_expr(expr, Some(&expected));
+                self.expect(&ty, &expected, expr.span);
+                ty
             }
         };
         let ret = self.return_ty.clone();
         if body_ty != Ty::Never {
+            if self.implicit_conversion_allowed(&body_ty, &ret) {
+                let tail_span = match &function.body {
+                    FnBody::Block(block) => block.tail.as_ref().map(|expr| expr.span),
+                    FnBody::Expr(expr) => Some(expr.span),
+                };
+                if let Some(span) = tail_span {
+                    self.record_conversion(span, &body_ty, &ret);
+                }
+            }
             self.expect(&body_ty, &ret, function.span);
         }
         self.pop_scope();
     }
 
     fn check_block(&mut self, block: &Block, expected: Option<&Ty>) -> Ty {
+        let saved = self.enter_attributes(&block.attributes);
         self.push_scope();
         for statement in &block.statements {
             self.check_stmt(statement);
@@ -1058,10 +1183,17 @@ impl<'a> Checker<'a> {
             None => Ty::Unit,
         };
         self.pop_scope();
+        self.leave_attributes(saved);
         ty
     }
 
     fn check_stmt(&mut self, stmt: &Stmt) {
+        let saved = self.enter_attributes(&stmt.attributes);
+        self.check_stmt_inner(stmt);
+        self.leave_attributes(saved);
+    }
+
+    fn check_stmt_inner(&mut self, stmt: &Stmt) {
         match &stmt.kind {
             StmtKind::Let {
                 pattern,
@@ -1287,6 +1419,31 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Block(block) => {
+                for statement in &block.statements {
+                    match &statement.kind {
+                        StmtKind::Let { value, .. } | StmtKind::Assign { value, .. } => {
+                            errors.extend(self.error_set_of(value));
+                        }
+                        StmtKind::Var {
+                            value: Some(value), ..
+                        } => errors.extend(self.error_set_of(value)),
+                        StmtKind::Expr(expr) | StmtKind::Return(Some(expr)) => {
+                            errors.extend(self.error_set_of(expr));
+                        }
+                        StmtKind::Throw(value) => {
+                            if let Some(Ty::Named(name)) = self.expr_types.get(&value.span.start) {
+                                errors.insert(name.clone());
+                            }
+                        }
+                        StmtKind::Defer(inner)
+                        | StmtKind::Region { block: inner, .. }
+                        | StmtKind::Scope { block: inner } => {
+                            let synthetic = Expr::new(ExprKind::Block(inner.clone()), inner.span);
+                            errors.extend(self.error_set_of(&synthetic));
+                        }
+                        _ => {}
+                    }
+                }
                 if let Some(tail) = &block.tail {
                     errors.extend(self.error_set_of(tail));
                 }
@@ -2577,30 +2734,45 @@ impl<'a> Checker<'a> {
             BinOp::Eq | BinOp::NotEq => {
                 let left_ty = self.check_expr(left, None);
                 let right_ty = self.check_expr(right, None);
-                self.expect(&right_ty, &left_ty, right.span);
+                if self
+                    .numeric_operand_types(&left_ty, &right_ty, left.span, right.span)
+                    .is_none()
+                {
+                    self.expect(&right_ty, &left_ty, right.span);
+                }
                 Ty::Bool
             }
             BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq => {
                 let left_ty = self.check_expr(left, None);
                 let right_ty = self.check_expr(right, None);
-                self.expect(&right_ty, &left_ty, right.span);
-                if !left_ty.is_ordered() {
-                    self.error("T030", format!("`{left_ty}` cannot be ordered"), span);
+                let ordered_ty = self
+                    .numeric_operand_types(&left_ty, &right_ty, left.span, right.span)
+                    .unwrap_or_else(|| {
+                        self.expect(&right_ty, &left_ty, right.span);
+                        left_ty.clone()
+                    });
+                if !ordered_ty.is_ordered() {
+                    self.error("T030", format!("`{ordered_ty}` cannot be ordered"), span);
                 }
                 Ty::Bool
             }
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                 let left_ty = self.check_expr(left, None);
                 let right_ty = self.check_expr(right, None);
-                self.expect(&right_ty, &left_ty, right.span);
-                if !left_ty.is_numeric() {
+                let result_ty = self
+                    .numeric_operand_types(&left_ty, &right_ty, left.span, right.span)
+                    .unwrap_or_else(|| {
+                        self.expect(&right_ty, &left_ty, right.span);
+                        left_ty.clone()
+                    });
+                if !result_ty.is_numeric() {
                     self.error(
                         "T030",
-                        format!("arithmetic needs numbers, found `{left_ty}`; use interpolation for text"),
+                        format!("arithmetic needs numbers, found `{result_ty}`; use interpolation for text"),
                         span,
                     );
                 }
-                left_ty
+                result_ty
             }
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
                 let left_ty = self.check_expr(left, Some(&Ty::Int));
@@ -2609,6 +2781,32 @@ impl<'a> Checker<'a> {
                 self.expect(&right_ty, &Ty::Int, right.span);
                 Ty::Int
             }
+        }
+    }
+
+    /// Promote a mixed `Int`/`Float` operand pair when implicit casts are
+    /// enabled. Both `Int` operands stay `Int` (so `/` remains integer
+    /// division); only a genuinely mixed pair becomes `Float`.
+    fn numeric_operand_types(
+        &mut self,
+        left_ty: &Ty,
+        right_ty: &Ty,
+        left_span: Span,
+        right_span: Span,
+    ) -> Option<Ty> {
+        if !self.leniency.implicit_casts_enabled() {
+            return None;
+        }
+        match (left_ty, right_ty) {
+            (Ty::Int, Ty::Float) => {
+                self.record_conversion(left_span, left_ty, &Ty::Float);
+                Some(Ty::Float)
+            }
+            (Ty::Float, Ty::Int) => {
+                self.record_conversion(right_span, right_ty, &Ty::Float);
+                Some(Ty::Float)
+            }
+            _ => None,
         }
     }
 
@@ -2708,6 +2906,28 @@ impl<'a> Checker<'a> {
                 }
                 return Ty::Unknown;
             }
+            if segments.len() == 3
+                && segments[0] == "std"
+                && segments[1] == "io"
+                && matches!(
+                    segments[2].as_str(),
+                    "print"
+                        | "println"
+                        | "writeln"
+                        | "writeLine"
+                        | "eprintln"
+                        | "eprint"
+                        | "write"
+                        | "flush"
+                        | "input"
+                        | "readLine"
+                        | "readAll"
+                )
+            {
+                if let Some(ty) = self.check_free_builtin(&segments[2], args, span) {
+                    return ty;
+                }
+            }
             if let Some(ty) = self.check_static_builtin(segments, args, span, expected) {
                 return ty;
             }
@@ -2763,7 +2983,7 @@ impl<'a> Checker<'a> {
 
     fn check_free_builtin(&mut self, name: &str, args: &[Arg], span: Span) -> Option<Ty> {
         match name {
-            "print" | "eprintln" => {
+            "print" | "println" | "writeln" | "writeLine" | "eprintln" | "eprint" | "write" => {
                 if self.pure {
                     self.error(
                         "E010",
@@ -2783,6 +3003,50 @@ impl<'a> Checker<'a> {
                 }
                 Some(Ty::Unit)
             }
+            "flush" => {
+                if self.pure {
+                    self.error("E010", "a `pure` function cannot call `flush`", span);
+                }
+                self.no_args(args, name, span);
+                Some(Ty::Unit)
+            }
+            "input" => {
+                if self.pure {
+                    self.error("E010", "a `pure` function cannot call `input`", span);
+                }
+                if args.len() > 1 {
+                    self.error(
+                        "T031",
+                        format!(
+                            "`input` takes at most one prompt argument, found {}",
+                            args.len()
+                        ),
+                        span,
+                    );
+                }
+                if let Some(arg) = args.first() {
+                    let ty = self.check_expr(&arg.value, Some(&Ty::Text));
+                    self.expect(&ty, &Ty::Text, arg.value.span);
+                }
+                for arg in args.iter().skip(1) {
+                    self.check_expr(&arg.value, None);
+                }
+                Some(Ty::Text)
+            }
+            "readLine" => {
+                if self.pure {
+                    self.error("E010", "a `pure` function cannot call `readLine`", span);
+                }
+                self.no_args(args, name, span);
+                Some(Ty::option(Ty::Text))
+            }
+            "readAll" => {
+                if self.pure {
+                    self.error("E010", "a `pure` function cannot call `readAll`", span);
+                }
+                self.no_args(args, name, span);
+                Some(Ty::Text)
+            }
             "panic" => {
                 if self.pure {
                     self.error("E010", "a `pure` function cannot panic", span);
@@ -2795,6 +3059,58 @@ impl<'a> Checker<'a> {
                     self.expect(&ty, &Ty::Text, arg.value.span);
                 }
                 Some(Ty::Never)
+            }
+            "isolate" => {
+                if self.leniency.recoverable_errors_policy() != RecoverableErrors::Isolated {
+                    self.error(
+                        "E023",
+                        "`isolate` needs recoverable error isolation; set `recoverable_errors = \"isolated\"` or use `@leniency(\"fault-tolerant\")`",
+                        span,
+                    );
+                }
+                if args.len() != 1 {
+                    self.error("T031", "`isolate` takes one closure argument", span);
+                    for arg in args {
+                        self.check_expr(&arg.value, None);
+                    }
+                    return Some(Ty::Unknown);
+                }
+                let arg = &args[0].value;
+                if let ExprKind::Closure { params, body, .. } = &arg.kind {
+                    if !params.is_empty() {
+                        self.error(
+                            "T031",
+                            "an `isolate` closure must take no parameters",
+                            arg.span,
+                        );
+                    }
+                    // Failures raised inside an isolation boundary are captured
+                    // as a Result, so they need not be in the caller's error set.
+                    self.caught += 1;
+                    let closure_ty = self.check_expr(arg, None);
+                    self.caught -= 1;
+                    let ret = match closure_ty {
+                        Ty::Function(_, ret, _) => *ret,
+                        _ => Ty::Unknown,
+                    };
+                    let errors = self.error_set_of(body);
+                    if errors.is_empty() {
+                        self.error(
+                            "T030",
+                            "`isolate` needs a closure that can fail with a declared error",
+                            arg.span,
+                        );
+                    }
+                    Some(Ty::result(ret, errors))
+                } else {
+                    self.check_expr(arg, None);
+                    self.error(
+                        "T031",
+                        "`isolate` needs a closure with no parameters, such as `isolate(|| load())`",
+                        arg.span,
+                    );
+                    Some(Ty::Unknown)
+                }
             }
             "assert" => {
                 if self.pure {
@@ -3511,6 +3827,72 @@ impl<'a> Checker<'a> {
                 self.no_args(args, name, span);
                 Ty::Int
             }
+            (Ty::Capability(cap), "readLine") if cap == "Stdin" => {
+                if self.pure {
+                    self.error(
+                        "E010",
+                        format!("a `pure` function cannot call `{name}`"),
+                        span,
+                    );
+                }
+                self.no_args(args, name, span);
+                Ty::option(Ty::Text)
+            }
+            (Ty::Capability(cap), "readAll") if cap == "Stdin" => {
+                if self.pure {
+                    self.error(
+                        "E010",
+                        format!("a `pure` function cannot call `{name}`"),
+                        span,
+                    );
+                }
+                self.no_args(args, name, span);
+                Ty::Text
+            }
+            (Ty::Capability(cap), "readText") if cap == "Stdin" => {
+                if self.pure {
+                    self.error(
+                        "E010",
+                        format!("a `pure` function cannot call `{name}`"),
+                        span,
+                    );
+                }
+                self.no_args(args, name, span);
+                let mut errors = BTreeSet::new();
+                errors.insert("IOError".into());
+                Ty::result(Ty::Text, errors)
+            }
+            (Ty::Capability(cap), "write" | "writeLine") if cap == "Stdout" || cap == "Stderr" => {
+                if self.pure {
+                    self.error(
+                        "E010",
+                        format!("a `pure` function cannot call `{name}`"),
+                        span,
+                    );
+                }
+                if args.len() != 1 {
+                    self.error(
+                        "T031",
+                        format!("`{name}` takes one argument, found {}", args.len()),
+                        span,
+                    );
+                }
+                for arg in args {
+                    self.check_expr(&arg.value, None);
+                }
+                Ty::Unit
+            }
+            (Ty::Capability(cap), "flush") if cap == "Stdout" || cap == "Stderr" => {
+                if self.pure {
+                    self.error(
+                        "E010",
+                        format!("a `pure` function cannot call `{name}`"),
+                        span,
+                    );
+                }
+                self.no_args(args, name, span);
+                Ty::Unit
+            }
             (Ty::Json, "asText") => {
                 self.no_args(args, name, span);
                 Ty::option(Ty::Text)
@@ -4033,6 +4415,36 @@ fn place_root(expr: &Expr) -> Option<&str> {
         ExprKind::Field { base, .. } => place_root(base),
         ExprKind::Index { base, .. } => place_root(base),
         _ => None,
+    }
+}
+
+fn json_encodable(ty: &Ty) -> bool {
+    match ty {
+        Ty::Unit
+        | Ty::Int
+        | Ty::Float
+        | Ty::Bool
+        | Ty::Char
+        | Ty::Text
+        | Ty::Json
+        | Ty::Named(_)
+        | Ty::Record(_)
+        | Ty::Tuple(_)
+        | Ty::Array(_, _)
+        | Ty::List(_)
+        | Ty::Map(_, _)
+        | Ty::Option(_)
+        | Ty::Result(_, _) => true,
+        _ => false,
+    }
+}
+
+fn dynamic_target_supported(ty: &Ty) -> bool {
+    match ty {
+        Ty::Int | Ty::Float | Ty::Bool | Ty::Text | Ty::Json | Ty::Named(_) | Ty::Record(_) => true,
+        Ty::Option(inner) | Ty::List(inner) => dynamic_target_supported(inner),
+        Ty::Map(key, value) => **key == Ty::Text && dynamic_target_supported(value),
+        _ => false,
     }
 }
 

@@ -1,5 +1,5 @@
 /* Web Worker that runs the Morrow WebAssembly module off the browser main
-   thread. The page sends { id, type, source, engine } messages and receives
+   thread. The page sends { id, type, source, engine, stdin } messages and receives
    { id, result } or { id, error } replies. */
 /* global MorrowWasm, importScripts */
 importScripts('morrow-wasm.js');
@@ -26,7 +26,10 @@ self.onmessage = async (event) => {
       self.postMessage({ id, ready: true });
       return;
     }
-    const result = runtime.run(message.source, { engine: message.engine || 'vm' });
+    const result = runtime.run(message.source, {
+      engine: message.engine || 'vm',
+      stdin: message.stdin || '',
+    });
     self.postMessage({ id, result });
   } catch (error) {
     self.postMessage({ id, error: error && error.message ? error.message : String(error) });

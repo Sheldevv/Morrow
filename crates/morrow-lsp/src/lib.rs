@@ -38,6 +38,7 @@ pub fn analyze(source: &str, library: bool) -> Analysis {
         morrow_semantics::CheckResult {
             diagnostics: Vec::new(),
             types: HashMap::new(),
+            conversions: HashMap::new(),
         }
     } else if library {
         morrow_semantics::check_library(&parsed.program)

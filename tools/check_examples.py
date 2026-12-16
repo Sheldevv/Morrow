@@ -95,6 +95,7 @@ def run_example(name: str, mode: str, args: list[str], expected: Path | None) ->
         result = subprocess.run(
             command,
             cwd=ROOT,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=30,

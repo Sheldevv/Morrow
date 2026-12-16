@@ -149,18 +149,28 @@ and implementing traits, and `extend T : Trait { }` reads as a sentence.
 
 ### Predeclared functions
 
-Four functions are in scope everywhere, with no import and no allocation beyond
-what is stated:
+These functions are in scope everywhere, with no import and no allocation
+beyond what is stated:
 
 | Function | Behaviour | Profiles |
 |---|---|---|
 | `print<T: Display>(value: T)` | writes `value` and a newline to stdout | `app`, `script`, `wasm` (with stdout imported) |
+| `println<T: Display>(value: T)` / `writeln<T: Display>(value: T)` | aliases of `print` | same as `print` |
+| `write<T: Display>(value: T)` | writes `value` to stdout without a newline | same as `print` |
+| `writeLine<T: Display>(value: T)` | writes `value` and a newline to stdout | same as `print` |
 | `eprintln<T: Display>(value: T)` | writes `value` and a newline to stderr | same as `print` |
+| `eprint<T: Display>(value: T)` | writes `value` to stderr without a newline | same as `print` |
+| `flush()` | flushes buffered stdout and stderr | same as `print` |
+| `input(prompt: Text = "") -> Text` | writes `prompt`, flushes stdout, reads one line from stdin and strips its line ending; panics at end of input | same as `print` |
+| `readLine() -> Text?` | reads one line from stdin and strips its line ending; `.None` at end of input | same as `print` |
+| `readAll() -> Text` | reads all remaining stdin | same as `print` |
 | `panic(message: view Text) -> Never` | aborts or unwinds ([04 §4.5](04-errors.md#45-panic-bugs-not-failures)) | all, but forbidden in `realtime` |
 | `assert(condition: Bool, message: view Text)` | panics when false | same as `panic` |
 
-Everything else comes from `core`, `alloc` or `std`. There are no other
-implicitly imported names, and no prelude that changes between editions.
+These I/O helpers belong to `std.io`; they are predeclared for direct use and
+can also be called qualified as `std.io.input(...)` and so on. Everything else
+comes from `core`, `alloc` or `std`. There are no other implicitly imported
+names, and no prelude that changes between editions.
 
 ### Functions
 
@@ -392,6 +402,31 @@ An unknown attribute is an error with a list of the valid ones. This is
 deliberate: attribute-driven frameworks are the main way language tooling loses
 the ability to explain code.
 
+Attributes are allowed on items, including functions, `type` and `enum`
+declarations, `extend` blocks and their methods; on statements; and on block
+scopes (`@name(...) { ... }`). A file attribute uses the qualified form
+`@file:name(...)` and must appear before every item in the file; any other
+qualifier or a misplaced file attribute is `P0016`:
+
+```morrow
+@file:leniency("slight")
+
+@leniency("strict")
+fn exact(value: Float) -> Float {
+    return value
+}
+```
+
+The leniency attribute family is part of the closed attribute namespace:
+`@leniency(profile)`, `@implicit_casts(true|false)`,
+`@dynamic_values(true|false)` and `@recoverable_errors("explicit"|"isolated")`,
+with profiles `strict`, `slight`, `lenient`, `dynamic` and `fault-tolerant`.
+Their typing and error semantics are in [02 §2.10](02-types.md#210-leniency-profiles-and-conversions)
+and [04 §4.10](04-errors.md#410-leniency-and-fault-isolation), and the guide is
+[`docs/leniency.md`](../docs/leniency.md). Statement and block attributes apply
+to their scope only; an attributed expression is a statement, not the tail of
+its block.
+
 Inside an `extern` block, `type Name` without `=` declares an **opaque foreign
 type**: a name for a C struct the compiler never sees. It can only appear behind
 `Foreign<T>` or `Ptr<T>` ([11](11-ffi.md)).
@@ -399,8 +434,11 @@ type**: a name for a C struct the compiler never sees. It can only appear behind
 ## 1.4 Statements
 
 ```ebnf
-statement = let_stmt | var_stmt | defer_stmt | assignment
-          | expr_stmt | region_stmt | item ;
+statement = { attribute } ( let_stmt | var_stmt | defer_stmt | assignment
+          | expr_stmt | region_stmt | item ) ;
+
+(* An attribute on a statement applies only to that statement. Attributes
+ * before `{ ... }` apply to that block scope. *)
 ```
 
 ```morrow

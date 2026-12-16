@@ -98,6 +98,22 @@
       "source": "fn main() {\n    print(\"Hello from Morrow!\")\n}\n"
     },
     {
+      "name": "io",
+      "file": "examples/io.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "std.io standard input and output",
+      "source": "use std.io\n\nfn main() {\n    write(\"What's your name? \")\n    let name: Text = readLine() ?? \"world\"\n    print(\"Hello, {name}!\")\n}\n"
+    },
+    {
+      "name": "leniency",
+      "file": "examples/leniency.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "@file:leniency, strict overrides, widening and isolate",
+      "source": "// Leniency profiles and error isolation. The file uses `slight`; a strict\n// function and an isolated fault-tolerant block override it locally.\n@file:leniency(\"slight\")\n\nenum LoadError {\n    Missing(name: Text)\n}\n\nfn load(name: Text, fail: Bool) -> Int throws LoadError {\n    if fail {\n        throw LoadError.Missing(name)\n    }\n    return 40\n}\n\n@leniency(\"strict\")\nfn strictValue() -> Int {\n    return 7\n}\n\nfn main() {\n    // Both operands are Int, so `/` divides as integers before the result\n    // widens to Float.\n    let ratio: Float = 5 / 2\n    print(ratio)\n\n    // Mixed arithmetic widens the Int operand before the operation.\n    let mixed: Float = 1 + 2.5\n    print(mixed)\n\n    print(strictValue())\n\n    @leniency(\"fault-tolerant\") {\n        let result = isolate(|| load(\"config\", true))\n        match result {\n            .Ok(value) => print(value)\n            .Err(error) => print(\"isolated: {error}\")\n        }\n    }\n}\n"
+    },
+    {
       "name": "iteration",
       "file": "examples/iteration.morrow",
       "mode": "run",

@@ -12,7 +12,7 @@ Parsing alone is not support.
 
 | Model | Command | Status | Evidence |
 |---|---|---|---|
-| Interpreter | `morrow run FILE [ARGS...]` | Implemented for the current language | 29 current programs; `cargo test --workspace` |
+| Interpreter | `morrow run FILE [ARGS...]` | Implemented for the current language | 31 current programs; `cargo test --workspace` |
 | Bytecode + VM | `morrow build --bytecode` then `morrow vm IMAGE\|PKG [ARGS...]` | Implemented; format `MBC1`, version 1.0; packages are verified and run from `bytecode/main.mbc` | Every runnable manifest program produces the same exact output as the interpreter (`bytecode_vm_matches_the_interpreter_for_every_manifest_program`); `package_command_builds_*` runs an archive through the VM |
 | Native compiler | `morrow build FILE` | Implemented for a documented core; the rest is refused | `hello`, `fizzbuzz`, `functions`, `models` compare exactly with the interpreter; direct tests in `morrow-native` |
 | Fused VM + image | `morrow build --fused FILE` | Implemented, with embedded assets and program arguments | `all_four_execution_models_print_the_same_output`, `fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`, `fused_executable_embeds_assets` |
@@ -25,15 +25,15 @@ There is no second front end and no second error model.
 | Area | Status | Evidence |
 |---|---|---|
 | `.mpk` container | Implemented: `MORROWPK` 1.0, manifest, index, SHA-256 hashes, DEFLATE, dedup, lazy entries, deterministic output, safe extraction | `cargo test -p morrow-package` (17 tests including semver and signatures) |
-| Package CLI | Implemented: `morrow pkg` add, remove, install, update, tree, search, info, download, publish, verify, keygen, sign, yank, owners, report, register, login, logout, whoami, token create/revoke; top-level aliases; JSON output for search, info, tree and whoami | CLI tests `package_command_*`, `add_install_*`, and `crates/morrow-cli/tests/ecosystem_v05.rs` |
+| Package CLI | Implemented: `morrow pkg` add, remove, install, update, tree, search, info, download, publish, verify, keygen, sign, yank, owners, report, register, login, logout, whoami, token create/revoke; top-level aliases; JSON output for search, info, tree and whoami; official `@morrow`/`@morrowlang` shorthand resolution with canonical manifest and lockfile identities | CLI tests `package_command_*`, `add_install_*`, `crates/morrow-cli/tests/ecosystem_v05.rs` and `namespace_shorthand.rs` |
 | Project kinds | `application`, `library`, `native-library`, `toolchain` in `[package] kind`; optional metadata (`authors`, `keywords`, `categories`, `homepage`, `repository`, `documentation`, `private`); semantic-version validation | Library and application package tests; ecosystem tests |
-| Dependencies | Path, git (`rev`, `tag`, `branch` pinned to a commit) and registry (HTTP(S) or local directory); lockfile with archive SHA-256, source, commit and dev flag; shared package cache and git cache; `--offline`; yanked versions skipped; dependency tree | `ecosystem_v05.rs`: `remote_registry_end_to_end_*`, `git_dependencies_are_pinned_in_the_lockfile`; unit tests in `morrow-cli` |
+| Dependencies | Path, git (`rev`, `tag`, `branch` pinned to a commit) and registry (HTTP(S) or local directory); lockfile with canonical identity, archive SHA-256, source, commit and dev flag; shared package cache and git cache; `--offline`; yanked versions skipped; dependency tree; shorthand resolves centrally in `morrow-package::identity` (unique official namespace wins, both official namespaces are an ambiguity error, explicit qualified names never fall back, legacy names keep their identity) | `ecosystem_v05.rs`: `remote_registry_end_to_end_*`, `git_dependencies_are_pinned_in_the_lockfile`; `namespace_shorthand.rs`; `morrow-package` identity tests; `morrow-registry` qualified HTTP route test |
 | Signatures | Ed25519 detached signatures (`morrow-signature-v1`) over format, name, version and archive SHA-256; keygen/sign/verify; registry verifies, stores and returns signatures; download writes `.sig.json`; tampered archives and wrong keys rejected | `morrow-package` signature tests; `remote_registry_end_to_end_*` (unsigned, signed, tampered) |
 | Registry server | Implemented: `morrow-registry` storage and threaded HTTP/1.1 API `/api/v1`; accounts with PBKDF2-HMAC-SHA256; hashed tokens with revocation; organizations; publishing with authentication, immutability and signature verification; search; downloads; owners; yanking; private packages; reports; static website serving with SPA fallback and traversal guard | `cargo test -p morrow-registry` (5 tests); `remote_registry_end_to_end_*` starts a real server over TCP |
 | Hosted website and registry | Implemented: FreeBuff Sites Worker in `hosting/` serves the static site and the `/api/v1` registry API with D1 metadata and R2 archives; live at <https://morrow-mp0kh0.freebuff.site> (preview: <https://morrow-mp0kh0-preview.freebuff.site>) | `hosting/test/unit.test.mjs`; `hosting/test/api.test.mjs` against local `wrangler dev` and the deployed preview; CLI publish, download, install and toolchain install against the hosted API |
 | Toolchains | Implemented: `toolchain.toml` kinds `morrow`, `native`, `script`, `hybrid`; compiler, VM, linker, assembler and SDK declarations; host/target checks; `execute` plus project `[toolchain] grant` enforcement; install from directory, `.mpk` or registry name; project pin with `morrow toolchain use`; discovery project, user, environment, system; compiler and VM execution for script/native/Morrow components; packaging and publishing | `ecosystem_v05.rs`: `toolchains_select_compile_run_and_enforce_permissions`; `toolchain` unit tests |
 | Website | Implemented: static SPA in `website/` with home, searchable docs (Stable and Development channels), generated API reference, package and toolchain pages, accounts and dashboard, downloads from the GitHub Releases API, community pages and syntax highlighting for Morrow code blocks. `morrow registry serve` and the hosted Worker serve it beside `/api/v1` | `python3 tools/build_website.py --check` (data freshness); registry static serving tests; hosted Worker tests; `npm run test:browser` (`tests/browser/playground.spec.js`, six Playwright tests covering desktop and mobile Chrome) |
-| Online playground (WebAssembly) | Implemented: `crates/morrow-wasm` compiles the parser, checker, interpreter, bytecode encoder/VM and native C generator to `website/wasm/morrow.wasm`; `#/playground` runs it in a Web Worker (`website/assets/morrow-worker.js`) with vendored Monaco Editor 0.52.2 and a Morrow language definition. Users choose the bytecode VM (default), the interpreter or native C output, edit and run any example, run `@test` files, and see output, C source or rendered diagnostics. Browser sandbox: in-memory `Fs` seeded with `examples/words.txt`, `Assets` with `words.txt`, empty `Args`, `Clock.nowMillis` returns 0 | `node --test hosting/test/wasm.test.mjs` runs every example in `examples/manifest.tsv` through both the interpreter and bytecode VM, checks expected output and parity, checks the native C generator and its diagnostics, the in-memory filesystem, compile errors and failing tests; `tests/browser/playground.spec.js` checks Monaco, worker execution, all three engines, edits, Reset, reload, Ctrl+Enter, docs highlighting and mobile layout |
+| Online playground (WebAssembly) | Implemented: `crates/morrow-wasm` compiles the parser, checker, interpreter, bytecode encoder/VM and native C generator to `website/wasm/morrow.wasm`; `#/playground` runs it in a Web Worker (`website/assets/morrow-worker.js`) with vendored Monaco Editor 0.52.2 and a Morrow language definition and a standard-input box passed to `std.io`. Users choose the bytecode VM (default), the interpreter or native C output, edit and run any example, run `@test` files, and see output, C source or rendered diagnostics. Browser sandbox: in-memory `Fs` seeded with `examples/words.txt`, `Assets` with `words.txt`, empty `Args`, `Clock.nowMillis` returns 0 | `node --test hosting/test/wasm.test.mjs` runs every example in `examples/manifest.tsv` through both the interpreter and bytecode VM, checks expected output and parity, checks the native C generator and its diagnostics, the in-memory filesystem, compile errors and failing tests; `tests/browser/playground.spec.js` checks Monaco, worker execution, all three engines, edits, Reset, reload, Ctrl+Enter, docs highlighting and mobile layout |
 | CI/CD | Workflows in `.github/workflows/ci.yml` and `release.yml`: Linux Rust tests and conformance checks, WebAssembly build and Node tests, Playwright browser tests, hosted Worker API tests, Linux/macOS/Windows builds and smoke tests; release validation, five-runner release matrix, archives, `SHA256SUMS`, `release-metadata.json` and GitHub Release publishing. The release workflow runs for a `v*` tag or for a `main` push whose workspace version has no tag yet; it creates the tag when starting from `main`. `tools/check_release.py` and `tools/build_release_metadata.py` validate metadata locally | GitHub Actions runs for `main` and the `v0.5.0` release; local checks: `check_release.py --tag v0.5.0`, `build_release_metadata.py` on a sample directory, `npm run test:browser`, `node --test hosting/test/wasm.test.mjs` |
 | Plugins | External executables, API version check, explicit permission grants, no execution on install, help discovery | `plugin_install_does_not_execute_*`; 11 plugin unit tests |
 | Editor support | Language server (`morrow lsp` and standalone `morrow-lsp`), VS Code extension, Zed extension, tree-sitter grammar | 21 crate tests; CLI LSP test; `docs/editors.md` |
@@ -96,10 +96,13 @@ Implemented for this core:
 
 Refused with `N001` (a clear diagnostic, never a silent fallback): lists, maps,
 records, enums, `Option`, errors and `throws`, views, closures, pattern matching,
-JSON, modules, `main` parameters and embedded assets. Use `--fused` for those.
-`N002` means the program has no `main`; `N003` is an internal missing type.
-There is no implicit numeric conversion in this tier: an annotated binding, a
-binary operand and a call argument must all have exactly the expected type.
+JSON, modules, `main` parameters, embedded assets, `std.io` input and formatted
+output, and any program whose project configuration or attributes request
+non-strict leniency. Use `--fused`
+or `--bytecode` for those. `N002` means the program has no `main`; `N003` is an
+internal missing type. Strict programs still require exact types in this tier:
+an annotated binding, a binary operand and a call argument must all have
+exactly the expected type.
 
 Targets are declared in `morrow-native/src/target.rs`: `x86_64-linux-gnu`,
 `x86_64-linux-musl`, `aarch64-linux-gnu`, `aarch64-linux-musl`,
@@ -161,6 +164,8 @@ Implemented and tested:
 | JSON null policy | `None` record fields omitted; `Some(Json.Null)` written as null; missing vs null kept; decoding symmetric | `none_is_omitted_from_a_record_but_some_json_null_is_written` |
 | Views | `view T` read receivers and parameters; `mut T` write receivers; writes through a read view rejected (`M020`) | `a_read_view_cannot_be_mutated` |
 | Embedded assets | `Assets` capability: `exists`, `readText`, `entries`; read-only, no filesystem access; carried by bytecode and fused images | `fused_executable_embeds_assets`, `vm_reads_only_embedded_assets`, `assets` |
+| Standard I/O | `std.io`: `input(prompt)` (prompt flush, line strip, EOF panic), `readLine`, `readAll`, `write`, `print`, `println`, `writeln`, `writeLine`, `eprint`, `eprintln`, `flush`; `Stdin`/`Stdout`/`Stderr` capabilities; works in interpreter, VM, fused and WebAssembly with stdin; native refuses with `N001`; forbidden in `pure` | `io`, CLI I/O tests, `std_io` interpreter/VM/WASM tests |
+| Leniency profiles | Configurable `strict` (default), `slight`, `lenient`, `dynamic` and `fault-tolerant` profiles through `@leniency`, `@implicit_casts`, `@dynamic_values`, `@recoverable_errors` and `@file:` attributes on files, functions, OOP declarations, `extend` blocks/methods, blocks, constants and statements; project `[syntax]` / `[syntax.rules]` configuration; explicit precedence and scope restoration; integer division unchanged by widening; runtime-checked `Json` conversions; `isolate` boundaries with `Result<T, ErrorSet>` that never catch panics. Interpreter, bytecode VM, fused and WebAssembly agree; native direct builds refuse non-strict leniency with `N001` | `crates/morrow-cli/tests/leniency.rs` (11 tests), `morrow` semantics tests, `leniency` example, `docs/leniency.md` |
 
 `&T` is still accepted as a legacy spelling of `view T`, and `..<` as `..`.
 New code should use the new spellings.
@@ -211,16 +216,21 @@ New code should use the new spellings.
   bytes in text. A feature outside the native core is expected to fail with
   `N001`; `native_backend_refuses_unsupported_features_instead_of_miscompiling`
   asserts that no executable is written.
-- Integer literals do not adapt to `Float`; `2.0 + 1`, `let n: Float = 1` and
-  `1.0 == 1` are `T030` errors in the shared checker
+- Integer literals do not adapt to `Float` by default; `2.0 + 1`,
+  `let n: Float = 1` and `1.0 == 1` are `T030` errors under `strict`
   (`numeric_literals_do_not_adapt_to_float`).
+- Leniency profiles, attribute inheritance and restoration, project `[syntax]`
+  rules, integer division before widening, dynamic JSON conversion failures,
+  `isolate` recovery and panic propagation, VM/fused/test parity and native
+  `N001` refusal are covered by `crates/morrow-cli/tests/leniency.rs` and
+  `examples/leniency.morrow`.
 - A fused executable with a damaged payload reports corruption and exits 1
   (`corrupt_fused_executable_reports_an_error`).
 - Program arguments are checked in all runnable models
   (`fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`).
 - The type table's start-offset collision is regression-tested implicitly by
   interpolation; the parser now shifts inline expression spans.
-- The workspace runs 196 tests: unit tests for each crate, package/semver/
+- The workspace runs 221 tests: unit tests for each crate, package/semver/
   signature/registry/plugin tests, and end-to-end CLI tests that build and
   execute real artifacts. `crates/morrow-cli/tests/ecosystem_v05.rs` starts a
   real registry server over TCP, publishes, signs, searches, downloads,

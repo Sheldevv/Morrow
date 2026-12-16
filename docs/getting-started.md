@@ -39,6 +39,31 @@ Hello from Morrow!
 `morrow run` reads the source, checks it and interprets it. It is the semantic
 reference for the other execution models.
 
+## Read input
+
+[examples/io.morrow](../examples/io.morrow) reads a line with `std.io`:
+
+```morrow
+use std.io
+
+fn main() {
+    write("What's your name? ")
+    let name: Text = readLine() ?? "world"
+    print("Hello, {name}!")
+}
+```
+
+`input("What's your name? ")` is the shorter Python-style form: it prints the
+prompt, waits for one line and returns its text. Pipe input to try it without a
+terminal:
+
+```bash
+printf 'Ada\n' | ./target/debug/morrow run examples/io.morrow
+```
+
+See [io.md](io.md) for every `std.io` function and the `Stdin`, `Stdout` and
+`Stderr` capabilities.
+
 ## Run a program that does real work
 
 [examples/wordcount.morrow](../examples/wordcount.morrow) reads a file through

@@ -279,6 +279,7 @@ impl PackageManifest {
                     .collect::<Vec<String>>()
             })
             .unwrap_or_default();
+        parse_syntax_config(&raw)?;
         Ok(PackageManifest {
             package,
             dependencies,
@@ -311,6 +312,11 @@ impl PackageManifest {
         } else {
             self.dependencies.remove(name).is_some()
         }
+    }
+
+    /// Parse and validate `[syntax]` and `[syntax.rules]` from the manifest.
+    pub fn syntax_config(&self) -> Result<morrow_syntax::LeniencyConfig, PackageError> {
+        parse_syntax_config(&self.raw)
     }
 
     /// The project's pinned toolchain reference from `[toolchain] use = "..."`.
@@ -619,25 +625,79 @@ fn dependencies_to_table(
 }
 
 pub fn validate_name(name: &str) -> Result<(), PackageError> {
-    if name.is_empty() || name.len() > 128 {
-        return Err(PackageError::Invalid(
-            "package name must be 1 to 128 characters".into(),
-        ));
+    crate::identity::validate_package_id(name)
+        .map(|_| ())
+        .map_err(|error| PackageError::Invalid(error.to_string()))
+}
+
+fn parse_syntax_config(raw: &toml::Value) -> Result<morrow_syntax::LeniencyConfig, PackageError> {
+    use morrow_syntax::{LeniencyConfig, LeniencyProfile, RecoverableErrors};
+    let mut config = LeniencyConfig::default();
+    let Some(syntax) = raw.get("syntax") else {
+        return Ok(config);
+    };
+    let table = syntax
+        .as_table()
+        .ok_or_else(|| PackageError::Invalid("`[syntax]` must be a table".into()))?;
+    for key in table.keys() {
+        if !matches!(key.as_str(), "leniency" | "rules") {
+            return Err(PackageError::Invalid(format!(
+                "unknown `[syntax]` setting `{key}`; use leniency or rules"
+            )));
+        }
     }
-    if name == "." || name == ".." {
-        return Err(PackageError::Invalid(
-            "package name cannot be `.` or `..`".into(),
-        ));
+    if let Some(value) = table.get("leniency") {
+        let text = value
+            .as_str()
+            .ok_or_else(|| PackageError::Invalid("`syntax.leniency` must be a string".into()))?;
+        let profile = LeniencyProfile::parse(text).ok_or_else(|| {
+            PackageError::Invalid(format!(
+                "unknown leniency profile `{text}`; use strict, slight, lenient, dynamic or fault-tolerant"
+            ))
+        })?;
+        config.set_profile(profile);
     }
-    if !name
-        .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
-    {
-        return Err(PackageError::Invalid(format!(
-            "package name `{name}` may contain only letters, digits, `-`, `_` and `.`"
-        )));
+    if let Some(rules) = table.get("rules") {
+        let rules = rules
+            .as_table()
+            .ok_or_else(|| PackageError::Invalid("`[syntax.rules]` must be a table".into()))?;
+        for (key, value) in rules {
+            match key.as_str() {
+                "implicit_casts" | "dynamic_values" => {
+                    let flag = value.as_bool().ok_or_else(|| {
+                        PackageError::Invalid(format!(
+                            "`syntax.rules.{key}` must be true or false"
+                        ))
+                    })?;
+                    if key == "implicit_casts" {
+                        config.implicit_casts = Some(flag);
+                    } else {
+                        config.dynamic_values = Some(flag);
+                    }
+                }
+                "recoverable_errors" => {
+                    let text = value.as_str().ok_or_else(|| {
+                        PackageError::Invalid(
+                            "`syntax.rules.recoverable_errors` must be a string".into(),
+                        )
+                    })?;
+                    config.recoverable_errors = Some(RecoverableErrors::parse(text).ok_or_else(
+                        || {
+                            PackageError::Invalid(format!(
+                                "unknown recoverable_errors policy `{text}`; use explicit or isolated"
+                            ))
+                        },
+                    )?);
+                }
+                other => {
+                    return Err(PackageError::Invalid(format!(
+                        "unknown `[syntax.rules]` option `{other}`; use implicit_casts, dynamic_values or recoverable_errors"
+                    )))
+                }
+            }
+        }
     }
-    Ok(())
+    Ok(config)
 }
 
 pub fn validate_relative_path(path: &str, what: &str) -> Result<(), PackageError> {

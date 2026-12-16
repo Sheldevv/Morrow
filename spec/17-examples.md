@@ -10,8 +10,8 @@ the package APIs below.
 **Classification.** A block marked **Current v0.3** is valid for the reference
 toolchain in this repository. A block without that mark is an **illustrative
 design sketch** or an **API sketch**, not an executable example, even when parts
-of it are valid today. The 29 current programs are in `examples/`; all 29 are
-listed in [`examples/manifest.tsv`](../examples/manifest.tsv); 28 run with
+of it are valid today. The 31 current programs are in `examples/`; all 31 are
+listed in [`examples/manifest.tsv`](../examples/manifest.tsv); 29 run with
 expected output and `python3 tools/check_examples.py` checks them.
 `examples/models.morrow` is the shared-core conformance program.
 `examples/assets.morrow` is type-checked there and built with an embedded asset
@@ -28,7 +28,7 @@ Two conventions used throughout:
 - Views are created by the compiler at call boundaries, so no `&` appears at a
   call site. `f(x)` passes a read view if `f` takes `view T`, and a write view if it
   takes `mut T`.
-- Capabilities (`Fs`, `Net`, `Clock`, `Args`, `Dyn`, `Assets`) are `Copy` handles
+- Capabilities (`Fs`, `Net`, `Clock`, `Args`, `Dyn`, `Assets`, `Stdin`, `Stdout`, `Stderr`) are `Copy` handles
   passed by value. Copying a handle copies permission, not authority beyond its scope.
 
 ---
@@ -65,7 +65,7 @@ fn main() {
     var score = 0                // mutable binding, type Int
     score += 10
 
-    let ratio = score.toFloat() / MAX_SCORE.toFloat()
+    let ratio = (score as Float) / (MAX_SCORE as Float)
     print("{GREETING}, {name}. Score {score}/{MAX_SCORE} ({ratio:.0%})")
 
     let (x, y) = (1, 2)
@@ -74,8 +74,9 @@ fn main() {
 }
 ```
 
-No implicit numeric conversion: `score / MAX_SCORE` is integer division, and the
-compiler offers `toFloat()` as a fix-it.
+No implicit numeric conversion by default: `score / MAX_SCORE` is integer
+division. Write an explicit `as Float` conversion or enable a leniency profile
+when widening is intended.
 
 ## 17.3 Functions
 
@@ -330,7 +331,7 @@ fn main() {
     var particles: Table<Particle> = Table.withCapacity(10_000)
     for i in 0..1_000 {
         particles.push(Particle {
-            position: Vec2 { x: i.toFloat(), y: 0.0 },
+            position: Vec2 { x: i as Float, y: 0.0 },
             velocity: Vec2 { x: 0.0, y: 0.0 },
             life: 5.0,
         })

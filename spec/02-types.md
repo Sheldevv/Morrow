@@ -228,9 +228,11 @@ let user = Json.decode<User>(text)?      // typed at the boundary
   `object(key)` return `Option<T>` and never throw on a wrong type.
 - Numbers are stored as their source lexeme, so a round trip does not round.
   Convert explicitly with `asInt()` / `asFloat()` when arithmetic is needed.
-- **Static code cannot silently degrade.** Passing `Json` where `Int` is
-  expected is a compile error. `Json.decode<T>` is the checked boundary, and it
-  returns `Result<T, JsonError>`.
+- **Static code cannot silently degrade.** Under the default `strict` profile,
+  passing `Json` where `Int` is expected is a compile error. The opt-in
+  `dynamic` profile allows runtime-checked conversions described in §2.10 and
+  panics on a shape mismatch; `Json.decode<T>` remains the checked boundary
+  that returns `Result<T, JsonError>`.
 
 `Json` requires allocation on the heap in every profile that offers it. There is
 no public `Value` type; `Json` is the only name for dynamic data.
@@ -260,10 +262,12 @@ Rules:
   `let x: u8 = 1` is `u8`.
 - **T-10.** Closures infer from the expected function type. A closure with no
   expected type must annotate its parameters.
-- **T-11.** No implicit numeric conversion in either direction, and no implicit
-  conversion between `Text` and `view Text` in a *generic* position (views are
-  inserted only at direct call boundaries). Both rules exist to keep inference
-  and error messages tractable.
+- **T-11.** No implicit numeric conversion in either direction under the default
+  `strict` profile, and no implicit conversion between `Text` and `view Text`
+  in a *generic* position (views are inserted only at direct call boundaries).
+  The opt-in leniency profiles add only the widening and convenience
+  conversions listed in §2.10; narrowing is never implicit. Both rules exist
+  to keep inference and error messages tractable.
 - **T-12.** An interface file records every inferred type, so downstream
   compilation never re-infers an upstream body.
 
@@ -334,7 +338,7 @@ Morrow's subtyping is intentionally small:
 | `S-4` | `dyn Sub <: dyn Super` for trait supertraits |
 | `S-5` | `fn(A) -> B <: fn(A') -> B'` when `A' <: A` and `B <: B'` (contravariant in arguments). Function pointers are not subtyped in practice; this rule exists for trait upcasting |
 | `S-6` | `Never <: T` for every `T` |
-| `S-7` | No numeric, collection, `Text` or `Json` subtyping; no implicit `T -> dyn Trait` coercion except at an explicit ascription or argument position with expected type `dyn Trait` |
+| `S-7` | No numeric, collection, `Text` or `Json` subtyping; no implicit `T -> dyn Trait` coercion except at an explicit ascription or argument position with expected type `dyn Trait`. Opt-in leniency conversions (§2.10) are explicit policy conversions, not subtyping |
 | `S-8` | (Design-only.) `[T; N]` would convert to `List<T>` where a list is expected, by copying. 0.3 implements no implicit array-to-list conversion; annotate the literal as a list or copy explicitly. No array-to-slice view exists. |
 | `S-9` | A view of a view is the same view; field access works through a view (no user code, no `Deref` trait) |
 | `S-10` | An anonymous record converts to a declared product type at a typed boundary when the field sets and types match exactly; the conversion is not a subtype relation. Implemented. |
@@ -343,8 +347,10 @@ Morrow's subtyping is intentionally small:
 Values otherwise coerce by **view insertion only**: at a call, `T` becomes `view T`
 or `mut T` when the parameter asks for it. The exact-shape record conversion of
 `S-10` is the other implicit step, and it happens only at a typed boundary, never
-between two nominal types. That is the entire implicit conversion set of the
-language, and it is visible in the LSP on hover.
+between two nominal types. With the opt-in leniency profiles of §2.10, the
+checker additionally records one of the listed widening or checked `Json`
+conversions at the expression span where it applies; these are never subtype
+relations and never convert between two nominal types.
 
 ## 2.7 Numeric and text details that prevent real bugs
 
@@ -354,11 +360,12 @@ language, and it is visible in the LSP on hover.
   [04 §4.6](04-errors.md#45-panic-bugs-not-failures) for the cost discussion.
 - **Division by zero** panics for integers, produces IEEE inf/NaN for floats,
   always. There is no profile where `1/0` silently traps in hardware.
-- **No implicit numeric conversion**, including literal adaptation: an `Int`
-  literal stays `Int` where a `Float` is expected. Use `.toInt()`/`.toFloat()`
-  or a `Float` literal. Conversions that are provably lossless are allowed as
-  `as` casts. Lossy casts
-  require `.truncating()` / `.wrapping()` and produce the `lossy-cast` lint.
+- **No implicit numeric conversion in `strict`**, including literal adaptation:
+  an `Int` literal stays `Int` where a `Float` is expected. Use an explicit
+  `as` cast or a `Float` literal. The opt-in leniency profiles add only
+  `Int -> Float` widening and mixed `Int`/`Float` arithmetic as specified in
+  §2.10; they never add implicit narrowing. Explicit casts keep their own
+  rules; lossy-cast lints are design-only.
 - **`Text` is not indexable by integer.** `text[0]` is an error: it suggests
   `text.chars().next()` or a `for` loop over `text.chars()`. This prevents the
   classic UTF-8 slicing panic class.
@@ -426,3 +433,63 @@ The rule that follows from this table: **when a feature makes the error message
 worse, it must buy a guarantee that no cheaper feature buys.** HKT and dependent
 types buy expressiveness, not safety; refinements buy safety at a bounded cost.
 That is why one is in and the others are out.
+
+## 2.10 Leniency profiles and conversions
+
+Leniency is an opt-in, lexically scoped policy on top of the strict type system.
+It never disables subtyping rules, runtime checks or safety guarantees. The
+built-in default is `strict`. Project configuration `[syntax]` supplies a file's
+base configuration, and attributes refine it in this total order:
+project < file < declaration/function/struct/extend/method < block < statement.
+A more specific scope inherits the enclosing effective configuration; leaving a
+scope restores the saved configuration. Attributes in one list apply left to
+right, and `@leniency(profile)` resets rule overrides to that profile's defaults.
+
+| Profile | Implicit casts | Dynamic `Json` values | Recoverable errors |
+|---|---|---|---|
+| `strict` | none | off | explicit |
+| `slight` | `Int -> Float` widening; mixed `Int`/`Float` arithmetic | off | explicit |
+| `lenient` | `slight` + `Char -> Text` + `T -> Option<T>` | off | explicit |
+| `dynamic` | `lenient` | on | explicit |
+| `fault-tolerant` | `lenient` | off | isolated |
+
+Rule overrides are independent of the profile: `implicit_casts`, `dynamic_values`
+and `recoverable_errors` (`"explicit"` or `"isolated"`). `implicit_casts = false`
+disables every implicit value conversion; `true` enables only the conversions
+allowed by the active profile (`strict` permits only numeric widening and mixed
+numeric arithmetic). `fault-tolerant` is `lenient` casts plus isolated error
+handling; it does not enable dynamic values. Isolation can be enabled under any
+profile with `recoverable_errors = "isolated"` or
+`@recoverable_errors("isolated")`.
+
+Conversion rules (recorded by the checker at the exact expression span, never
+inserted silently at runtime):
+
+- **L-1.** With `implicit_casts` enabled, `Int -> Float` is allowed where
+  `Float` is expected, and a binary numeric operator or comparison with one
+  `Int` and one `Float` operand widens the `Int` operand to `Float`. `+ - * /`
+  on two `Int` operands remains integer arithmetic in every profile; `/` still
+  truncates integer division before any expected-type widening of the result.
+  A mixed expression such as `5 / 2.0` is float division.
+- **L-2.** With `extended_casts` enabled (`lenient`, `dynamic`,
+  `fault-tolerant` when `implicit_casts` is on), `Char -> Text` and
+  `T -> Option<T>` are allowed where the target is expected. An existing
+  `Option<T>` is unchanged by `T -> Option<T>`.
+- **L-3.** No profile allows implicit narrowing (`Float -> Int`, fixed-width
+  integer narrowing), `Bool -> Int`, `Option<T> -> T`, or a conversion between
+  nominal types. `Option<Option<T>>` remains ill-formed (`T033`). Explicit
+  `as` casts and explicit parsing keep their existing rules.
+- **L-4.** With `dynamic_values` enabled, a value of a JSON-encodable type
+  converts to `Json` where `Json` is expected. A `Json` value converts to a
+  supported static target (`Int`, `Float`, `Bool`, `Text`, `Json`, named
+  product/record, `Option<T>`, `List<T>`, `Map<Text, V>` recursively) with a
+  runtime shape/type check. Failure of that check is a panic, never a default
+  value or a fake success. Dynamic values add no runtime method lookup,
+  dispatch or implicit narrowing.
+- **L-5.** Conversions are visible to the checker and carried into bytecode and
+  the VM; interpreter, VM, fused and WebAssembly builds agree. The native
+  direct backend refuses any program whose effective configuration uses
+  non-strict leniency with `N001` instead of compiling different semantics.
+- **L-6.** Attribute validation is `T095` for an invalid profile/argument and
+  `T096` for a misplaced qualified attribute; misplaced `@file:` is `P0016`.
+  `isolate` and error isolation are specified in [04 §4.10](04-errors.md#410-leniency-and-fault-isolation).

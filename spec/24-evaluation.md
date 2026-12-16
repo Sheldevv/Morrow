@@ -12,7 +12,7 @@ be a red flag, so there are none.
 | Category | Score | One-line justification |
 |---|---|---|
 | Learnability | **4.0** | The first week is easier than Rust or C++ and harder than Python; the memory model stays hidden until it is needed, but capability parameters appear early |
-| Readability | **4.5** | One way per idea, `mut T`/`var` split, no implicit conversions, no properties; the cost is `mut` in many signatures |
+| Readability | **4.5** | One way per idea, `mut T`/`var` split, no implicit conversions by default (opt-in leniency is explicit and lexically scoped), no properties; the cost is `mut` in many signatures |
 | Type safety | **4.5** | Strong inference, exhaustive sums, typed error sets, no null; weaker than dependent types, no HKT |
 | Memory safety | **4.5** | Safe code is memory- and race-safe; `unsafe` and FFI are audited boundaries; stack overflow and leaks-by-cycle remain |
 | Performance | **4.0** | Structurally competitive with Rust/C on numeric and parsing code; COW and GC cost real percentages in application code |
@@ -53,8 +53,9 @@ The wins are structural, not cosmetic:
 
 - `var` and `mut T` are different words for different ideas, so `&mut`-style
   confusion cannot occur.
-- No implicit numeric conversion, no `?.`, no properties, no custom operator
-  precedence, no token macros: reading a line tells you what it does.
+- No implicit numeric conversion by default, no `?.`, no properties, no custom
+  operator precedence, no token macros: reading a line tells you what it does.
+  Leniency attributes are visible at the scope where a conversion applies.
 - `throws E` in the signature, `?` at the call, `catch` at the handler: one
   error model, visible in three places.
 - `dyn` is required, so the cost of dispatch is in the type.

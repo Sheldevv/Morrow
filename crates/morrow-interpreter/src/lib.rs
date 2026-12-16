@@ -15,6 +15,7 @@ use morrow_semantics::Ty;
 use morrow_syntax::*;
 
 mod host_fs;
+mod host_io;
 
 /// Reset the in-memory filesystem used by the WebAssembly playground build.
 /// Native builds read and write real files and do not use this function.
@@ -117,6 +118,49 @@ struct Frame {
     defers: Vec<Block>,
 }
 
+enum InputSource {
+    System,
+    Buffered { text: String, position: usize },
+}
+
+impl InputSource {
+    fn new(stdin: Option<String>) -> Self {
+        match stdin {
+            Some(text) => InputSource::Buffered { text, position: 0 },
+            None => InputSource::System,
+        }
+    }
+
+    fn read_line(&mut self) -> std::io::Result<Option<String>> {
+        match self {
+            InputSource::System => host_io::read_line(),
+            InputSource::Buffered { text, position } => {
+                if *position >= text.len() {
+                    return Ok(None);
+                }
+                let rest = &text[*position..];
+                let end = match rest.find('\n') {
+                    Some(index) => index + 1,
+                    None => rest.len(),
+                };
+                *position += end;
+                Ok(Some(rest[..end].to_string()))
+            }
+        }
+    }
+
+    fn read_all(&mut self) -> std::io::Result<String> {
+        match self {
+            InputSource::System => host_io::read_all(),
+            InputSource::Buffered { text, position } => {
+                let rest = text[*position..].to_string();
+                *position = text.len();
+                Ok(rest)
+            }
+        }
+    }
+}
+
 struct Interpreter<'a> {
     functions: HashMap<String, FnDecl>,
     methods: HashMap<(String, String), FnDecl>,
@@ -124,11 +168,14 @@ struct Interpreter<'a> {
     enums: HashMap<String, EnumDecl>,
     consts: HashMap<String, Expr>,
     types: &'a HashMap<usize, Ty>,
+    conversions: &'a HashMap<(usize, usize), Ty>,
     scopes: Vec<Frame>,
     stdout: String,
     stderr: String,
     args: Vec<String>,
     assets: Vec<(String, Vec<u8>)>,
+    input: InputSource,
+    live_output: bool,
     steps: u64,
     depth: usize,
 }
@@ -139,7 +186,18 @@ const DEPTH_LIMIT: usize = 512;
 /// Run a checked program. The caller must have run `morrow_semantics::check`
 /// and must not call this function when there are errors.
 pub fn run(program: &Program, types: &HashMap<usize, Ty>, args: Vec<String>) -> RunResult {
-    run_with_assets(program, types, args, Vec::new())
+    let conversions = HashMap::new();
+    run_with_conversions(program, types, &conversions, args)
+}
+
+/// Run a checked program with the checker's implicit conversions.
+pub fn run_with_conversions(
+    program: &Program,
+    types: &HashMap<usize, Ty>,
+    conversions: &HashMap<(usize, usize), Ty>,
+    args: Vec<String>,
+) -> RunResult {
+    run_with_assets_and_conversions(program, types, conversions, args, Vec::new())
 }
 
 /// Run a checked program with embedded resources. The `Assets` capability can
@@ -150,13 +208,74 @@ pub fn run_with_assets(
     args: Vec<String>,
     assets: Vec<(String, Vec<u8>)>,
 ) -> RunResult {
-    let mut interpreter = Interpreter::new(program, types, args, assets);
+    let conversions = HashMap::new();
+    run_with_assets_and_conversions(program, types, &conversions, args, assets)
+}
+
+pub fn run_with_assets_and_conversions(
+    program: &Program,
+    types: &HashMap<usize, Ty>,
+    conversions: &HashMap<(usize, usize), Ty>,
+    args: Vec<String>,
+    assets: Vec<(String, Vec<u8>)>,
+) -> RunResult {
+    let mut interpreter = Interpreter::new(
+        program,
+        types,
+        conversions,
+        args,
+        assets,
+        None,
+        cfg!(not(target_arch = "wasm32")),
+    );
+    interpreter.run_main()
+}
+
+/// Run a checked program with a fixed standard input buffer. Output is always
+/// captured in `RunResult`, never written to the host terminal. This is the
+/// path used by the WebAssembly playground and by deterministic tests.
+pub fn run_with_stdin(
+    program: &Program,
+    types: &HashMap<usize, Ty>,
+    args: Vec<String>,
+    stdin: String,
+) -> RunResult {
+    let conversions = HashMap::new();
+    run_with_stdin_and_conversions(program, types, &conversions, args, Vec::new(), stdin)
+}
+
+pub fn run_with_stdin_and_conversions(
+    program: &Program,
+    types: &HashMap<usize, Ty>,
+    conversions: &HashMap<(usize, usize), Ty>,
+    args: Vec<String>,
+    assets: Vec<(String, Vec<u8>)>,
+    stdin: String,
+) -> RunResult {
+    let mut interpreter = Interpreter::new(
+        program,
+        types,
+        conversions,
+        args,
+        assets,
+        Some(stdin),
+        false,
+    );
     interpreter.run_main()
 }
 
 /// Run every function marked `@test`. Each test gets a fresh interpreter, so
 /// output and state cannot leak from one test into the next.
 pub fn run_tests(program: &Program, types: &HashMap<usize, Ty>) -> Vec<TestOutcome> {
+    let conversions = HashMap::new();
+    run_tests_with_conversions(program, types, &conversions)
+}
+
+pub fn run_tests_with_conversions(
+    program: &Program,
+    types: &HashMap<usize, Ty>,
+    conversions: &HashMap<(usize, usize), Ty>,
+) -> Vec<TestOutcome> {
     let mut outcomes = Vec::new();
     for item in &program.items {
         if !item.attributes.iter().any(|attribute| attribute.is("test")) {
@@ -165,7 +284,15 @@ pub fn run_tests(program: &Program, types: &HashMap<usize, Ty>) -> Vec<TestOutco
         let ItemKind::Function(function) = &item.kind else {
             continue;
         };
-        let mut interpreter = Interpreter::new(program, types, Vec::new(), Vec::new());
+        let mut interpreter = Interpreter::new(
+            program,
+            types,
+            conversions,
+            Vec::new(),
+            Vec::new(),
+            Some(String::new()),
+            false,
+        );
         let write_backs = vec![None; function.params.len()];
         let result = interpreter.call_decl(function, Vec::new(), write_backs);
         let (passed, message) = match result {
@@ -186,8 +313,11 @@ impl<'a> Interpreter<'a> {
     fn new(
         program: &'a Program,
         types: &'a HashMap<usize, Ty>,
+        conversions: &'a HashMap<(usize, usize), Ty>,
         args: Vec<String>,
         assets: Vec<(String, Vec<u8>)>,
+        stdin: Option<String>,
+        live_output: bool,
     ) -> Self {
         let mut functions = HashMap::new();
         let mut methods = HashMap::new();
@@ -227,11 +357,14 @@ impl<'a> Interpreter<'a> {
             enums,
             consts,
             types,
+            conversions,
             scopes: Vec::new(),
             stdout: String::new(),
             stderr: String::new(),
             args,
             assets,
+            input: InputSource::new(stdin),
+            live_output,
             steps: 0,
             depth: 0,
         }
@@ -279,9 +412,8 @@ impl<'a> Interpreter<'a> {
                 _ => String::new(),
             };
             match capability.as_str() {
-                "Fs" | "Args" | "Clock" | "Rng" | "Net" | "Dyn" | "Gpu" | "Process" | "Assets" => {
-                    values.push(Value::Capability(capability))
-                }
+                "Fs" | "Args" | "Clock" | "Rng" | "Net" | "Dyn" | "Gpu" | "Process" | "Assets"
+                | "Stdin" | "Stdout" | "Stderr" => values.push(Value::Capability(capability)),
                 other => {
                     return RunResult {
                         stdout: self.stdout.clone(),
@@ -379,34 +511,68 @@ impl<'a> Interpreter<'a> {
     /// `let p: Point = { x: 3, y: 4 }` behave like `Point { x: 3, y: 4 }`.
     fn eval_expr(&mut self, expr: &Expr) -> Eval {
         let value = self.eval_expr_raw(expr)?;
-        Ok(self.coerce_to_declared(value, expr.span.start))
+        self.coerce_to_declared(value, expr.span)
     }
 
-    fn coerce_to_declared(&self, value: Value, offset: usize) -> Value {
-        match self.types.get(&offset) {
-            Some(Ty::Named(name)) => match value {
-                Value::Record(fields) => {
-                    let ordered = match self.structs.get(name) {
-                        Some(decl) => decl
-                            .fields
-                            .iter()
-                            .filter_map(|field| {
-                                fields
-                                    .iter()
-                                    .find(|(name, _)| name == &field.name)
-                                    .map(|(_, value)| (field.name.clone(), value.clone()))
-                            })
-                            .collect(),
-                        None => fields,
-                    };
-                    Value::Struct {
-                        type_name: name.clone(),
-                        fields: ordered,
-                    }
-                }
-                value => value,
+    /// Apply an implicit conversion recorded by the checker for this exact
+    /// expression span. Without an explicit conversion, keep the legacy
+    /// nominal-record coercion for `let p: Point = { ... }`.
+    fn coerce_to_declared(&self, value: Value, span: Span) -> Result<Value, Signal> {
+        let explicit = self.conversions.get(&(span.start, span.end)).cloned();
+        let target = match explicit {
+            Some(target) => target,
+            None => match self.types.get(&span.start) {
+                Some(Ty::Named(name)) => Ty::Named(name.clone()),
+                _ => return Ok(value),
             },
-            _ => value,
+        };
+        if let Ty::Json = target {
+            return match value {
+                Value::Json(_) => Ok(value),
+                other => value_to_json(&other).map(Value::Json).map_err(|message| {
+                    Signal::Panic(format!("dynamic conversion to Json failed: {message}"))
+                }),
+            };
+        }
+        if let Value::Json(json) = &value {
+            if !matches!(target, Ty::Json) {
+                return decode_json_value(json, &target, &self.structs).map_err(
+                    |(kind, message)| {
+                        Signal::Panic(format!("dynamic conversion failed ({kind}): {message}"))
+                    },
+                );
+            }
+        }
+        match (target, value) {
+            (Ty::Float, Value::Int(number)) => Ok(Value::Float(number as f64)),
+            (Ty::Text, Value::Char(character)) => Ok(Value::Text(character.to_string())),
+            (Ty::Option(_), value) => {
+                if matches!(value, Value::Enum { ref type_name, .. } if type_name == "Option") {
+                    Ok(value)
+                } else {
+                    Ok(some_value(value))
+                }
+            }
+            (Ty::Named(name), Value::Record(fields)) => {
+                let ordered = match self.structs.get(&name) {
+                    Some(decl) => decl
+                        .fields
+                        .iter()
+                        .filter_map(|field| {
+                            fields
+                                .iter()
+                                .find(|(name, _)| name == &field.name)
+                                .map(|(_, value)| (field.name.clone(), value.clone()))
+                        })
+                        .collect(),
+                    None => fields,
+                };
+                Ok(Value::Struct {
+                    type_name: name,
+                    fields: ordered,
+                })
+            }
+            (_, value) => Ok(value),
         }
     }
 
@@ -989,6 +1155,24 @@ impl<'a> Interpreter<'a> {
     }
 
     fn eval_call(&mut self, callee: &Expr, args: &[Arg], expr: &Expr) -> Eval {
+        if let ExprKind::Path(segments) = &callee.kind {
+            if segments.len() == 1 && segments[0] == "isolate" {
+                let Some(arg) = args.first() else {
+                    return Err(Signal::Panic("`isolate` needs a closure argument".into()));
+                };
+                let closure = self.eval_expr(&arg.value)?;
+                let Value::Closure(closure) = closure else {
+                    return Err(Signal::Panic("`isolate` needs a closure argument".into()));
+                };
+                return match self.call_closure(&closure, Vec::new(), expr.span) {
+                    Ok(value) => Ok(ok_value(value)),
+                    Err(Signal::Error(error)) => Ok(err_value(error)),
+                    // Panics, returns and cancellation are not recoverable
+                    // operation failures and cross the boundary unchanged.
+                    Err(signal) => Err(signal),
+                };
+            }
+        }
         let values = args
             .iter()
             .map(|arg| self.eval_expr(&arg.value))
@@ -996,19 +1180,10 @@ impl<'a> Interpreter<'a> {
         if let ExprKind::Path(segments) = &callee.kind {
             if segments.len() == 1 {
                 let name = &segments[0];
+                if is_io_builtin_name(name) {
+                    return self.eval_io_builtin(name, &values);
+                }
                 match name.as_str() {
-                    "print" => {
-                        let text = values.first().map(display_value).unwrap_or_default();
-                        self.stdout.push_str(&text);
-                        self.stdout.push('\n');
-                        return Ok(Value::Unit);
-                    }
-                    "eprintln" => {
-                        let text = values.first().map(display_value).unwrap_or_default();
-                        self.stderr.push_str(&text);
-                        self.stderr.push('\n');
-                        return Ok(Value::Unit);
-                    }
                     "panic" => {
                         let message = values
                             .first()
@@ -1042,6 +1217,11 @@ impl<'a> Interpreter<'a> {
                 if self.lookup(name).is_some() {
                     let callee_value = self.eval_expr(callee)?;
                     return self.call_value(callee_value, values, expr.span);
+                }
+            }
+            if segments.len() == 3 && segments[0] == "std" && segments[1] == "io" {
+                if is_io_builtin_name(&segments[2]) {
+                    return self.eval_io_builtin(&segments[2], &values);
                 }
             }
             if segments.len() >= 2 {
@@ -1275,6 +1455,78 @@ impl<'a> Interpreter<'a> {
                         .all(|field| fields.iter().any(|(name, _)| name == &field.name))
             })
             .map(|(name, _)| name.clone())
+    }
+
+    fn flush_live_output(&mut self) {
+        if self.live_output {
+            host_io::write_output(&self.stdout, &self.stderr);
+            self.stdout.clear();
+            self.stderr.clear();
+        }
+    }
+
+    fn read_line_stripped(&mut self) -> std::io::Result<Option<String>> {
+        Ok(self
+            .input
+            .read_line()?
+            .map(|line| strip_line_ending(&line).to_string()))
+    }
+
+    fn eval_io_builtin(&mut self, name: &str, values: &[Value]) -> Eval {
+        match name {
+            "print" | "println" | "writeln" | "writeLine" => {
+                let text = values.first().map(display_value).unwrap_or_default();
+                self.stdout.push_str(&text);
+                self.stdout.push('\n');
+                Ok(Value::Unit)
+            }
+            "eprintln" => {
+                let text = values.first().map(display_value).unwrap_or_default();
+                self.stderr.push_str(&text);
+                self.stderr.push('\n');
+                Ok(Value::Unit)
+            }
+            "eprint" => {
+                let text = values.first().map(display_value).unwrap_or_default();
+                self.stderr.push_str(&text);
+                Ok(Value::Unit)
+            }
+            "write" => {
+                let text = values.first().map(display_value).unwrap_or_default();
+                self.stdout.push_str(&text);
+                Ok(Value::Unit)
+            }
+            "flush" => {
+                self.flush_live_output();
+                Ok(Value::Unit)
+            }
+            "input" => {
+                let prompt = values.first().map(display_value).unwrap_or_default();
+                self.stdout.push_str(&prompt);
+                self.flush_live_output();
+                match self.read_line_stripped() {
+                    Ok(Some(line)) => Ok(Value::Text(line)),
+                    Ok(None) => Err(Signal::Panic("input: unexpected end of input".into())),
+                    Err(error) => Err(Signal::Panic(format!("input: {error}"))),
+                }
+            }
+            "readLine" => {
+                self.flush_live_output();
+                match self.read_line_stripped() {
+                    Ok(Some(line)) => Ok(some_value(Value::Text(line))),
+                    Ok(None) => Ok(none_value()),
+                    Err(error) => Err(Signal::Panic(format!("readLine: {error}"))),
+                }
+            }
+            "readAll" => {
+                self.flush_live_output();
+                match self.input.read_all() {
+                    Ok(text) => Ok(Value::Text(text)),
+                    Err(error) => Err(Signal::Panic(format!("readAll: {error}"))),
+                }
+            }
+            other => Err(Signal::Panic(format!("unknown std.io function `{other}`"))),
+        }
     }
 
     fn eval_builtin_method(
@@ -1649,6 +1901,52 @@ impl<'a> Interpreter<'a> {
                     .map(|duration| duration.as_millis() as i64)
                     .unwrap_or(0);
                 Some(Ok(Value::Int(millis)))
+            }
+            (Value::Capability(capability), "readLine") if capability == "Stdin" => {
+                self.flush_live_output();
+                Some(match self.read_line_stripped() {
+                    Ok(Some(line)) => Ok(some_value(Value::Text(line))),
+                    Ok(None) => Ok(none_value()),
+                    Err(error) => Err(Signal::Panic(format!("stdin.readLine: {error}"))),
+                })
+            }
+            (Value::Capability(capability), "readAll") if capability == "Stdin" => {
+                self.flush_live_output();
+                Some(match self.input.read_all() {
+                    Ok(text) => Ok(Value::Text(text)),
+                    Err(error) => Err(Signal::Panic(format!("stdin.readAll: {error}"))),
+                })
+            }
+            (Value::Capability(capability), "readText") if capability == "Stdin" => {
+                self.flush_live_output();
+                Some(Ok(match self.input.read_all() {
+                    Ok(text) => ok_value(Value::Text(text)),
+                    Err(error) => err_value(io_error(&error)),
+                }))
+            }
+            (Value::Capability(capability), "write" | "writeLine")
+                if capability == "Stdout" || capability == "Stderr" =>
+            {
+                let text = args.first().map(display_value).unwrap_or_default();
+                let newline = name == "writeLine";
+                if capability == "Stdout" {
+                    self.stdout.push_str(&text);
+                    if newline {
+                        self.stdout.push('\n');
+                    }
+                } else {
+                    self.stderr.push_str(&text);
+                    if newline {
+                        self.stderr.push('\n');
+                    }
+                }
+                Some(Ok(Value::Unit))
+            }
+            (Value::Capability(capability), "flush")
+                if capability == "Stdout" || capability == "Stderr" =>
+            {
+                self.flush_live_output();
+                Some(Ok(Value::Unit))
             }
             (_, "clone") => Some(Ok(original_receiver)),
             _ => None,
@@ -3594,6 +3892,28 @@ impl<'a> JsonParser<'a> {
     }
 }
 
+fn is_io_builtin_name(name: &str) -> bool {
+    matches!(
+        name,
+        "print"
+            | "println"
+            | "writeln"
+            | "writeLine"
+            | "eprintln"
+            | "eprint"
+            | "write"
+            | "flush"
+            | "input"
+            | "readLine"
+            | "readAll"
+    )
+}
+
+fn strip_line_ending(line: &str) -> &str {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
 fn some_value(value: Value) -> Value {
     Value::Enum {
         type_name: "Option".into(),
@@ -3909,6 +4229,27 @@ mod redesign_tests {
             checked.diagnostics
         );
         run(&parsed.program, &checked.types, Vec::new())
+    }
+
+    fn execute_with_stdin(source: &str, stdin: &str) -> RunResult {
+        let parsed = parse_program(source);
+        assert!(
+            !parsed.diagnostics.iter().any(|d| d.is_error()),
+            "parse: {:?}",
+            parsed.diagnostics
+        );
+        let checked = check(&parsed.program);
+        assert!(
+            !checked.diagnostics.iter().any(|d| d.is_error()),
+            "check: {:?}",
+            checked.diagnostics
+        );
+        run_with_stdin(
+            &parsed.program,
+            &checked.types,
+            Vec::new(),
+            stdin.to_string(),
+        )
     }
 
     fn diagnostics(source: &str) -> Vec<String> {
@@ -4517,5 +4858,99 @@ fn main() {
         let result = execute(source);
         assert_eq!(result.exit_code, 0, "{}", result.stderr);
         assert_eq!(result.stdout, "none\n100\n-1\n");
+    }
+
+    #[test]
+    fn std_io_input_prompt_and_output_helpers_work() {
+        let source = r#"
+use std.io
+
+fn main() {
+    let first: Text = input("Name: ")
+    let second: Text = readLine() ?? ""
+    let rest: Text = readAll()
+    print("Hello, {first}!")
+    println("second {second}")
+    writeln("qualified")
+    std.io.write("tail:")
+    eprint("warning")
+    flush()
+}
+"#;
+        let result = execute_with_stdin(source, "Ada\r\nGrace\nleft");
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(
+            result.stdout,
+            "Name: Hello, Ada!\nsecond Grace\nqualified\ntail:"
+        );
+        assert_eq!(result.stderr, "warning");
+    }
+
+    #[test]
+    fn std_io_read_line_returns_none_and_read_all_returns_empty_at_eof() {
+        let source = r#"
+fn main() {
+    match readLine() {
+        .None => print("eof"),
+        .Some(line) => print("line {line}"),
+    }
+    print(readAll().len())
+}
+"#;
+        let result = execute_with_stdin(source, "");
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "eof\n0\n");
+    }
+
+    #[test]
+    fn std_io_input_panics_at_end_of_input() {
+        let source = r#"
+fn main() {
+    let name: Text = input("Name: ")
+    print(name)
+}
+"#;
+        let result = execute_with_stdin(source, "");
+        assert_eq!(result.exit_code, 101);
+        assert!(
+            result.stderr.contains("input: unexpected end of input"),
+            "{}",
+            result.stderr
+        );
+    }
+
+    #[test]
+    fn std_io_stream_capabilities_read_and_write() {
+        let source = r#"
+fn main(stdin: Stdin, stdout: Stdout, stderr: Stderr) {
+    stdout.write("Name: ")
+    let name = stdin.readLine() ?? "world"
+    stdout.writeLine("Hello, {name}!")
+    let rest = stdin.readText()
+    match rest {
+        .Ok(text) => stdout.writeLine("rest {text}"),
+        .Err(error) => stderr.writeLine("failed"),
+    }
+    stderr.writeLine("log")
+}
+"#;
+        let result = execute_with_stdin(source, "Ada\nmore");
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "Name: Hello, Ada!\nrest more\n");
+        assert_eq!(result.stderr, "log\n");
+    }
+
+    #[test]
+    fn std_io_qualified_and_unicode_input() {
+        let source = r#"
+fn main() {
+    let name = std.io.readLine() ?? "none"
+    std.io.write("hi ")
+    std.io.writeLine(name)
+}
+"#;
+        let result = execute_with_stdin(source, "Zoë\n");
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "hi Zoë\n");
     }
 }

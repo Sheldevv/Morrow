@@ -17,12 +17,15 @@
  * `..<` for `..`, and `catch (e)` with a binding. New code uses the new form.
  *)
 
-program        = { item } EOF ;
+program        = { file_attribute } { item } EOF ;
 
 item           = { attribute } visibility? item_kind ;
 
 visibility     = "pub" [ "(" "package" ")" ] ;
 attribute      = "@" path [ "(" [ attr_args ] ")" ] ;
+file_attribute = "@" ident ":" path [ "(" [ attr_args ] ")" ] ;
+(* `@file:name(...)` is valid only before the first item; other qualifiers
+ * are rejected with P0016. *)
 attr_args      = attr_arg { "," attr_arg } ;
 attr_arg       = ident | STRING ;
 path           = ident { "." ident } ;
@@ -155,8 +158,10 @@ type_arg       = type | "'" ident | INT ;   (* const args: integers only *)
 block          = "{" { statement } [ expr ] "}" ;
 block_body     = { statement } [ expr ] ;
 
-statement      = let_stmt | var_stmt | defer_stmt | assign_stmt
-               | region_stmt | scope_stmt | labeled_stmt | expr_stmt | item ;
+statement      = { attribute } ( let_stmt | var_stmt | defer_stmt | assign_stmt
+               | region_stmt | scope_stmt | labeled_stmt | expr_stmt | item ) ;
+(* A statement attribute applies only to that statement. With `{ ... }` it
+ * applies to that block scope. An attributed expression is not a block tail. *)
 
 (* A label is parsed only before a loop. `break 'label` and `continue 'label`
  * use the same label spelling. *)

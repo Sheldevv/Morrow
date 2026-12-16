@@ -13,17 +13,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use morrow_package::semver::{Version, VersionReq};
 use morrow_package::{
-    decode_key_file, encode_key_file, generate_seed, public_key_hex, sign_package_hash,
-    DependencyRepresentation, DependencySpec, PackageManifest, PackageReader, PackageSignature,
-    ProjectType,
+    cache_stem, decode_key_file, encode_key_file, generate_seed, public_key_hex, resolve_request,
+    sign_package_hash, DependencyRepresentation, DependencySpec, PackageId, PackageManifest,
+    PackageReader, PackageSignature, ProjectType,
 };
 
 use crate::ecosystem::{build_project_package, load_manifest, manifest_path, project_root};
 use crate::registry::DependencyLock;
 use crate::registry::{
     archive_sha256, cache_root, forget_login, normalize_registry_url, pick_remote_version,
-    remember_login, resolve_registry, resolve_remote_dependency, token_for, RegistryRef,
-    RemoteRegistry, ResolvedPackage,
+    remember_login, resolve_dir_request, resolve_registry, resolve_remote_dependency_exact,
+    resolve_remote_request, token_for, RegistryRef, RemoteRegistry, ResolvedPackage,
 };
 
 static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -46,13 +46,112 @@ fn option_value(args: &[String], index: &mut usize, flag: &str) -> Result<String
 }
 
 fn parse_name_version(text: &str) -> Result<(String, Option<String>), String> {
-    if let Some((name, version)) = text.split_once('@') {
-        if name.is_empty() || version.is_empty() {
+    let (name, version) = if let Some(rest) = text.strip_prefix('@') {
+        // A qualified identity starts with `@`; a trailing `@VERSION` is the
+        // second `@` in the text.
+        match rest.split_once('@') {
+            Some((name, version)) => (format!("@{name}"), Some(version.to_string())),
+            None => (text.to_string(), None),
+        }
+    } else {
+        match text.split_once('@') {
+            Some((name, version)) => (name.to_string(), Some(version.to_string())),
+            None => (text.to_string(), None),
+        }
+    };
+    if let Some(version) = &version {
+        if version.is_empty() || name == "@" || name.is_empty() {
             return Err(format!("`{text}` is not NAME or NAME@VERSION"));
         }
-        Ok((name.to_string(), Some(version.to_string())))
-    } else {
-        Ok((text.to_string(), None))
+    }
+    PackageId::parse(&name).map_err(|error| error.to_string())?;
+    Ok((name, version))
+}
+
+fn resolve_install_name(
+    root: &Path,
+    name: &str,
+    spec: &DependencySpec,
+    old_lock: &LockFile,
+    registry_flag: Option<&str>,
+    offline: bool,
+) -> Result<String, String> {
+    if spec.path.is_some() || spec.git.is_some() {
+        return Ok(name.to_string());
+    }
+    // A package already locked under an unqualified legacy identity keeps that
+    // identity. Adding an official package with the same short name later must
+    // not silently rewrite the existing dependency.
+    if old_lock.entries.contains_key(name) && !name.starts_with('@') {
+        return Ok(name.to_string());
+    }
+    let registry = resolve_registry(registry_flag, spec.registry.as_deref()).ok_or_else(|| {
+        format!(
+            "dependency `{name}` has no registry configured; use `--registry URL|DIR`, set MORROW_REGISTRY, or run `morrow login --registry URL --token TOKEN`"
+        )
+    })?;
+    match registry {
+        RegistryRef::Dir(directory) => {
+            resolve_dir_request(&directory, name).map(|id| id.canonical())
+        }
+        RegistryRef::Url(url) => {
+            if offline {
+                resolve_request(name, |candidate| {
+                    old_lock.entries.contains_key(candidate)
+                        || root
+                            .join(".morrow/packages")
+                            .join(format!("{}.mpk", cache_stem(candidate)))
+                            .is_file()
+                })
+                .map(|id| id.canonical())
+                .map_err(|error| error.to_string())
+            } else {
+                let remote = RemoteRegistry::new(&url, token_for(&url, None));
+                resolve_remote_request(&remote, name).map(|(id, _)| id.canonical())
+            }
+        }
+    }
+}
+
+/// Resolve the manifest key to operate on for `remove`. An exact manifest key
+/// wins so existing legacy dependencies keep their identity; otherwise an
+/// unqualified request can select a unique canonical dependency key.
+fn resolve_manifest_dependency_key(
+    manifest: &PackageManifest,
+    request: &str,
+) -> Result<String, String> {
+    let id = PackageId::parse(request).map_err(|error| error.to_string())?;
+    let exists = |key: &str| {
+        manifest.dependencies.contains_key(key) || manifest.dev_dependencies.contains_key(key)
+    };
+    if id.is_qualified() {
+        let canonical = id.canonical();
+        if exists(&canonical) {
+            return Ok(canonical);
+        }
+        return Err(format!("`{request}` is not a dependency"));
+    }
+    if exists(id.name()) {
+        return Ok(id.canonical());
+    }
+    let candidates =
+        PackageId::official_candidates(id.name()).map_err(|error| error.to_string())?;
+    let present: Vec<String> = candidates
+        .iter()
+        .map(PackageId::canonical)
+        .filter(|candidate| exists(candidate))
+        .collect();
+    match present.len() {
+        0 => Err(format!("`{request}` is not a dependency")),
+        1 => Ok(present[0].clone()),
+        _ => Err(format!(
+            "`{request}` is ambiguous: both {} are dependencies; pass a fully qualified name",
+            present
+                .iter()
+                .map(|candidate| format!("`{candidate}`"))
+                .collect::<Vec<_>>()
+                .join(" and ")
+        )),
     }
 }
 
@@ -235,9 +334,10 @@ fn resolve_path_dependency(
         bytes
     } else if path.is_dir() {
         let temp = std::env::temp_dir().join(format!(
-            "morrow-path-dep-{}-{}-{name}.mpk",
+            "morrow-path-dep-{}-{}-{}.mpk",
             std::process::id(),
-            TEMP_COUNTER.fetch_add(1, Ordering::SeqCst)
+            TEMP_COUNTER.fetch_add(1, Ordering::SeqCst),
+            cache_stem(name)
         ));
         let built = build_project_package(&path, Some(&temp), false, 0, seen);
         let bytes = match built {
@@ -304,7 +404,8 @@ fn resolve_dependency_for_install(
         .entries
         .get(name)
         .filter(|entry| entry.source == expected_source);
-    let mut resolved = resolve_remote_dependency(root, name, spec, pin, registry_flag, offline)?;
+    let mut resolved =
+        resolve_remote_dependency_exact(root, name, spec, pin, registry_flag, offline)?;
     resolved.source = expected_source;
     Ok(resolved)
 }
@@ -330,7 +431,8 @@ pub(crate) fn fetch_package_bytes(
             )?;
             let signature_path = path.join(format!(
                 "{}-{}.mpk.sig.json",
-                resolved.manifest.package.name, resolved.version
+                cache_stem(&resolved.manifest.package.name),
+                resolved.version
             ));
             let signature = if signature_path.is_file() {
                 let text = std::fs::read_to_string(&signature_path).map_err(|error| {
@@ -355,7 +457,9 @@ pub(crate) fn fetch_package_bytes(
         }
         RegistryRef::Url(url) => {
             let remote = RemoteRegistry::new(url, token_for(url, None));
-            let (bytes, headers) = remote.download(name, version)?;
+            let (id, _) = resolve_remote_request(&remote, name)?;
+            let name = id.canonical();
+            let (bytes, headers) = remote.download(&name, version)?;
             let sha = archive_sha256(&bytes);
             if let Some(header) = headers.get("x-checksum-sha256") {
                 if header != &sha {
@@ -392,7 +496,7 @@ pub(crate) fn fetch_package_bytes(
                 (Some(public_key), Some(signature)) => {
                     let record = PackageSignature {
                         format: morrow_package::SIGNATURE_FORMAT.to_string(),
-                        package: name.to_string(),
+                        package: name.clone(),
                         version: resolved_version.clone(),
                         sha256: sha.clone(),
                         public_key: public_key.clone(),
@@ -468,10 +572,31 @@ pub fn command_install(arguments: &[String]) -> ExitCode {
             all.push((name.clone(), spec.clone(), true));
         }
     }
-    for (name, spec, dev) in all {
+    let mut canonical_sources: BTreeMap<String, String> = BTreeMap::new();
+    for (manifest_key, spec, dev) in all {
+        let canonical = match resolve_install_name(
+            &root,
+            &manifest_key,
+            &spec,
+            &old_lock,
+            registry_flag.as_deref(),
+            offline,
+        ) {
+            Ok(name) => name,
+            Err(error) => return fail("install", error),
+        };
+        if let Some(existing) = canonical_sources.get(&canonical) {
+            return fail(
+                "install",
+                format!(
+                    "dependencies `{existing}` and `{manifest_key}` both resolve to `{canonical}`; keep one spelling"
+                ),
+            );
+        }
+        canonical_sources.insert(canonical.clone(), manifest_key.clone());
         let resolved = match resolve_dependency_for_install(
             &root,
-            &name,
+            &canonical,
             &spec,
             &old_lock,
             registry_flag.as_deref(),
@@ -481,9 +606,11 @@ pub fn command_install(arguments: &[String]) -> ExitCode {
             Ok(resolved) => resolved,
             Err(error) => return fail("install", error),
         };
-        let path = cache.join(format!("{name}.mpk"));
+        let canonical = resolved.manifest.package.name.clone();
+        let stem = cache_stem(&canonical);
+        let path = cache.join(format!("{stem}.mpk"));
         if let Err(error) = std::fs::write(&path, &resolved.bytes) {
-            return fail("install", format!("cannot cache `{name}`: {error}"));
+            return fail("install", format!("cannot cache `{canonical}`: {error}"));
         }
         let reader = match PackageReader::open(&path) {
             Ok(reader) => reader,
@@ -495,13 +622,13 @@ pub fn command_install(arguments: &[String]) -> ExitCode {
         // Shared cache: avoid duplicating the same package across projects.
         let global = cache_root().join("packages");
         if std::fs::create_dir_all(&global).is_ok() {
-            let global_path = global.join(format!("{}-{}.mpk", name, resolved.version));
+            let global_path = global.join(format!("{stem}-{}.mpk", resolved.version));
             if !global_path.exists() {
                 let _ = std::fs::write(&global_path, &resolved.bytes);
             }
         }
         lock.entries.insert(
-            name.clone(),
+            canonical.clone(),
             DependencyLock {
                 version: resolved.version.clone(),
                 sha256: resolved.sha256.clone(),
@@ -510,9 +637,9 @@ pub fn command_install(arguments: &[String]) -> ExitCode {
             },
         );
         if dev {
-            lock.dev.insert(name.clone());
+            lock.dev.insert(canonical.clone());
         }
-        println!("cached `{name}` {}", resolved.version);
+        println!("cached `{canonical}` {}", resolved.version);
     }
     if let Err(error) = write_lockfile(&root, &lock) {
         return fail("install", error);
@@ -641,7 +768,7 @@ pub fn command_add(arguments: &[String]) -> ExitCode {
             },
         )
     } else {
-        let Some(name) = name else {
+        let Some(requested) = name else {
             return usage("add", "need a package name, --path DIR or --git URL");
         };
         let registry_ref = match resolve_registry(registry.as_deref(), None) {
@@ -653,42 +780,53 @@ pub fn command_add(arguments: &[String]) -> ExitCode {
                 )
             }
         };
-        let resolved_version = match (&registry_ref, &version) {
-            (RegistryRef::Url(url), _) => {
+        let (canonical, resolved_version) = match &registry_ref {
+            RegistryRef::Url(url) => {
                 let remote = RemoteRegistry::new(url, token_for(url, None));
-                let detail = match remote.package(&name) {
-                    Ok(detail) => detail,
+                let (id, detail) = match resolve_remote_request(&remote, &requested) {
+                    Ok(value) => value,
                     Err(error) => return fail("add", error),
                 };
-                match pick_remote_version(&detail, &name, version.as_deref(), None) {
-                    Ok(version) => version,
-                    Err(error) => return fail("add", error),
-                }
+                let canonical = id.canonical();
+                let version =
+                    match pick_remote_version(&detail, &canonical, version.as_deref(), None) {
+                        Ok(version) => version,
+                        Err(error) => return fail("add", error),
+                    };
+                (canonical, version)
             }
-            (RegistryRef::Dir(dir), Some(version)) => {
-                let requirement = if version.contains(['^', '~', '=', '>', '<', '*']) {
-                    version.clone()
-                } else {
-                    version.clone()
-                };
-                match crate::registry::find_dir_package(dir, &name, Some(&requirement)) {
-                    Ok(resolved) => resolved.version,
-                    Err(error) => return fail("add", error),
-                }
-            }
-            (RegistryRef::Dir(dir), None) => {
-                match crate::registry::find_dir_package(dir, &name, None) {
-                    Ok(resolved) => resolved.version,
-                    Err(error) => return fail("add", error),
-                }
+            RegistryRef::Dir(dir) => {
+                let resolved =
+                    match crate::registry::find_dir_package(dir, &requested, version.as_deref()) {
+                        Ok(resolved) => resolved,
+                        Err(error) => return fail("add", error),
+                    };
+                (
+                    resolved.manifest.package.name.clone(),
+                    resolved.version.clone(),
+                )
             }
         };
         let stored_version = match version {
             Some(version) => version,
             None => format!("^{resolved_version}"),
         };
+        // Do not silently replace an existing legacy dependency with an
+        // official package that later appeared under the same short name.
+        if canonical != requested
+            && !requested.starts_with('@')
+            && (manifest.dependencies.contains_key(&requested)
+                || manifest.dev_dependencies.contains_key(&requested))
+        {
+            return fail(
+                "add",
+                format!(
+                    "`{requested}` is already a dependency under its legacy unqualified identity; use a fully qualified name or remove it first"
+                ),
+            );
+        }
         (
-            name,
+            canonical,
             DependencySpec {
                 version: Some(stored_version),
                 registry: Some(match &registry_ref {
@@ -748,8 +886,12 @@ pub fn command_remove(arguments: &[String]) -> ExitCode {
         Ok(manifest) => manifest,
         Err(error) => return fail("remove", error),
     };
+    let key = match resolve_manifest_dependency_key(&manifest, &name) {
+        Ok(key) => key,
+        Err(error) => return fail("remove", error),
+    };
     let removed =
-        manifest.remove_dependency(&name, dev) || (!dev && manifest.remove_dependency(&name, true));
+        manifest.remove_dependency(&key, dev) || (!dev && manifest.remove_dependency(&key, true));
     if !removed {
         return fail("remove", format!("`{name}` is not a dependency"));
     }
@@ -759,12 +901,46 @@ pub fn command_remove(arguments: &[String]) -> ExitCode {
     ) {
         return fail("remove", format!("cannot write manifest: {error}"));
     }
-    println!("removed dependency `{name}`");
+    // Update an existing lockfile so the removed dependency (under either the
+    // manifest key or its canonical lock identity) is no longer pinned.
+    let lock_path = root.join("morrow.lock");
+    if lock_path.is_file() {
+        match read_lockfile(&lock_path) {
+            Ok(mut lock) => {
+                let before = lock.entries.len();
+                lock.entries.remove(&key);
+                lock.dev.remove(&key);
+                if !key.starts_with('@') {
+                    if let Ok(id) = PackageId::unqualified(&key) {
+                        if let Ok(candidates) = PackageId::official_candidates(id.name()) {
+                            let present: Vec<String> = candidates
+                                .iter()
+                                .map(PackageId::canonical)
+                                .filter(|candidate| lock.entries.contains_key(candidate))
+                                .collect();
+                            if present.len() == 1 {
+                                lock.entries.remove(&present[0]);
+                                lock.dev.remove(&present[0]);
+                            }
+                        }
+                    }
+                }
+                if lock.entries.len() != before {
+                    if let Err(error) = write_lockfile(&root, &lock) {
+                        return fail("remove", error);
+                    }
+                }
+            }
+            Err(error) => return fail("remove", error),
+        }
+    }
+    println!("removed dependency `{key}`");
     ExitCode::SUCCESS
 }
 
 pub fn command_update(arguments: &[String]) -> ExitCode {
     let mut registry = None;
+    let mut filters: Vec<String> = Vec::new();
     let mut index = 0;
     while index < arguments.len() {
         match arguments[index].as_str() {
@@ -772,7 +948,15 @@ pub fn command_update(arguments: &[String]) -> ExitCode {
                 Ok(value) => registry = Some(value),
                 Err(error) => return usage("update", error),
             },
-            other => return usage("update", format!("unknown option `{other}`")),
+            other if other.starts_with('-') => {
+                return usage("update", format!("unknown option `{other}`"))
+            }
+            value => {
+                if let Err(error) = PackageId::parse(value) {
+                    return usage("update", error.to_string());
+                }
+                filters.push(value.to_string());
+            }
         }
         index += 1;
     }
@@ -784,14 +968,34 @@ pub fn command_update(arguments: &[String]) -> ExitCode {
         Ok(manifest) => manifest,
         Err(error) => return fail("update", error),
     };
-    let mut changed = 0;
-    let mut updates: Vec<(String, DependencySpec, bool, String, String)> = Vec::new();
+    let existing_lock = match read_lockfile(&root.join("morrow.lock")) {
+        Ok(lock) => lock,
+        Err(error) => return fail("update", error),
+    };
+    let mut updates: Vec<(String, String, DependencySpec, bool, String)> = Vec::new();
+    let mut canonical_for_key: BTreeMap<String, String> = BTreeMap::new();
+    let mut filter_matches: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (dev, dependencies) in [
         (false, manifest.dependencies.clone()),
         (true, manifest.dev_dependencies.clone()),
     ] {
         for (name, spec) in dependencies {
             if spec.path.is_some() || spec.git.is_some() {
+                canonical_for_key.insert(name.clone(), name.clone());
+                for filter in &filters {
+                    if filter == &name && PackageId::parse(filter).is_ok_and(|id| id.is_qualified())
+                    {
+                        filter_matches
+                            .entry(filter.clone())
+                            .or_default()
+                            .insert(name.clone());
+                    } else if filter == &name && !filter.starts_with('@') {
+                        filter_matches
+                            .entry(filter.clone())
+                            .or_default()
+                            .insert(name.clone());
+                    }
+                }
                 continue;
             }
             let Some(registry_ref) =
@@ -799,43 +1003,124 @@ pub fn command_update(arguments: &[String]) -> ExitCode {
             else {
                 continue;
             };
-            let resolved_version = match &registry_ref {
+            // A dependency already locked under an unqualified legacy name
+            // keeps that identity; an official package added later must not
+            // silently take it over.
+            let preserve_legacy =
+                !name.starts_with('@') && existing_lock.entries.contains_key(&name);
+            let (canonical, resolved_version) = match &registry_ref {
                 RegistryRef::Dir(dir) => {
-                    match crate::registry::find_dir_package(dir, &name, None) {
-                        Ok(resolved) => resolved.version,
+                    let resolved = if preserve_legacy {
+                        crate::registry::find_dir_package_exact(dir, &name, None)
+                    } else {
+                        crate::registry::find_dir_package(dir, &name, None)
+                    };
+                    match resolved {
+                        Ok(resolved) => (
+                            resolved.manifest.package.name.clone(),
+                            resolved.version.clone(),
+                        ),
                         Err(error) => return fail("update", error),
                     }
                 }
                 RegistryRef::Url(url) => {
                     let remote = RemoteRegistry::new(url, token_for(url, None));
-                    let detail = match remote.package(&name) {
-                        Ok(detail) => detail,
-                        Err(error) => return fail("update", error),
+                    let (canonical, detail) = if preserve_legacy {
+                        (
+                            name.clone(),
+                            match remote.package(&name) {
+                                Ok(detail) => detail,
+                                Err(error) => return fail("update", error),
+                            },
+                        )
+                    } else {
+                        let (id, detail) = match resolve_remote_request(&remote, &name) {
+                            Ok(value) => value,
+                            Err(error) => return fail("update", error),
+                        };
+                        (id.canonical(), detail)
                     };
-                    match pick_remote_version(&detail, &name, None, None) {
-                        Ok(version) => version,
+                    match pick_remote_version(&detail, &canonical, None, None) {
+                        Ok(version) => (canonical, version),
                         Err(error) => return fail("update", error),
                     }
                 }
             };
+            canonical_for_key.insert(name.clone(), canonical.clone());
+            let mut matched = filters.is_empty();
+            for filter in &filters {
+                let hit = if filter.starts_with('@') {
+                    filter == &name || filter == &canonical
+                } else {
+                    filter == &name
+                        || filter == &canonical
+                        || canonical == format!("@morrow/{filter}")
+                        || canonical == format!("@morrowlang/{filter}")
+                };
+                if hit {
+                    matched = true;
+                    filter_matches
+                        .entry(filter.clone())
+                        .or_default()
+                        .insert(canonical.clone());
+                }
+            }
+            if !matched {
+                continue;
+            }
             let mut updated = spec.clone();
             updated.version = Some(format!("^{resolved_version}"));
             updated.registry = Some(match &registry_ref {
                 RegistryRef::Url(url) => url.clone(),
                 RegistryRef::Dir(dir) => dir.to_string_lossy().to_string(),
             });
-            println!("updated `{name}` to {resolved_version}");
-            changed += 1;
-            updates.push((name, updated, dev, resolved_version, String::new()));
+            println!("updated `{canonical}` to {resolved_version}");
+            updates.push((name, canonical, updated, dev, resolved_version));
         }
     }
-    let _ = &updates;
-    if changed == 0 {
+    if !filters.is_empty() {
+        for filter in &filters {
+            match filter_matches.get(filter) {
+                None => return fail("update", format!("`{filter}` is not a dependency")),
+                Some(matches) if matches.len() > 1 => {
+                    return fail(
+                        "update",
+                        format!(
+                            "`{filter}` is ambiguous: matches {}; pass a fully qualified name",
+                            matches
+                                .iter()
+                                .map(|candidate| format!("`{candidate}`"))
+                                .collect::<Vec<_>>()
+                                .join(" and ")
+                        ),
+                    )
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    if updates.is_empty() {
         println!("no registry dependencies to update");
         return ExitCode::SUCCESS;
     }
-    for (name, updated, dev, _, _) in updates {
-        if let Err(error) = manifest.set_dependency(&name, updated, dev) {
+    let mut seen_updated: BTreeMap<String, String> = BTreeMap::new();
+    for (old_name, canonical, _, _, _) in &updates {
+        if let Some(previous) = seen_updated.insert(canonical.clone(), old_name.clone()) {
+            return fail(
+                "update",
+                format!(
+                    "dependencies `{previous}` and `{old_name}` both resolve to `{canonical}`; keep one spelling"
+                ),
+            );
+        }
+    }
+    for (old_name, canonical, updated, dev, _) in updates {
+        canonical_for_key.insert(old_name.clone(), canonical.clone());
+        canonical_for_key.insert(canonical.clone(), canonical.clone());
+        if old_name != canonical {
+            manifest.remove_dependency(&old_name, dev);
+        }
+        if let Err(error) = manifest.set_dependency(&canonical, updated, dev) {
             return fail("update", error);
         }
     }
@@ -845,30 +1130,42 @@ pub fn command_update(arguments: &[String]) -> ExitCode {
     ) {
         return fail("update", format!("cannot write manifest: {error}"));
     }
-    // Drop registry pins that no longer satisfy the new requirements.
+    // Drop registry pins that no longer satisfy the new requirements, and move
+    // respecified dependencies to their canonical lock identities.
     let mut old = match read_lockfile(&root.join("morrow.lock")) {
         Ok(lock) => lock,
         Err(error) => return fail("update", error),
     };
     let before = old.entries.len();
-    old.entries.retain(|name, entry| {
-        let spec = manifest
+    old.entries.retain(|entry_name, entry| {
+        let mut specs = Vec::new();
+        for (key, spec) in manifest
             .dependencies
-            .get(name)
-            .or_else(|| manifest.dev_dependencies.get(name));
-        match spec {
-            Some(spec) if spec.path.is_none() && spec.git.is_none() => spec
-                .version
-                .as_deref()
-                .map(|requirement| {
-                    VersionReq::parse(requirement)
-                        .map(|req| req.matches_str(&entry.version))
-                        .unwrap_or(false)
-                })
-                .unwrap_or(true),
-            Some(_) => true,
-            None => false,
+            .iter()
+            .chain(manifest.dev_dependencies.iter())
+        {
+            let mapped = canonical_for_key
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| key.clone());
+            if key == entry_name || mapped == entry_name.as_str() {
+                specs.push(spec);
+            }
         }
+        specs.into_iter().any(|spec| {
+            if spec.path.is_some() || spec.git.is_some() {
+                true
+            } else {
+                spec.version
+                    .as_deref()
+                    .map(|requirement| {
+                        VersionReq::parse(requirement)
+                            .map(|req| req.matches_str(&entry.version))
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(true)
+            }
+        })
     });
     if old.entries.len() != before || manifest.dependencies.is_empty() {
         if let Err(error) = write_lockfile(&root, &old) {
@@ -1011,7 +1308,8 @@ pub fn command_package_publish(arguments: &[String], command_name: &str) -> Exit
                 .map_err(|error| format!("cannot create registry: {error}"))?;
             let destination = path.join(format!(
                 "{}-{}.mpk",
-                manifest.package.name, manifest.package.version
+                cache_stem(&manifest.package.name),
+                manifest.package.version
             ));
             if destination.exists() {
                 return Err(format!(
@@ -1303,6 +1601,11 @@ pub fn command_info(arguments: &[String]) -> ExitCode {
     match registry {
         RegistryRef::Url(url) => {
             let remote = RemoteRegistry::new(&url, token_for(&url, None));
+            let (id, _) = match resolve_remote_request(&remote, &name) {
+                Ok(value) => value,
+                Err(error) => return fail("pkg info", error),
+            };
+            let name = id.canonical();
             let value = match &version {
                 Some(version) => remote
                     .version(&name, version)
@@ -1329,6 +1632,7 @@ pub fn command_info(arguments: &[String]) -> ExitCode {
                 Ok(resolved) => resolved,
                 Err(error) => return fail("pkg info", error),
             };
+            let name = discovered.manifest.package.name.clone();
             let bytes = if let Some(version) = &version {
                 let mut found = None;
                 if let Ok(entries) = std::fs::read_dir(&directory) {
@@ -1394,7 +1698,7 @@ pub fn command_info(arguments: &[String]) -> ExitCode {
                     "size": bytes.len(),
                     "dependencies": reader.manifest().dependencies,
                     "versions": versions,
-                    "signed": directory.join(format!("{}-{}.mpk.sig.json", info.name, info.version)).is_file(),
+                    "signed": directory.join(format!("{}-{}.mpk.sig.json", cache_stem(&info.name), info.version)).is_file(),
                 });
                 println!(
                     "{}",
@@ -1554,7 +1858,13 @@ pub fn command_download(arguments: &[String]) -> ExitCode {
             Ok(value) => value,
             Err(error) => return fail("pkg download", error),
         };
-    let output = output.unwrap_or_else(|| PathBuf::from(format!("{name}-{resolved_version}.mpk")));
+    let output = output.unwrap_or_else(|| {
+        PathBuf::from(format!(
+            "{}-{}.mpk",
+            cache_stem(&_manifest.package.name),
+            resolved_version
+        ))
+    });
     if let Some(parent) = output.parent() {
         if !parent.as_os_str().is_empty() {
             if let Err(error) = std::fs::create_dir_all(parent) {
@@ -1583,7 +1893,8 @@ pub fn command_download(arguments: &[String]) -> ExitCode {
         }
     }
     println!(
-        "downloaded `{name}` {resolved_version} to `{}` (sha256 {}){}",
+        "downloaded `{}` {resolved_version} to `{}` (sha256 {}){}",
+        _manifest.package.name,
         output.display(),
         archive_sha256(&bytes),
         signature
@@ -1604,14 +1915,38 @@ struct TreeNode {
 }
 
 fn cached_package(root: &Path, name: &str, version: &str) -> Option<PackageReader> {
-    let project = root.join(".morrow/packages").join(format!("{name}.mpk"));
+    let stem = cache_stem(name);
+    let project = root.join(".morrow/packages").join(format!("{stem}.mpk"));
     if let Ok(reader) = PackageReader::open(&project) {
         return Some(reader);
     }
     let global = cache_root()
         .join("packages")
-        .join(format!("{name}-{version}.mpk"));
+        .join(format!("{stem}-{version}.mpk"));
     PackageReader::open(&global).ok()
+}
+
+/// Find the lock key for a manifest dependency spelling. Canonical lock keys win;
+/// legacy unqualified manifest keys also match a unique official namespace entry.
+fn lock_key_for_dependency(lock: &LockFile, name: &str) -> Option<String> {
+    if lock.entries.contains_key(name) {
+        return Some(name.to_string());
+    }
+    let id = PackageId::parse(name).ok()?;
+    if id.is_qualified() {
+        return None;
+    }
+    let candidates = PackageId::official_candidates(id.name()).ok()?;
+    let present: Vec<String> = candidates
+        .iter()
+        .map(PackageId::canonical)
+        .filter(|candidate| lock.entries.contains_key(candidate))
+        .collect();
+    if present.len() == 1 {
+        Some(present[0].clone())
+    } else {
+        None
+    }
 }
 
 fn build_tree(
@@ -1622,7 +1957,8 @@ fn build_tree(
     fallback_version: &str,
     fallback_source: &str,
 ) -> TreeNode {
-    let entry = lock.entries.get(name);
+    let lock_name = lock_key_for_dependency(lock, name).unwrap_or_else(|| name.to_string());
+    let entry = lock.entries.get(&lock_name);
     let version = entry
         .map(|entry| entry.version.clone())
         .unwrap_or_else(|| fallback_version.to_string());
@@ -1630,31 +1966,29 @@ fn build_tree(
         .map(|entry| entry.source.clone())
         .unwrap_or_else(|| fallback_source.to_string());
     let mut node = TreeNode {
-        name: name.to_string(),
+        name: lock_name.clone(),
         version,
         source,
-        dev: lock.dev.contains(name),
+        dev: lock.dev.contains(&lock_name),
         dependencies: Vec::new(),
     };
-    if seen.iter().any(|visited| visited == name) || seen.len() > 32 {
+    if seen.iter().any(|visited| visited == &lock_name) || seen.len() > 32 {
         return node;
     }
-    seen.push(name.to_string());
-    if let Some(reader) = cached_package(root, name, &node.version) {
+    seen.push(lock_name.clone());
+    if let Some(reader) = cached_package(root, &lock_name, &node.version) {
         for (child, spec) in &reader.manifest().dependencies {
-            let child_version = lock
-                .entries
-                .get(child)
+            let child_name = lock_key_for_dependency(lock, child).unwrap_or_else(|| child.clone());
+            let child_entry = lock.entries.get(&child_name);
+            let child_version = child_entry
                 .map(|entry| entry.version.clone())
                 .unwrap_or_else(|| spec.version.clone().unwrap_or_else(|| "*".into()));
-            let child_source = lock
-                .entries
-                .get(child)
+            let child_source = child_entry
                 .map(|entry| entry.source.clone())
                 .unwrap_or_else(|| "unresolved".into());
             node.dependencies.push(build_tree(
                 root,
-                child,
+                &child_name,
                 lock,
                 seen,
                 &child_version,
@@ -1735,14 +2069,15 @@ pub fn command_tree(arguments: &[String]) -> ExitCode {
     };
     let mut seen = Vec::new();
     for (name, spec) in &manifest.dependencies {
+        let lock_key = lock_key_for_dependency(&lock, name).unwrap_or_else(|| name.clone());
         let version = lock
             .entries
-            .get(name)
+            .get(&lock_key)
             .map(|e| e.version.clone())
             .unwrap_or_else(|| spec.version.clone().unwrap_or_else(|| "*".into()));
         tree.dependencies.push(build_tree(
             &root,
-            name,
+            &lock_key,
             &lock,
             &mut seen,
             &version,
@@ -1753,14 +2088,15 @@ pub fn command_tree(arguments: &[String]) -> ExitCode {
         if manifest.dependencies.contains_key(name) {
             continue;
         }
+        let lock_key = lock_key_for_dependency(&lock, name).unwrap_or_else(|| name.clone());
         let version = lock
             .entries
-            .get(name)
+            .get(&lock_key)
             .map(|e| e.version.clone())
             .unwrap_or_else(|| spec.version.clone().unwrap_or_else(|| "*".into()));
         tree.dependencies.push(build_tree(
             &root,
-            name,
+            &lock_key,
             &lock,
             &mut seen,
             &version,

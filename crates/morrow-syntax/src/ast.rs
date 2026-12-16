@@ -16,6 +16,8 @@ pub enum Visibility {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Attribute {
     pub name: String,
+    #[serde(default)]
+    pub qualifier: Option<String>,
     pub args: Vec<String>,
     pub span: Span,
 }
@@ -28,6 +30,10 @@ impl Attribute {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Program {
+    #[serde(default)]
+    pub file_attributes: Vec<Attribute>,
+    #[serde(default)]
+    pub default_leniency: crate::leniency::LeniencyConfig,
     pub items: Vec<Item>,
     pub span: Span,
 }
@@ -73,6 +79,8 @@ pub enum ItemKind {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FnDecl {
+    #[serde(default)]
+    pub attributes: Vec<Attribute>,
     pub name: String,
     pub name_span: Span,
     /// Type parameter names. Generic functions are parsed; the checker reports
@@ -240,6 +248,8 @@ pub enum TypeKind {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Block {
+    #[serde(default)]
+    pub attributes: Vec<Attribute>,
     pub statements: Vec<Stmt>,
     pub tail: Option<Box<Expr>>,
     pub span: Span,
@@ -247,6 +257,8 @@ pub struct Block {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Stmt {
+    #[serde(default)]
+    pub attributes: Vec<Attribute>,
     pub kind: StmtKind,
     pub span: Span,
 }

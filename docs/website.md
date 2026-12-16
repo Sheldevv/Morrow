@@ -22,7 +22,8 @@ search, package pages, accounts, downloads and the playground.
   (or Ctrl+Enter) executes the program in a Web Worker with the WebAssembly
   build of the bytecode VM (the default), the interpreter, or the native C
   generator. Compile errors show rendered diagnostics and `@test` files run as
-  tests. Edits are temporary and last until the tab is reloaded.
+  tests. A **Standard input** box passes text to `std.io` `input`, `readLine`
+  and `readAll`. Edits are temporary and last until the tab is reloaded.
 - **API reference** (`#/docs/reference/api`): generated from doc comments with
   `morrow doc --json`, the same data used for `.mh` headers.
 - **Packages** (`#/packages`): search, filter by kind and owner, and package
@@ -103,7 +104,8 @@ stdout, stderr, exit code, test outcomes and, for the native engine, generated
 C source. The browser bridge is `website/assets/morrow-wasm.js`; the page starts
 it in the Web Worker `website/assets/morrow-worker.js` so a running program does
 not block the page. The worker asks the page to run engine 1 (bytecode VM),
-0 (interpreter) or 2 (native C generator).
+0 (interpreter) or 2 (native C generator) and passes the standard-input box
+through `morrow_run_engine_with_input`.
 
 Build the module and copy it into the site:
 

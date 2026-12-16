@@ -3,9 +3,11 @@
 Status: **normative** for the tier boundaries and the rules; **design sketch** for
 individual APIs, which are not frozen and are marked as such in `morrow doc`.
 
-**Implementation status (v0.3).** The reference toolchain implements a small
+**Implementation status (v0.5).** The reference toolchain implements a small
 but real subset of this chapter: `List`, `Map`, `Text`, `Option`, `Result`,
-`Json`, and the `Fs`, `Args`, `Clock` and `Assets` capabilities. All four
+`Json`, `std.io` (`input`, `readLine`, `readAll`, `write`, `print`, `println`,
+`writeln`, `writeLine`, `eprint`, `eprintln`, `flush`, and the `Stdin`, `Stdout`, `Stderr`
+capabilities), and the `Fs`, `Args`, `Clock` and `Assets` capabilities. All four
 execution models share the same subset, except that the native tier covers only
 the scalar core and refuses the rest with `N001`. Everything else below is a
 design sketch. When this chapter and
@@ -83,7 +85,7 @@ capability as a parameter; none uses a global.
 
 | Module | Contents | Capability |
 |---|---|---|
-| `std.io` | `Reader`, `Writer`, `Buffered`, `Stdout`, `Stderr`, `Stdin` | `Stdout`/`Stderr`/`Stdin` |
+| `std.io` | implemented: `input`, `readLine`, `readAll`, `write`, `print`, `println`, `writeln`, `eprint`, `eprintln`, `flush`, `Stdin`, `Stdout`, `Stderr`; design: `Reader`, `Writer`, `Buffered` | `Stdout`/`Stderr`/`Stdin` |
 | `std.fs` | `File`, `Dir`, `Metadata`, `Path`; `File.readText`, `readAll`, `writeText`, `writeAll`, `open`, `chunks(size)`, `chunkBatches(chunk, maxInFlight)` (bounded streaming), `MappedFile`; `Dir.open`, `createAll`, `entries`, `join`; atomic replace | `Fs` |
 | `std.net` | `TcpListener`, `TcpStream`, `UdpSocket`, `resolve` | `Net` |
 | `std.http` | `Client` (pooling, TLS, redirects, timeouts), `Server` primitives (routing is a package) | `Net` + a `Tls` config |

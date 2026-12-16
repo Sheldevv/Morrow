@@ -1,0 +1,7 @@
+use std.io
+
+fn main() {
+    write("What's your name? ")
+    let name: Text = readLine() ?? "world"
+    print("Hello, {name}!")
+}
