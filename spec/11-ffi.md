@@ -133,6 +133,25 @@ A C struct containing pointers is not `mobile` and not `shareable`; the binding
 generator marks it. Passing it across a task boundary requires `unsafe` and a
 documented external synchronisation argument.
 
+### C-layout product types
+
+`@cstruct("Vector2")` and `extern c type Vector2 = { x: Float, y: Float }` mark
+a product type as C-layout intent. Both imply `@struct`; `@struct` together
+with either is redundant (`P0025`). Fields must be `Int`, `Float`, `Bool`,
+`Char` or a nested `@cstruct` type (`T016`), in declaration order.
+
+The reference toolchain checks these declarations and keeps value semantics,
+but calling C is **not implemented** and the native direct backend refuses
+product types with `N001`. Therefore no padding, alignment, `sizeof` or ABI
+offset is emitted yet. Generated headers and C calls remain design-only; the
+supported foreign declaration path today is `.mh` / C-header parsing for
+dependency libraries (see `docs/libraries.md`).
+
+Custom conversion hooks are an unresolved design. With no inheritance,
+`override` has no meaning and is not a keyword; a future hook would be an
+explicit named declaration, not an override. No implicit conversion is added
+by `@struct` or `@cstruct`.
+
 ## 11.3 C++
 
 C++ interop is deliberately not automatic. There is no stable ABI, templates

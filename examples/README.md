@@ -34,6 +34,7 @@ cargo build
 | [maps.morrow](maps.morrow) | map literals, lookup, sorted iteration |
 | [nested.morrow](nested.morrow) | nested data |
 | [models.morrow](models.morrow) | one program on all four execution models |
+| [language-expansion.morrow](language-expansion.morrow) | `Number`, `alias`, class styles, `@struct`/`@cstruct` and capitalization-free concise types |
 
 ## Control flow and functions
 
@@ -97,6 +98,7 @@ These 26 programs match the sections of [the code examples chapter](../spec/17-e
 
 | Project | Shows |
 |---|---|
+| [oop/](oop/README.md) | project, file and hybrid OOP modes; packages, aliases, selections, globs, a library consumer, a large project and a mixed codebase |
 | [ecosystem/](ecosystem/README.md) | an application that packages and documents |
 | [morrow-library/](morrow-library/README.md) | a library package with a header and docs |
 | [c-library/](c-library/README.md) | a C library packaged as a native library |

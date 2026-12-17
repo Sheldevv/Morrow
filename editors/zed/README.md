@@ -5,8 +5,10 @@ language server for `.morrow` files.
 
 The extension starts `morrow lsp` from the `morrow` toolchain. The server
 provides diagnostics, completion, hover, signature help, inlay hints,
-go-to-definition, document symbols, and semantic tokens. The tree-sitter
-grammar provides highlighting, brackets, indentation, and the outline.
+go-to-definition, document symbols, and semantic tokens. It reads `morrow.toml`
+and loads project dependencies for `use`, so imported libraries complete, hover
+and type-check. The tree-sitter grammar provides highlighting, brackets,
+indentation, and the outline.
 
 ## Requirements
 
@@ -21,7 +23,7 @@ Every Morrow release publishes `morrow-zed-<version>.tar.gz` and
 `morrow-zed-<version>.json`. These are the packaged extension archive and
 manifest produced by Zed's official `zed-extension` CLI for the Zed extension
 registry. They contain the compiled extension, the compiled grammar, the
-language configuration and the queries. The archive requires version `0.5.1`.
+language configuration and the queries. The archive requires version `0.5.2`.
 
 ## Install as a dev extension
 
@@ -176,6 +178,19 @@ To combine them with the grammar's highlighting, add this to
   "semantic_tokens": "combined"
 }
 ```
+
+## Honest limits
+
+- The tree-sitter grammar emits `/** ... */` as one `doc_block_comment` node,
+  so Zed colors the whole block as documentation but does not separately
+  highlight inner JSDoc tags, `{Type}` annotations or parameter names yet.
+  VS Code does.
+- The language server checks the open file plus direct dependency modules from
+  `morrow.toml`. Go-to-definition does not jump into imported packages, and
+  bytecode or native `morrow build` rejects library imports; use `morrow run`
+  or `morrow test`.
+- C header declarations provide types, docs, completion and parameters, but
+  calling a C function in the interpreter panics until native FFI exists.
 
 ## Develop
 

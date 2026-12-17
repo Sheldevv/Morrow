@@ -104,7 +104,7 @@ pub fn camera2D(offset: Vector2, target: Vector2) -> Camera2D {
     return result
 }
 
-extend Vector2 {
+pub extend Vector2 {
     /**
      * Adds another vector.
      * @param {Vector2} other - Vector to add.
@@ -142,7 +142,7 @@ extend Vector2 {
     }
 }
 
-extend Rectangle {
+pub extend Rectangle {
     /**
      * Returns true when a point lies inside or on the edge of the rectangle.
      * @param {Vector2} point - Point to test.

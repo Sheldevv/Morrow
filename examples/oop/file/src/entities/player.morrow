@@ -1,0 +1,6 @@
+pub type Player = {
+    pub name: Text,
+    pub health: Int
+}
+
+pub fn playerLabel(player: view Player) -> Text = player.name

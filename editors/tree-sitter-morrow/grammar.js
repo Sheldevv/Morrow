@@ -52,6 +52,7 @@ module.exports = grammar({
 
   conflicts: ($) => [
     [$.record_type, $.map_type],
+    [$.field_name, $.path_type],
     [$.block, $.object_literal],
     [$.block, $.object_body],
     [$._expression, $.struct_literal],
@@ -64,12 +65,22 @@ module.exports = grammar({
     [$.primary_expression, $.place_expression],
     [$.primary_expression, $.struct_literal],
     [$.throws_clause],
+    [$.extern_block, $.extern_c_type_declaration],
+    [$.class_field, $.constructor_declaration],
+    [$.class_declaration],
+    [$.function_declaration, $.function_signature],
   ],
 
   rules: {
-    source_file: ($) => seq(optional($.shebang), repeat($._item)),
+    source_file: ($) =>
+      seq(optional($.shebang), optional($.package_declaration), repeat($._item)),
 
     shebang: (_) => token(/#![^\n]*/),
+
+    package_declaration: ($) =>
+      seq('package', field('path', $.package_path)),
+
+    package_path: ($) => prec.left(seq($.identifier, repeat(seq('.', $.identifier)))),
 
     // ---------------------------------------------------------------- items
 
@@ -77,6 +88,9 @@ module.exports = grammar({
       choice(
         $.function_declaration,
         $.type_declaration,
+        $.alias_declaration,
+        $.class_declaration,
+        $.extern_c_type_declaration,
         $.const_declaration,
         $.enum_declaration,
         $.extend_declaration,
@@ -90,6 +104,7 @@ module.exports = grammar({
     attribute: ($) =>
       seq(
         '@',
+        optional(seq(field('qualifier', $.identifier), ':')),
         field('name', $.identifier),
         optional(seq('(', commaSep($.attribute_argument), ')')),
       ),
@@ -224,6 +239,77 @@ module.exports = grammar({
         ),
       ),
 
+    alias_declaration: ($) =>
+      seq(
+        repeat($.attribute),
+        optional($.visibility),
+        'alias',
+        field('name', $.identifier),
+        optional($.type_parameters),
+        '=',
+        field('underlying', $.type),
+      ),
+
+    class_declaration: ($) =>
+      seq(
+        repeat($.attribute),
+        optional($.visibility),
+        optional('data'),
+        'class',
+        field('name', $.identifier),
+        optional($.type_parameters),
+        optional(field('parameters', $.parameters)),
+        optional(
+          seq(
+            '{',
+            repeat(
+              choice(
+                $.constructor_declaration,
+                $.init_block,
+                $.function_declaration,
+                $.function_signature,
+                $.class_field,
+              ),
+            ),
+            '}',
+          ),
+        ),
+      ),
+
+    class_field: ($) => $.record_field,
+
+    constructor_declaration: ($) =>
+      seq(
+        repeat($.attribute),
+        optional($.visibility),
+        'constructor',
+        field('parameters', $.parameters),
+        $.block,
+      ),
+
+    init_block: ($) =>
+      seq(
+        repeat($.attribute),
+        'init',
+        $.block,
+      ),
+
+    extern_c_type_declaration: ($) =>
+      seq(
+        repeat($.attribute),
+        optional($.visibility),
+        'extern',
+        choice('c', $.string),
+        'type',
+        field('name', $.identifier),
+        optional($.type_parameters),
+        '=',
+        choice(
+          field('body', $.record_type),
+          field('underlying', $.type),
+        ),
+      ),
+
     record_type: ($) =>
       seq('{', optional(seq(newlineSep($.record_field), optional(','))), '}'),
 
@@ -240,7 +326,7 @@ module.exports = grammar({
         ),
       ),
 
-    field_name: (_) => /[_\p{Ll}][_\p{L}\p{Nd}]*/u,
+    field_name: ($) => alias($.identifier, $.field_name),
 
     enum_declaration: ($) =>
       seq(
@@ -319,7 +405,7 @@ module.exports = grammar({
     use_declaration: ($) =>
       seq(
         optional($.visibility),
-        'use',
+        choice('use', 'import'),
         field('path', $.use_path),
         optional(seq('as', field('alias', $.identifier))),
       ),
@@ -329,12 +415,22 @@ module.exports = grammar({
         seq(
           $.identifier,
           repeat(seq('.', $.identifier)),
-          optional(seq('.', '{', commaSep($.use_item), '}')),
+          optional(
+            choice(
+              seq('.', '*'),
+              seq('.', '{', commaSep($.use_item), '}', optional(seq('.', '*'))),
+            ),
+          ),
         ),
       ),
 
     use_item: ($) =>
-      seq(field('name', $.identifier), optional(seq('as', field('alias', $.identifier)))),
+      seq(
+        field('name', $.identifier),
+        repeat(seq('.', field('name', $.identifier))),
+        optional(seq('.', '*')),
+        optional(seq('as', field('alias', $.identifier))),
+      ),
 
     extern_block: ($) =>
       seq(

@@ -375,7 +375,7 @@ dependencies = [
 
 [[package]]
 name = "morrow-bytecode"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "bincode",
  "morrow-diagnostics",
@@ -386,7 +386,7 @@ dependencies = [
 
 [[package]]
 name = "morrow-cli"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "morrow-bytecode",
  "morrow-diagnostics",
@@ -406,14 +406,14 @@ dependencies = [
 
 [[package]]
 name = "morrow-diagnostics"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "morrow-interpreter"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "morrow-diagnostics",
  "morrow-semantics",
@@ -422,16 +422,20 @@ dependencies = [
 
 [[package]]
 name = "morrow-lsp"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "morrow-diagnostics",
+ "morrow-package",
  "morrow-semantics",
  "morrow-syntax",
+ "serde_json",
+ "toml",
+ "ureq",
 ]
 
 [[package]]
 name = "morrow-native"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "morrow-diagnostics",
  "morrow-semantics",
@@ -441,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "morrow-package"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "ed25519-dalek",
  "flate2",
@@ -456,7 +460,7 @@ dependencies = [
 
 [[package]]
 name = "morrow-registry"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "getrandom 0.2.17",
  "morrow-package",
@@ -469,7 +473,7 @@ dependencies = [
 
 [[package]]
 name = "morrow-semantics"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "morrow-diagnostics",
  "morrow-syntax",
@@ -478,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "morrow-syntax"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "morrow-diagnostics",
  "serde",
@@ -486,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "morrow-vm"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "morrow-bytecode",
  "morrow-interpreter",
@@ -496,7 +500,7 @@ dependencies = [
 
 [[package]]
 name = "morrow-wasm"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "morrow-bytecode",
  "morrow-diagnostics",

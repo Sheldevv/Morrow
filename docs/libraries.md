@@ -31,10 +31,14 @@ builds them with checked bytecode, headers and docs. `raylib` bundles the real
 raylib 6.2 headers and native libraries for Linux, macOS and Windows with a
 generated Morrow binding header and docs.
 
-The reference compiler cannot import library packages yet, and Morrow cannot
-call C yet. `morrow-gfx` and `morrow-gui` do not have native window or GPU
-backends. These packages are complete distribution artifacts for the registry;
-their README files state the same limits.
+Morrow programs import project dependencies with `use` in `morrow check`,
+`morrow run`, `morrow test` and `morrow lsp`. The loader reads Morrow source,
+`.mh` headers and C header declarations, so imported functions, types,
+constants, docs and parameter names reach the checker, interpreter and language
+server. Bytecode and native `morrow build` do not link library imports yet, and
+Morrow cannot call C yet. `morrow-gfx` and `morrow-gui` do not have native
+window or GPU backends. These packages are also complete distribution artifacts
+for the registry; their README files state the same limits.
 
 ## A Morrow library
 
@@ -77,12 +81,50 @@ type that contradicts the signature produces warning `D001`.
 `morrow package` does not include the source of a library. The header and the
 `docs/` entry carry the public surface.
 
-### Current limit
+### Importing a library
 
-The compiler cannot import a library package. There is no source module system,
-and `.mh` headers are not read by the checker. A library package is a
-reproducible distribution artifact with headers and documentation today;
-linking it into another program is future work.
+`morrow check`, `morrow run` and `morrow test` read `morrow.toml` and load
+dependencies for `use`. Path directories and `.mpk` files, project cache
+(`.morrow/packages`) and shared cache packages, and registry packages
+downloaded on demand are supported; git dependencies must be installed into
+the cache first.
+
+```toml
+[dependencies]
+geometry = { path = "../morrow-library" }
+raylib = { path = "../libraries/raylib" }
+```
+
+```morrow
+use geometry          // Rect, wider, countValid have no prefix
+use raylib as rl      // rl.InitWindow, rl.Vector2, rl.LIGHTGRAY
+
+fn main() {
+    let r: Rect = { width: 4, height: 5 }
+    print(r.area())   // public extend methods work on imported types
+}
+```
+
+`use NAME` exposes the module's public functions, types, enums, constants,
+variant paths and public `extend` methods without a prefix. `use NAME as alias`
+exposes them only through `alias.Name`. The API surface is built from Morrow
+source (`src/lib.morrow`), a generated `.mh` header, or C header declarations.
+For a C header the loader reads typedef structs and unions, enums, `#define`
+constants, function prototypes, parameters and attached comments. Function
+bodies are not translated.
+
+Project source files use the same import syntax: logical `package` declarations
+in `project`/`hybrid` modes, explicit file imports in `file` mode, selected
+declarations, namespace aliases, brace groups and `*` globs. See
+[modules.md](modules.md) for the three OOP organization modes and the exact
+resolution rules.
+
+Limits: bytecode and native `morrow build` reject library imports and multi-file
+project builds with an explicit message; use `morrow run`, `morrow test` or
+`morrow check`. Transitive dependencies are not loaded, `morrow package`
+packages a single `src/lib.morrow` today, and go-to-definition jumps to project
+source files and project package members, not into dependency archives or C
+headers.
 
 ## A C library
 
@@ -114,9 +156,12 @@ header. A consumer must select the directory for its own platform.
 ### Current limit
 
 Morrow cannot call C yet. There is no `extern` block and no binding generator,
-so a native-library package is a distribution artifact. The C library itself
-is real and its test runs with `cc`. See
-[spec/11](../spec/11-ffi.md#119-packaged-c-libraries).
+so C functions do not execute. The checker, interpreter and language server do
+read the C header declarations of a dependency: structs, constants, function
+signatures, parameters and attached comments type-check and complete after
+`use`. Calling a C function in the interpreter panics with an explicit message
+until native FFI exists. The C library itself is real and its test runs with
+`cc`. See [spec/11](../spec/11-ffi.md#119-packaged-c-libraries).
 
 ## Dependencies
 
@@ -144,8 +189,9 @@ path = "../geometry"
 representation = "nested"      # or "extracted"
 ```
 
-Transitive dependencies are not installed automatically yet. `morrow vm
-app.mpk` runs an application package; it does not link libraries.
+Transitive dependencies are not installed automatically yet and are not loaded
+by `use`. `morrow vm app.mpk` runs an application package; it does not link
+libraries.
 
 ## Registries and signatures
 

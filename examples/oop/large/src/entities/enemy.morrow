@@ -1,0 +1,8 @@
+package game.entities
+
+pub type Enemy = {
+    pub name: Text,
+    pub damage: Int
+}
+
+pub fn createEnemy(name: Text) -> Enemy = Enemy { name: name, damage: 12 }

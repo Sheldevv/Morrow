@@ -34,6 +34,20 @@ type Rectangle = { x: Float, y: Float, width: Float, height: Float }
 
 An axis-aligned rectangle matching raylib's `Rectangle` layout.
 
+## Rectangle.contains
+
+```morrow
+fn Rectangle.contains(self: view Rectangle, point: Vector2) -> Bool
+```
+
+Returns true when a point lies inside or on the edge of the rectangle.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `point` | `Vector2` | Point to test. |
+
+**Returns:** {Bool} Whether the point is inside.
+
 ## Vector2
 
 ```morrow
@@ -41,6 +55,62 @@ type Vector2 = { x: Float, y: Float }
 ```
 
 A 2D vector matching raylib's `Vector2` layout.
+
+## Vector2.add
+
+```morrow
+fn Vector2.add(self: view Vector2, other: Vector2) -> Vector2
+```
+
+Adds another vector.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `other` | `Vector2` | Vector to add. |
+
+**Returns:** {Vector2} The component-wise sum.
+
+## Vector2.dot
+
+```morrow
+fn Vector2.dot(self: view Vector2, other: Vector2) -> Float
+```
+
+Returns the dot product with another vector.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `other` | `Vector2` | Other vector. |
+
+**Returns:** {Float} The dot product.
+
+## Vector2.scale
+
+```morrow
+fn Vector2.scale(self: view Vector2, factor: Float) -> Vector2
+```
+
+Multiplies both components by a scalar.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `factor` | `Float` | Scalar factor. |
+
+**Returns:** {Vector2} The scaled vector.
+
+## Vector2.sub
+
+```morrow
+fn Vector2.sub(self: view Vector2, other: Vector2) -> Vector2
+```
+
+Subtracts another vector.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `other` | `Vector2` | Vector to subtract. |
+
+**Returns:** {Vector2} The component-wise difference.
 
 ## camera2D
 

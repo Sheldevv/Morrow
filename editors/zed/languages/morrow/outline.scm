@@ -7,6 +7,17 @@
 (type_declaration
   name: (identifier) @name) @item
 
+(alias_declaration
+  name: (identifier) @name) @item
+
+(class_declaration
+  name: (identifier) @name) @item
+
+(extern_c_type_declaration
+  name: (identifier) @name) @item
+
+(constructor_declaration) @item
+
 (enum_declaration
   name: (identifier) @name) @item
 
@@ -27,6 +38,9 @@
 
 (record_field
   name: (field_name) @name) @item
+
+(package_declaration
+  path: (package_path (identifier) @name)) @item
 
 (use_declaration
   path: (use_path (identifier) @name)) @item

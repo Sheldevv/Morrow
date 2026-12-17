@@ -1,0 +1,6 @@
+package game.systems
+
+import game.entities.Player
+import game.entities.Enemy
+
+pub fn fight(player: view Player, enemy: view Enemy) -> Int = player.health - enemy.damage

@@ -31,10 +31,13 @@
 ; ------------------------------------------------------------------- keywords
 
 [
+  "alias"
   "as"
   "break"
   "catch"
+  "class"
   "comptime"
+  "constructor"
   "const"
   "continue"
   "defer"
@@ -42,13 +45,16 @@
   "dyn"
   "else"
   "ensures"
+  "data"
   "enum"
   "extend"
   "extern"
   "fn"
   "for"
   "if"
+  "import"
   "in"
+  "init"
   "let"
   "loop"
   "map"
@@ -195,6 +201,9 @@
   (#eq? @variable.builtin "self"))
 
 ; ------------------------------------------------------------------- modules
+
+(package_declaration
+  path: (package_path (identifier) @module))
 
 (use_declaration
   path: (use_path (identifier) @module))

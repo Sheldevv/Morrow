@@ -15,6 +15,7 @@ pub mod identity;
 mod manifest;
 pub mod semver;
 mod signature;
+pub mod surface;
 
 pub use container::{
     data_offsets, entry_count_without_manifest, format_version, hex, is_compressed_extension,
@@ -38,6 +39,10 @@ pub use manifest::{
 pub use signature::{
     decode_key_file, encode_key_file, generate_seed, public_key_hex, sign_package_hash,
     verify_package_signature, PackageSignature, KEY_FILE_HEADER, SIGNATURE_FORMAT,
+};
+pub use surface::{
+    c_headers_source, import_name, mh_source, surface_from_directory, surface_from_package,
+    PackageSurface,
 };
 
 #[cfg(test)]

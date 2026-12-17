@@ -3,7 +3,7 @@
 
 Checks:
   1. Every ```morrow code block is free of constructs the language rejects
-     (&mut, impl, async/await, String, Vec, ::, semicolons, attributes).
+     (&mut, impl, async/await, Vec, ::, semicolons, attributes).
   2. Delimiters are balanced in every morrow block (strings/comments removed).
   3. Every relative markdown link resolves to a file, and every #anchor resolves
      to a heading slug (GitHub-compatible).
@@ -32,14 +32,10 @@ MD_FILES = [
 FORBIDDEN = [
     (r"&mut\b", "&mut is not Morrow syntax; use `mut T`"),
     (r"\bimpl\b", "`impl` is not Morrow syntax; use `extend`"),
-    (r"\bpub\s+struct\b", "no `struct` keyword; use `type X = { .. }`"),
-    (r"\bstruct\b", "no `struct` keyword; use `type X = { .. }`"),
-    (r"\bString\b", "use `Text`, not `String`"),
     (r"\bVec\s*<", "use `List<T>`, not `Vec<T>`"),
     (r"::", "no `::`; use `.` for paths and omit type args at call sites"),
     (r"\basync\b", "no async keyword; suspension is an effect"),
     (r"\bawait\b", "no await keyword; suspension is an effect"),
-    (r"\bclass\b", "no class keyword; use type + trait"),
     (r"\bnull\b", "no null; use Option<T>"),
     (r"println!", "no macro syntax; use print/println"),
     (r"#\[", "no Rust-style attributes; use @name"),

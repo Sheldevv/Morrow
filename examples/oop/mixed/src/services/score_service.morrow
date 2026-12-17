@@ -1,0 +1,5 @@
+package app.services
+
+import app.model as model
+
+pub fn boost(score: view model.Score) -> Int = score.doubled() + 1

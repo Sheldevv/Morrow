@@ -38,7 +38,8 @@ sets a hard budget for each:
 
 ```text
 Type ::= Int | UInt | i8..i128 | u8..u128 | isize | usize
-              | Float | f32 | f64 | Bool | Char | Text | Unit | Json | Never
+              | Float | f32 | f64 | Number
+              | Bool | Char | Text | Unit | Json | Never
        | [T; N] | T[N]               fixed array
        | T[]                         dynamic array, same as List<T>
        | List<T> | Map<K, V>         generic collections
@@ -62,6 +63,7 @@ Primitive representations are fixed by the specification:
 | `UInt` | `u64` on every target | |
 | `iN`/`uN` | two's complement, exact width | Overflow is *checked*, see [04 §4.6](04-errors.md#45-panic-bugs-not-failures) |
 | `Float` | IEEE-754 binary64 | `f32` binary32; `Float16` in the GPU and SIMD modules |
+| `Number` | tagged runtime value: `Int` (i64) or `Float` (binary64) | Not a synonym for `Double`; interoperation does not depend on leniency |
 | `Char` | 32-bit Unicode scalar value | Cannot hold a surrogate |
 | `Text` | `{ ptr: Ptr<u8>, len: usize, cap: usize }` (COW is the target; the interpreter copies) | UTF-8, immutable API |
 | `Unit` | zero size | The type of `()` and of statements |
@@ -102,14 +104,63 @@ A record type is only written as the body of `type Name = { ... }`. Inline
 record types in signatures (`fn f() -> { x: Int }`) are not v0.3 syntax. Braces
 in a signature are a map type, not a record type.
 
-Both forms use braces, so the parser disambiguates after `type Name =`: a body
-whose first field is lowerCamel (`value`, `title`) is a record, and a body whose
-first entry looks like a type (`Text`, `Int[]`, `{...}`) is a map alias. A
-record whose first field would start with an upper-case letter must be renamed;
-this is the price of keeping one-field records such as
-`type Counter = { value: Int }` valid. `{K: V}` in any type position, including
-after `type Name =`, is always `Map<K, V>` and never a record. See
-`DECISIONS.md` D26.
+Both forms use braces, so the parser disambiguates after `type Name =` without
+consulting capitalisation. A braced body is a record when the first entry's
+name is not a known type name. It is the concise map type when the first entry
+begins with a known type name: a built-in type, or a type, class, enum or alias
+declared in the file. Thus `type Counter = { value: Int }` is a record,
+`type Pair = { Name: Int, Count: Int }` is also a record, and
+`type Index = {Text: Int[]}` is a map alias. `alias Name = {K: V}` is always a
+map type. `{K: V}` in any other type position is always `Map<K, V>` and never a
+record. See `DECISIONS.md` D26 and `docs/types-and-classes.md`.
+
+### Number and numeric interoperability
+
+`Number` is a first-class built-in numeric type. Its run-time value is either
+an `Int` or a `Float`; an integer is never forced into binary64 by storing it
+as a `Number`.
+
+- `Int`, `Float` and `Double` convert to `Number` implicitly in every leniency
+  profile, including `strict`. A `Number` narrows to `Int` or `Float` only by
+  an explicit `as` cast.
+- `Number` is a valid element, field, parameter, return and type-argument
+  type. `List<Number>`, `Number[]`, `Number[N]`, `{Text: Number}`, `Number?`
+  and `Result<Number, E>` accept `Int` and `Float` elements. Generic type
+  arguments remain invariant: `List<Int>` is not a `List<Number>`.
+- Arithmetic with two `Int` operands yields `Int` and keeps integer division
+  and remainder. Two `Float` operands yield `Float`. When either operand is a
+  float and the pair is accepted through a `Number` annotation, the `Int`
+  operand is converted to binary64 and the result is `Float`. A `Number`
+  operation whose runtime operands are both `Int` yields an `Int`; otherwise
+  it promotes to binary64 and yields a `Float`.
+- `Int` to binary64 conversion can lose precision above 2^53. Mixed and
+  `Number` comparisons compare as binary64 when either side is a float.
+  Integer division by zero and signed overflow still panic; floating-point
+  arithmetic follows IEEE-754.
+- `as Int` truncates a float-backed `Number` toward zero and keeps an
+  integer-backed one. `as Float` or `as Double` converts an integer-backed
+  value to binary64. `as Number` is the identity on `Int` or `Float`.
+- `[1, 2.5]` with no expected type infers `List<Number>`; a typed numeric
+  collection accepts both representations. Printed and encoded JSON numbers
+  keep their underlying representation.
+- The interpreter, bytecode VM, fused executables and WebAssembly use the same
+  evaluator and agree. The native direct backend does not implement `Number`
+  and refuses such a program with `N001`.
+
+### Type aliases
+
+`alias Name = Type` and `type Name = Type` both declare a transparent alias.
+An alias is identical to its target type for checking, construction, pattern
+matching, printing and layout; it creates no nominal type. Aliases may name
+primitives, records, enums, distinct types, arrays, maps, optionals, tuples,
+function types, generic instances and other aliases.
+
+Alias chains resolve on demand in any declaration order. A circular chain
+reports `T015` and prints the cycle. `Decimal` is reserved as a diagnostic
+name: using it as a built-in type reports `T017` because Morrow has no decimal
+arithmetic. Built-in aliases are `String` = `Text`, `Integer` = `Int`,
+`Boolean` = `Bool` and `Double` = `Float`. A user may still declare
+`alias Decimal = Double`, which means binary64.
 
 ### Arrays, slices, tuples
 

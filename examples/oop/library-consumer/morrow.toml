@@ -1,0 +1,11 @@
+[package]
+name = "geometry-app"
+version = "0.1.0"
+kind = "application"
+description = "Application that imports the geometry library example."
+
+[language]
+oop_mode = "hybrid"
+
+[dependencies.geometry]
+path = "../library"

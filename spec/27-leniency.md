@@ -7,6 +7,11 @@ are in [02 §2.10](02-types.md#210-leniency-profiles-and-conversions) and
 the design, the exact scope model, each conversion, error isolation, diagnostics
 and the limits. The practical guide is [`docs/leniency.md`](../docs/leniency.md).
 
+`Number` interoperability with `Int`, `Float` and `Double` is a type-system
+rule, not a leniency profile: it works in `strict` and is never widened or
+weakened by a profile. `Number` narrowing still needs an explicit cast.
+
+
 ## 27.1 Why leniency exists
 
 Morrow is strictly typed by default. `Int` does not become `Float`, a `Char`

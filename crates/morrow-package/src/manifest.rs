@@ -280,6 +280,7 @@ impl PackageManifest {
             })
             .unwrap_or_default();
         parse_syntax_config(&raw)?;
+        parse_oop_mode(&raw)?;
         Ok(PackageManifest {
             package,
             dependencies,
@@ -317,6 +318,12 @@ impl PackageManifest {
     /// Parse and validate `[syntax]` and `[syntax.rules]` from the manifest.
     pub fn syntax_config(&self) -> Result<morrow_syntax::LeniencyConfig, PackageError> {
         parse_syntax_config(&self.raw)
+    }
+
+    /// Parse the project OOP organization mode from `[language] oop_mode`.
+    /// Defaults to `hybrid`; accepts `project`, `file` and `hybrid`.
+    pub fn oop_mode(&self) -> Result<morrow_syntax::OopMode, PackageError> {
+        parse_oop_mode(&self.raw)
     }
 
     /// The project's pinned toolchain reference from `[toolchain] use = "..."`.
@@ -364,6 +371,7 @@ impl PackageManifest {
     pub fn to_toml_string(&self) -> Result<String, PackageError> {
         // Start from the original document so custom sections survive a
         // dependency edit. Known fields are refreshed from the typed view.
+        // `[language] oop_mode` lives in `raw` and is preserved verbatim.
         let mut root = match &self.raw {
             toml::Value::Table(table) => table.clone(),
             _ => toml::map::Map::new(),
@@ -628,6 +636,33 @@ pub fn validate_name(name: &str) -> Result<(), PackageError> {
     crate::identity::validate_package_id(name)
         .map(|_| ())
         .map_err(|error| PackageError::Invalid(error.to_string()))
+}
+
+fn parse_oop_mode(raw: &toml::Value) -> Result<morrow_syntax::OopMode, PackageError> {
+    let Some(language) = raw.get("language") else {
+        return Ok(morrow_syntax::OopMode::default());
+    };
+    let table = language
+        .as_table()
+        .ok_or_else(|| PackageError::Invalid("`[language]` must be a table".into()))?;
+    for key in table.keys() {
+        if key != "oop_mode" {
+            return Err(PackageError::Invalid(format!(
+                "unknown `[language]` setting `{key}`; use oop_mode"
+            )));
+        }
+    }
+    let Some(value) = table.get("oop_mode") else {
+        return Ok(morrow_syntax::OopMode::default());
+    };
+    let text = value
+        .as_str()
+        .ok_or_else(|| PackageError::Invalid("`language.oop_mode` must be a string".into()))?;
+    morrow_syntax::OopMode::parse(text).ok_or_else(|| {
+        PackageError::Invalid(format!(
+            "unknown `language.oop_mode` value `{text}`; use \"project\", \"file\" or \"hybrid\""
+        ))
+    })
 }
 
 fn parse_syntax_config(raw: &toml::Value) -> Result<morrow_syntax::LeniencyConfig, PackageError> {

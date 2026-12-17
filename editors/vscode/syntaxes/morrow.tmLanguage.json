@@ -82,8 +82,49 @@
           "name": "comment.block.documentation.morrow",
           "patterns": [
             {
-              "match": "@[A-Za-z_][A-Za-z0-9_]*",
+              "match": "(@(?:param|arg|argument|property|prop|template|callback)\\b)(?:\\s*(\\{)([^{}\\n]*)(\\}))?(?:\\s+([A-Za-z_][A-Za-z0-9_]*))?",
+              "captures": {
+                "1": {
+                  "name": "keyword.other.documentation.morrow"
+                },
+                "2": {
+                  "name": "punctuation.definition.type.begin.morrow"
+                },
+                "3": {
+                  "name": "entity.name.type.morrow"
+                },
+                "4": {
+                  "name": "punctuation.definition.type.end.morrow"
+                },
+                "5": {
+                  "name": "variable.parameter.morrow"
+                }
+              }
+            },
+            {
+              "match": "(@(?:returns?|yields?|throws?|type|typedef|since|deprecated|example|see|author)\\b)(?:\\s*(\\{)([^{}\\n]*)(\\}))?",
+              "captures": {
+                "1": {
+                  "name": "keyword.other.documentation.morrow"
+                },
+                "2": {
+                  "name": "punctuation.definition.type.begin.morrow"
+                },
+                "3": {
+                  "name": "entity.name.type.morrow"
+                },
+                "4": {
+                  "name": "punctuation.definition.type.end.morrow"
+                }
+              }
+            },
+            {
+              "match": "(@[A-Za-z_][A-Za-z0-9_]*)",
               "name": "keyword.other.documentation.morrow"
+            },
+            {
+              "match": "\\*\\*[^*\\n]+\\*\\*",
+              "name": "markup.bold.morrow"
             },
             {
               "include": "#block-comment-nested"
@@ -442,7 +483,7 @@
           }
         },
         {
-          "match": "\\b(type|enum|trait)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "match": "\\b(type|enum|trait|alias|class)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": {
               "name": "storage.type.morrow"
@@ -475,13 +516,47 @@
           }
         },
         {
-          "match": "\\b(use)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
+          "match": "\\b(package)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
           "captures": {
             "1": {
               "name": "keyword.control.import.morrow"
             },
             "2": {
               "name": "entity.name.namespace.morrow"
+            }
+          }
+        },
+        {
+          "match": "\\b(use|import)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.morrow"
+            },
+            "2": {
+              "name": "entity.name.namespace.morrow"
+            }
+          }
+        },
+        {
+          "match": "(\\.)(\\s*)(\\{)([^{}\\n]*)(\\})(\\s*)(\\.)(\\s*)(\\*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.morrow"
+            },
+            "3": {
+              "name": "punctuation.section.braces.begin.morrow"
+            },
+            "4": {
+              "name": "entity.name.namespace.morrow"
+            },
+            "5": {
+              "name": "punctuation.section.braces.end.morrow"
+            },
+            "7": {
+              "name": "punctuation.accessor.morrow"
+            },
+            "9": {
+              "name": "keyword.operator.glob.morrow"
             }
           }
         },
@@ -501,15 +576,15 @@
     "keywords": {
       "patterns": [
         {
-          "match": "\\b(?:pub|mut|view|distinct|dyn|comptime|unsafe|extern|static|pure|move|region|scope)\\b",
+          "match": "\\b(?:pub|package|mut|view|distinct|dyn|comptime|unsafe|extern|static|pure|move|region|scope|data|constructor|init)\\b",
           "name": "storage.modifier.morrow"
         },
         {
-          "match": "\\b(?:fn|type|enum|trait|extend|const|let|var)\\b",
+          "match": "\\b(?:fn|type|alias|class|enum|trait|extend|const|let|var)\\b",
           "name": "storage.type.morrow"
         },
         {
-          "match": "\\b(?:if|else|match|for|while|loop|in|break|continue|return|throw|throws|catch|defer|where|requires|ensures|as|use)\\b",
+          "match": "\\b(?:if|else|match|for|while|loop|in|break|continue|return|throw|throws|catch|defer|where|requires|ensures|as|use|import)\\b",
           "name": "keyword.control.morrow"
         },
         {
@@ -574,7 +649,7 @@
     "types": {
       "patterns": [
         {
-          "match": "\\b(?:Int|Float|Bool|Char|Text|Bytes|Unit|Never)\\b",
+          "match": "\\b(?:Int|Integer|Float|Double|Number|Bool|Boolean|Char|Text|String|Bytes|Unit|Never)\\b",
           "name": "support.type.primitive.morrow"
         },
         {

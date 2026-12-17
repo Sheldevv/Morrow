@@ -6,6 +6,44 @@
 use morrow_diagnostics::Span;
 use serde::{Deserialize, Serialize};
 
+/// Project-level OOP organization mode (`[language] oop_mode` in `morrow.toml`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OopMode {
+    Project,
+    File,
+    #[default]
+    Hybrid,
+}
+
+impl OopMode {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "project" => Some(OopMode::Project),
+            "file" => Some(OopMode::File),
+            "hybrid" => Some(OopMode::Hybrid),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OopMode::Project => "project",
+            OopMode::File => "file",
+            OopMode::Hybrid => "hybrid",
+        }
+    }
+
+    /// Whether declarations in other project files are discoverable without imports.
+    pub fn discovers_project_wide(self) -> bool {
+        matches!(self, OopMode::Project | OopMode::Hybrid)
+    }
+
+    /// Whether logical `package` declarations and package imports are available.
+    pub fn allows_packages(self) -> bool {
+        matches!(self, OopMode::Project | OopMode::Hybrid)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Visibility {
     Private,
@@ -26,6 +64,10 @@ impl Attribute {
     pub fn is(&self, name: &str) -> bool {
         self.name == name
     }
+
+    pub fn is_type_repr_attribute(&self) -> bool {
+        matches!(self.name.as_str(), "struct" | "cstruct")
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -34,7 +76,16 @@ pub struct Program {
     pub file_attributes: Vec<Attribute>,
     #[serde(default)]
     pub default_leniency: crate::leniency::LeniencyConfig,
+    /// Kotlin-like logical package: `package game.entities`.
+    #[serde(default)]
+    pub package: Option<PackageDecl>,
     pub items: Vec<Item>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageDecl {
+    pub path: Vec<String>,
     pub span: Span,
 }
 
@@ -145,6 +196,17 @@ pub struct ConstDecl {
     pub value: Expr,
 }
 
+/// Layout guarantee requested for a product type (`@struct`, `@cstruct`).
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum StructRepr {
+    #[default]
+    None,
+    /// `@struct`: field-order layout, value semantics, no hidden state.
+    Struct,
+    /// `@cstruct("CName")` or `extern c type`: C-compatible field order and name.
+    CStruct(String),
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StructDecl {
     pub name: String,
@@ -152,6 +214,24 @@ pub struct StructDecl {
     pub generics: Vec<String>,
     pub kind: StructKind,
     pub fields: Vec<Field>,
+    /// Auto-constructor parameters: `class Point(x: Number, y: Number) { ... }`.
+    #[serde(default)]
+    pub auto_params: Vec<Param>,
+    /// Explicit `constructor(...) { ... }` bodies in a `class`.
+    #[serde(default)]
+    pub constructors: Vec<FnDecl>,
+    /// Optional `init { ... }` block that runs after fields are initialized.
+    #[serde(default)]
+    pub init: Option<Block>,
+    /// Methods declared directly in a `class` body.
+    #[serde(default)]
+    pub methods: Vec<FnDecl>,
+    /// Layout request from `@struct`, `@cstruct` or `extern c type`.
+    #[serde(default)]
+    pub repr: StructRepr,
+    /// True for a `class` / `data class` declaration.
+    #[serde(default)]
+    pub is_class: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -212,7 +292,19 @@ pub struct ExtendDecl {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UseDecl {
+    /// Legacy first path, kept for existing consumers and single-item imports.
     pub path: Vec<String>,
+    pub alias: Option<String>,
+    /// Expanded import items; one entry for a plain import, several for braces.
+    #[serde(default)]
+    pub items: Vec<UseItem>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UseItem {
+    pub path: Vec<String>,
+    pub glob: bool,
     pub alias: Option<String>,
     pub span: Span,
 }

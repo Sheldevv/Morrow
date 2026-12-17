@@ -1,0 +1,74 @@
+// Number, transparent aliases, class declaration styles, @struct/@cstruct and
+// capitalization-free concise types.
+alias String = Text
+alias Integer = Int
+alias Decimal = Double
+alias Names = String[]
+
+type User = { name: String, age: Integer }
+alias UserMap = {String: User}
+alias UserID = Int
+
+@struct
+type Vec2 = { x: Number, y: Number }
+
+@cstruct("Vector2")
+extern c type CVector = { x: Float, y: Float }
+
+type Pair = { Name: Int, Count: Int }
+
+extend Vec2 {
+    fn magnitude() -> Number { self.x * self.x + self.y * self.y }
+}
+
+class Counter {
+    value: Int = 0
+    constructor(start: Int) { self.value = start }
+    fn get() -> Int { self.value }
+    fn add(self: mut Counter, amount: Int) { self.value += amount }
+}
+
+class Rectangle(width: Float, height: Float) {
+    area: Float = 0.0
+    init { self.area = self.width * self.height }
+    fn scaled(factor: Float) -> Float { self.area * factor }
+}
+
+class Basket(items: Int)
+
+fn calculate(a: Number, b: Number) -> Number {
+    return a + b
+}
+
+fn main() {
+    let x: Int = 10
+    let y: Double = 2.5
+    let result: Number = calculate(x, y)
+    print("number {result} int {x} float {y}")
+
+    let id: UserID = 42
+    let count: Int = id
+    var users: UserMap = Map.new()
+    users.insert("ada", User { name: "Ada", age: id })
+    let names: Names = ["Ada", "Grace"]
+    let label = match users["ada"] {
+        .Some(user) => user.name,
+        .None => "none"
+    }
+    print("alias {count} {names[0]} {label}")
+
+    var counter = Counter(5)
+    counter.add(3)
+    let rect = Rectangle(2.0, 3.0)
+    let basket = Basket(21)
+    let tag = "morrow"
+    print("class {counter.get()} {rect.area} {basket.items} {tag}")
+
+    let v: Vec2 = { x: 3, y: 4 }
+    let c = CVector { x: 1.0, y: 2.0 }
+    print("struct {v.magnitude()} {c.y}")
+
+    let pair: Pair = { Name: 1, Count: 2 }
+    let ordered: Integer[] = [3, 1, 2]
+    print("concise {pair.Name} {pair.Count} {ordered[0]}")
+}

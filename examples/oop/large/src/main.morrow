@@ -1,0 +1,13 @@
+package app
+
+import game.entities as entities
+import game.entities.ai as ai
+import game.systems as systems
+
+fn main() {
+    let player = entities.createPlayer("Ada")
+    let enemy = entities.createEnemy("Golem")
+    print(player.label())
+    print(ai.chooseAction(enemy))
+    print(systems.resolve(player, enemy))
+}

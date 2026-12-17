@@ -10,6 +10,8 @@ They describe what the toolchain does today.
 | [Command reference](cli.md) | every implemented command, options, environment variables and exit codes |
 | [Input and output](io.md) | `std.io`, Python-style `input`, `readLine`, `readAll`, output helpers and the stream capabilities |
 | [Configurable leniency](leniency.md) | leniency profiles, attribute targets, project `[syntax]` configuration, conversions, `isolate` error boundaries and safety guarantees |
+| [Numbers, aliases, classes and struct attributes](types-and-classes.md) | the `Number` type, transparent aliases, class declaration styles, `@struct` / `@cstruct` / `extern c type` and concise type disambiguation |
+| [Project organization, packages and imports](modules.md) | OOP modes (`project`, `file`, `hybrid`), logical `package` declarations, file/package/glob imports, aliases, visibility, ambiguity, cycles and migration |
 | [Packages and dependencies](packages.md) | `.mpk` format, four package kinds, manifests, semver, lockfiles, git and registry dependencies, signatures, offline installs |
 | [Package registry](registry.md) | self-hosted and hosted registries, CLI configuration, the `/api/v1` HTTP API, security model and limits |
 | [Toolchains](toolchains.md) | `toolchain.toml`, component kinds and contracts, permissions, selection, packaging and publishing |

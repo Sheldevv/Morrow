@@ -108,6 +108,32 @@ metadata; `--list` lists entries; `--verify` validates every hash.
 `@example`, `@deprecated`, `@since`, `@see`, `@internal`) and attribute-style
 tags.
 
+## Importing a dependency
+
+`morrow check`, `morrow run`, `morrow test` and `morrow lsp` load direct
+dependencies from `morrow.toml` for `use` declarations. Path dependencies are
+read from their directory; `.mpk` dependencies are read from the project cache
+`.morrow/packages/<name>.mpk`, the shared cache, or downloaded from the registry
+and cached when missing. `morrow lsp` does this when it starts and reloads when
+`morrow.toml` changes.
+
+```morrow
+use geometry       // unprefixed: Rect, wider(...)
+use raylib as rl   // prefixed: rl.InitWindow(...), rl.Vector2, rl.LIGHTGRAY
+```
+
+`use NAME` exposes public functions, types, enums, constants, variant paths and
+public `extend` methods without a prefix. `use NAME as alias` exposes them only
+through `alias.Name`. The API surface comes from `src/lib.morrow`, a `.mh`
+header or C header declarations (typedef structs and unions, enums, `#define`
+constants, function prototypes, parameters and attached comments). C function
+bodies are not translated: calling one in the interpreter panics with an
+explicit message until FFI exists.
+
+Bytecode and native `morrow build` reject library imports with an explicit
+message; use `morrow run` or `morrow test`. Transitive dependencies are not
+loaded, and git dependencies must be installed into the cache first.
+
 ## Package names and official shorthand
 
 A package has one canonical identity:
@@ -269,11 +295,12 @@ dependencies declared in the root project. Dependencies declared inside a
 dependency's own manifest are stored in its metadata and shown by the registry
 and website, but they are not installed automatically yet.
 
-**Current limit:** packaged libraries are distribution artifacts with headers
-and documentation. The checker does not import compiled library code or
-generated `.mh` headers from an `.mpk` yet; programs still compile from one
-source file. This is listed in
-[IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md).
+**Current limit:** `morrow check`, `morrow run`, `morrow test` and `morrow lsp`
+import direct project dependencies with `use` (Morrow libraries, `.mh` headers
+and C header declarations; see [libraries.md](libraries.md)). Bytecode and
+native `morrow build` do not link library imports yet. Transitive dependencies
+are recorded and installed only as described above, not loaded by `use`. This
+is listed in [IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md).
 
 ## Installation locations
 

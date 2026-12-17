@@ -1,0 +1,8 @@
+[package]
+name = "oop-mixed-demo"
+version = "0.1.0"
+kind = "application"
+description = "Hybrid project that mixes file-organized and package-organized code."
+
+[language]
+oop_mode = "hybrid"

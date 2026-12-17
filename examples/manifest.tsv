@@ -57,3 +57,4 @@ spec17-23-application	run	-	examples/expected/spec17-23-application.out
 spec17-24-leniency	run	-	examples/expected/spec17-24-leniency.out
 spec17-25-dynamic	run	-	examples/expected/spec17-25-dynamic.out
 spec17-26-isolation	run	-	examples/expected/spec17-26-isolation.out
+language-expansion	run	-	examples/expected/language-expansion.out

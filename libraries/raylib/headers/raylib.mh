@@ -64,12 +64,112 @@
       "deprecated": false
     },
     {
+      "name": "Rectangle.contains",
+      "kind": "method",
+      "signature": "fn Rectangle.contains(self: view Rectangle, point: Vector2) -> Bool",
+      "docs": {
+        "summary": "Returns true when a point lies inside or on the edge of the rectangle.",
+        "params": {
+          "point": {
+            "ty": "Vector2",
+            "text": "Point to test."
+          }
+        },
+        "returns": "{Bool} Whether the point is inside.",
+        "throws": [],
+        "examples": [],
+        "see": [],
+        "internal": false
+      },
+      "deprecated": false
+    },
+    {
       "name": "Vector2",
       "kind": "type",
       "signature": "type Vector2 = { x: Float, y: Float }",
       "docs": {
         "summary": "A 2D vector matching raylib's `Vector2` layout.",
         "params": {},
+        "throws": [],
+        "examples": [],
+        "see": [],
+        "internal": false
+      },
+      "deprecated": false
+    },
+    {
+      "name": "Vector2.add",
+      "kind": "method",
+      "signature": "fn Vector2.add(self: view Vector2, other: Vector2) -> Vector2",
+      "docs": {
+        "summary": "Adds another vector.",
+        "params": {
+          "other": {
+            "ty": "Vector2",
+            "text": "Vector to add."
+          }
+        },
+        "returns": "{Vector2} The component-wise sum.",
+        "throws": [],
+        "examples": [],
+        "see": [],
+        "internal": false
+      },
+      "deprecated": false
+    },
+    {
+      "name": "Vector2.dot",
+      "kind": "method",
+      "signature": "fn Vector2.dot(self: view Vector2, other: Vector2) -> Float",
+      "docs": {
+        "summary": "Returns the dot product with another vector.",
+        "params": {
+          "other": {
+            "ty": "Vector2",
+            "text": "Other vector."
+          }
+        },
+        "returns": "{Float} The dot product.",
+        "throws": [],
+        "examples": [],
+        "see": [],
+        "internal": false
+      },
+      "deprecated": false
+    },
+    {
+      "name": "Vector2.scale",
+      "kind": "method",
+      "signature": "fn Vector2.scale(self: view Vector2, factor: Float) -> Vector2",
+      "docs": {
+        "summary": "Multiplies both components by a scalar.",
+        "params": {
+          "factor": {
+            "ty": "Float",
+            "text": "Scalar factor."
+          }
+        },
+        "returns": "{Vector2} The scaled vector.",
+        "throws": [],
+        "examples": [],
+        "see": [],
+        "internal": false
+      },
+      "deprecated": false
+    },
+    {
+      "name": "Vector2.sub",
+      "kind": "method",
+      "signature": "fn Vector2.sub(self: view Vector2, other: Vector2) -> Vector2",
+      "docs": {
+        "summary": "Subtracts another vector.",
+        "params": {
+          "other": {
+            "ty": "Vector2",
+            "text": "Vector to subtract."
+          }
+        },
+        "returns": "{Vector2} The component-wise difference.",
         "throws": [],
         "examples": [],
         "see": [],

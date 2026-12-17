@@ -1,0 +1,8 @@
+package game.systems
+
+pub(package) fn clampDamage(amount: Int) -> Int {
+    if amount > 9 {
+        return 9
+    }
+    return amount
+}

@@ -576,7 +576,7 @@ fn doc_for_span(start: usize, comments: &[DocComment], source: &str) -> DocBlock
         // line is allowed, but code from an earlier item is not.
         let only_attributes = gap.lines().all(|line| {
             let line = line.trim();
-            line.is_empty() || line.starts_with('@')
+            line.is_empty() || line.starts_with('@') || line == "pub"
         });
         if only_attributes && best.is_none_or(|current| current.end < comment.end) {
             best = Some(comment);

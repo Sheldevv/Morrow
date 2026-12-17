@@ -1,0 +1,8 @@
+[package]
+name = "geometry"
+version = "1.0.0"
+kind = "library"
+description = "A small Morrow library organized with a logical package."
+
+[language]
+oop_mode = "hybrid"

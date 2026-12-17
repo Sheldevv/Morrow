@@ -38,13 +38,18 @@ Headers in `headers/`:
 The package includes raylib's original zlib-style `LICENSE` at the package
 root.
 
-## Planned Morrow API
+## Morrow API
 
 `src/lib.morrow` defines the value types `Vector2`, `Color`, `Rectangle`,
-`Camera2D` and `Key`, plus vector, color, rectangle and camera helpers. Those
-helpers are checked and tested by the Morrow toolchain. Window, input, drawing,
-texture, audio and timing calls are provided by the bundled C API in
-`headers/raylib.h`; they are the planned FFI surface for this package.
+`Camera2D` and `Key`, plus vector, color, rectangle and camera helpers. It also
+publishes `pub extend` blocks for `Vector2` (`add`, `sub`, `scale`, `dot`) and
+`Rectangle` (`contains`). Those helpers are checked and tested by the Morrow
+toolchain. Window, input, drawing, texture, audio and timing calls come from
+the bundled C headers (`raylib.h`, `raymath.h`, `rlgl.h`).
+
+With the package as a project dependency, `use raylib` exposes the Morrow
+helpers and the C header declarations without a prefix; `use raylib as rl`
+exposes them as `rl.InitWindow(...)`, `rl.Vector2`, `rl.LIGHTGRAY`, and so on.
 
 ## Build, test and package
 
@@ -67,12 +72,14 @@ the canonical package name `@morrow/raylib`.
 ## Honest limits
 
 - Morrow cannot call C yet: there is no working `extern` block or binding
-  generator. A C program can use the bundled headers and libraries today, and
-  the `.mh` header records the planned Morrow surface, but a Morrow program
-  cannot invoke raylib functions yet.
-- The reference compiler cannot import library packages yet. The package is a
-  complete, reproducible distribution artifact; source-level linking is future
-  work.
+  generator. The C header declarations provide types, constants, signatures,
+  parameters and docs for checking, completion and hover, but calling a C
+  function such as `InitWindow` panics in the interpreter with an explicit
+  message. A C program can still use the bundled headers and libraries today.
+- The package is importable with `use raylib` in `morrow check`, `morrow run`,
+  `morrow test` and `morrow lsp`. Bytecode and native `morrow build` reject
+  library imports, so the package is also a reproducible distribution artifact
+  for the registry.
 - The macOS, Linux and Windows binaries are the official prebuilt raylib 6.2
   release files. They were checked for archive validity and architecture, not
   linked into a test executable in this environment.

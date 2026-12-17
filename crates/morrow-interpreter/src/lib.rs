@@ -161,12 +161,30 @@ impl InputSource {
     }
 }
 
+/// A checked library module available to `use` in the running program.
+#[derive(Clone, Debug)]
+pub struct RuntimeModule {
+    /// Names that address the module in qualified calls: its import name and
+    /// any `use ... as ...` aliases.
+    pub names: Vec<String>,
+    pub program: Program,
+    pub types: HashMap<usize, Ty>,
+    pub conversions: HashMap<(usize, usize), Ty>,
+}
+
 struct Interpreter<'a> {
     functions: HashMap<String, FnDecl>,
     methods: HashMap<(String, String), FnDecl>,
     structs: HashMap<String, StructDecl>,
     enums: HashMap<String, EnumDecl>,
     consts: HashMap<String, Expr>,
+    modules: Vec<RuntimeModule>,
+    active_module: Option<usize>,
+    function_modules: HashMap<String, usize>,
+    method_modules: HashMap<(String, String), usize>,
+    struct_modules: HashMap<String, Option<usize>>,
+    const_modules: HashMap<String, usize>,
+    module_aliases: HashMap<String, usize>,
     types: &'a HashMap<usize, Ty>,
     conversions: &'a HashMap<(usize, usize), Ty>,
     scopes: Vec<Frame>,
@@ -219,10 +237,33 @@ pub fn run_with_assets_and_conversions(
     args: Vec<String>,
     assets: Vec<(String, Vec<u8>)>,
 ) -> RunResult {
+    run_with_modules_and_assets(program, types, conversions, Vec::new(), args, assets)
+}
+
+/// Run a checked program with imported library modules available through `use`.
+pub fn run_with_modules(
+    program: &Program,
+    types: &HashMap<usize, Ty>,
+    conversions: &HashMap<(usize, usize), Ty>,
+    modules: Vec<RuntimeModule>,
+    args: Vec<String>,
+) -> RunResult {
+    run_with_modules_and_assets(program, types, conversions, modules, args, Vec::new())
+}
+
+fn run_with_modules_and_assets(
+    program: &Program,
+    types: &HashMap<usize, Ty>,
+    conversions: &HashMap<(usize, usize), Ty>,
+    modules: Vec<RuntimeModule>,
+    args: Vec<String>,
+    assets: Vec<(String, Vec<u8>)>,
+) -> RunResult {
     let mut interpreter = Interpreter::new(
         program,
         types,
         conversions,
+        modules,
         args,
         assets,
         None,
@@ -256,6 +297,7 @@ pub fn run_with_stdin_and_conversions(
         program,
         types,
         conversions,
+        Vec::new(),
         args,
         assets,
         Some(stdin),
@@ -276,6 +318,16 @@ pub fn run_tests_with_conversions(
     types: &HashMap<usize, Ty>,
     conversions: &HashMap<(usize, usize), Ty>,
 ) -> Vec<TestOutcome> {
+    run_tests_with_modules(program, types, conversions, Vec::new())
+}
+
+/// Run every `@test` with imported library modules available.
+pub fn run_tests_with_modules(
+    program: &Program,
+    types: &HashMap<usize, Ty>,
+    conversions: &HashMap<(usize, usize), Ty>,
+    modules: Vec<RuntimeModule>,
+) -> Vec<TestOutcome> {
     let mut outcomes = Vec::new();
     for item in &program.items {
         if !item.attributes.iter().any(|attribute| attribute.is("test")) {
@@ -288,6 +340,7 @@ pub fn run_tests_with_conversions(
             program,
             types,
             conversions,
+            modules.clone(),
             Vec::new(),
             Vec::new(),
             Some(String::new()),
@@ -314,6 +367,7 @@ impl<'a> Interpreter<'a> {
         program: &'a Program,
         types: &'a HashMap<usize, Ty>,
         conversions: &'a HashMap<(usize, usize), Ty>,
+        modules: Vec<RuntimeModule>,
         args: Vec<String>,
         assets: Vec<(String, Vec<u8>)>,
         stdin: Option<String>,
@@ -324,6 +378,11 @@ impl<'a> Interpreter<'a> {
         let mut structs = HashMap::new();
         let mut enums = HashMap::new();
         let mut consts = HashMap::new();
+        let mut function_modules = HashMap::new();
+        let mut method_modules = HashMap::new();
+        let mut struct_modules: HashMap<String, Option<usize>> = HashMap::new();
+        let mut const_modules = HashMap::new();
+        let mut module_aliases = HashMap::new();
         for item in &program.items {
             match &item.kind {
                 ItemKind::Function(function) => {
@@ -331,6 +390,10 @@ impl<'a> Interpreter<'a> {
                 }
                 ItemKind::Struct(decl) => {
                     structs.insert(decl.name.clone(), decl.clone());
+                    struct_modules.insert(decl.name.clone(), None);
+                    for method in &decl.methods {
+                        methods.insert((decl.name.clone(), method.name.clone()), method.clone());
+                    }
                 }
                 ItemKind::Enum(decl) => {
                     enums.insert(decl.name.clone(), decl.clone());
@@ -350,12 +413,72 @@ impl<'a> Interpreter<'a> {
                 _ => {}
             }
         }
+        for (index, module) in modules.iter().enumerate() {
+            for name in &module.names {
+                module_aliases.insert(name.clone(), index);
+            }
+            for item in &module.program.items {
+                match &item.kind {
+                    ItemKind::Function(function) => {
+                        functions
+                            .entry(function.name.clone())
+                            .or_insert_with(|| function.clone());
+                        function_modules
+                            .entry(function.name.clone())
+                            .or_insert(index);
+                    }
+                    ItemKind::Extend(decl) => {
+                        let target = match &decl.target.kind {
+                            TypeKind::Path { path, .. } => path.last().cloned().unwrap_or_default(),
+                            _ => continue,
+                        };
+                        for method in &decl.methods {
+                            let key = (target.clone(), method.name.clone());
+                            methods.entry(key.clone()).or_insert_with(|| method.clone());
+                            method_modules.entry(key).or_insert(index);
+                        }
+                    }
+                    ItemKind::Struct(decl) => {
+                        structs
+                            .entry(decl.name.clone())
+                            .or_insert_with(|| decl.clone());
+                        struct_modules
+                            .entry(decl.name.clone())
+                            .or_insert(Some(index));
+                        for method in &decl.methods {
+                            let key = (decl.name.clone(), method.name.clone());
+                            methods.entry(key.clone()).or_insert_with(|| method.clone());
+                            method_modules.entry(key).or_insert(index);
+                        }
+                    }
+                    ItemKind::Enum(decl) => {
+                        enums
+                            .entry(decl.name.clone())
+                            .or_insert_with(|| decl.clone());
+                    }
+                    ItemKind::Constant(constant) => {
+                        consts
+                            .entry(constant.name.clone())
+                            .or_insert_with(|| constant.value.clone());
+                        const_modules.entry(constant.name.clone()).or_insert(index);
+                    }
+                    _ => {}
+                }
+            }
+        }
         Interpreter {
             functions,
             methods,
             structs,
             enums,
             consts,
+            modules,
+            active_module: None,
+            function_modules,
+            method_modules,
+            struct_modules,
+            const_modules,
+            module_aliases,
             types,
             conversions,
             scopes: Vec::new(),
@@ -379,7 +502,8 @@ impl<'a> Interpreter<'a> {
         constants.sort_by(|a, b| a.0.cmp(&b.0));
         for (name, expr) in constants {
             self.scopes.push(Frame::default());
-            match self.eval_expr(&expr) {
+            let module = self.const_modules.get(&name).copied();
+            match self.eval_in_module_value(module, &expr) {
                 Ok(value) => {
                     if let Some(frame) = self.scopes.last_mut() {
                         frame.vars.insert(name, value);
@@ -427,7 +551,7 @@ impl<'a> Interpreter<'a> {
             }
         }
         let write_backs = vec![None; main.params.len()];
-        match self.call_decl(&main, values, write_backs) {
+        match self.call_decl_in_module(&main, values, write_backs, None) {
             Ok(_) => RunResult {
                 stdout: self.stdout.clone(),
                 stderr: self.stderr.clone(),
@@ -518,10 +642,11 @@ impl<'a> Interpreter<'a> {
     /// expression span. Without an explicit conversion, keep the legacy
     /// nominal-record coercion for `let p: Point = { ... }`.
     fn coerce_to_declared(&self, value: Value, span: Span) -> Result<Value, Signal> {
-        let explicit = self.conversions.get(&(span.start, span.end)).cloned();
+        let (types, conversions) = self.active_type_maps();
+        let explicit = conversions.get(&(span.start, span.end)).cloned();
         let target = match explicit {
             Some(target) => target,
-            None => match self.types.get(&span.start) {
+            None => match types.get(&span.start) {
                 Some(Ty::Named(name)) => Ty::Named(name.clone()),
                 _ => return Ok(value),
             },
@@ -641,7 +766,8 @@ impl<'a> Interpreter<'a> {
                     .iter()
                     .map(|arg| self.eval_expr(arg))
                     .collect::<Result<Vec<_>, _>>()?;
-                let type_name = match self.types.get(&expr.span.start) {
+                let declared = self.declared_type_at(expr.span.start);
+                let type_name = match declared {
                     Some(Ty::Named(name)) => name.clone(),
                     Some(Ty::Result(_, _)) => "Result".to_string(),
                     Some(Ty::Option(_)) => "Option".to_string(),
@@ -655,6 +781,11 @@ impl<'a> Interpreter<'a> {
                 })
             }
             ExprKind::Field { base, name } => {
+                if let Some((candidates, rest)) = self.module_qualified_path(expr) {
+                    if !rest.is_empty() {
+                        return self.eval_module_value_path(&candidates, &rest);
+                    }
+                }
                 let base_value = self.eval_expr(base)?;
                 self.read_field(&base_value, name, expr)
             }
@@ -730,7 +861,9 @@ impl<'a> Interpreter<'a> {
                 name,
                 args,
             } => self.eval_method_call(receiver, name, args, expr),
-            ExprKind::StructLit { path, fields } => self.eval_struct_literal(path, fields),
+            ExprKind::StructLit { path, fields } => {
+                self.eval_struct_literal(path, fields, expr.span)
+            }
             ExprKind::Unary { op, expr: inner } => {
                 let value = self.eval_expr(inner)?;
                 self.eval_unary(*op, value)
@@ -1112,15 +1245,299 @@ impl<'a> Interpreter<'a> {
             ExprKind::Continue { label } => Err(Signal::Continue(label.clone())),
             ExprKind::Cast { expr: inner, ty } => {
                 let value = self.eval_expr(inner)?;
-                self.eval_cast(value, ty)
+                self.eval_cast(value, ty, expr.span)
             }
             ExprKind::Unsafe(block) => self.eval_block(block),
         }
     }
 
+    fn active_type_maps(&self) -> (&HashMap<usize, Ty>, &HashMap<(usize, usize), Ty>) {
+        match self.active_module {
+            Some(index) => match self.modules.get(index) {
+                Some(module) => (&module.types, &module.conversions),
+                None => (self.types, self.conversions),
+            },
+            None => (self.types, self.conversions),
+        }
+    }
+
+    fn declared_type_at(&self, start: usize) -> Option<Ty> {
+        self.active_type_maps().0.get(&start).cloned()
+    }
+
+    fn eval_in_module_value(&mut self, module: Option<usize>, expr: &Expr) -> Eval {
+        let previous = self.active_module;
+        self.active_module = module;
+        let result = self.eval_expr(expr);
+        self.active_module = previous;
+        result
+    }
+
+    fn module_function_decl(&self, module: usize, name: &str) -> Option<FnDecl> {
+        let module = self.modules.get(module)?;
+        module
+            .program
+            .items
+            .iter()
+            .find_map(|item| match &item.kind {
+                ItemKind::Function(function) if function.name == name => Some(function.clone()),
+                _ => None,
+            })
+    }
+
+    fn module_constant_expr(&self, module: usize, name: &str) -> Option<Expr> {
+        let module = self.modules.get(module)?;
+        module
+            .program
+            .items
+            .iter()
+            .find_map(|item| match &item.kind {
+                ItemKind::Constant(constant) if constant.name == name => {
+                    Some(constant.value.clone())
+                }
+                _ => None,
+            })
+    }
+
+    fn module_struct_decl(&self, module: usize, name: &str) -> Option<StructDecl> {
+        let module = self.modules.get(module)?;
+        module
+            .program
+            .items
+            .iter()
+            .find_map(|item| match &item.kind {
+                ItemKind::Struct(decl) if decl.name == name => Some(decl.clone()),
+                _ => None,
+            })
+    }
+
+    fn module_has_enum(&self, module: usize, name: &str) -> bool {
+        self.modules.get(module).is_some_and(|module| {
+            module
+                .program
+                .items
+                .iter()
+                .any(|item| matches!(&item.kind, ItemKind::Enum(decl) if decl.name == name))
+        })
+    }
+
+    fn module_candidates_for(&self, segments: &[String]) -> Option<(Vec<usize>, usize)> {
+        if segments.is_empty() {
+            return None;
+        }
+        for length in (1..=segments.len()).rev() {
+            let prefix = segments[..length].join(".");
+            let candidates: Vec<usize> = self
+                .modules
+                .iter()
+                .enumerate()
+                .filter(|(_, module)| module.names.iter().any(|name| name == &prefix))
+                .map(|(index, _)| index)
+                .collect();
+            if !candidates.is_empty() {
+                return Some((candidates, length));
+            }
+        }
+        if let Some(index) = self.module_aliases.get(&segments[0]).copied() {
+            return Some((vec![index], 1));
+        }
+        None
+    }
+
+    fn find_module_function(&self, candidates: &[usize], name: &str) -> Option<(usize, FnDecl)> {
+        candidates.iter().find_map(|index| {
+            self.module_function_decl(*index, name)
+                .map(|decl| (*index, decl))
+        })
+    }
+
+    fn find_module_constant(&self, candidates: &[usize], name: &str) -> Option<(usize, Expr)> {
+        candidates.iter().find_map(|index| {
+            self.module_constant_expr(*index, name)
+                .map(|expr| (*index, expr))
+        })
+    }
+
+    fn find_module_struct(&self, candidates: &[usize], name: &str) -> Option<(usize, StructDecl)> {
+        candidates.iter().find_map(|index| {
+            self.module_struct_decl(*index, name)
+                .map(|decl| (*index, decl))
+        })
+    }
+
+    fn find_module_enum(&self, candidates: &[usize], name: &str) -> Option<usize> {
+        candidates
+            .iter()
+            .copied()
+            .find(|index| self.module_has_enum(*index, name))
+    }
+
+    fn normalize_pattern_path(&self, path: &[String]) -> Vec<String> {
+        if path.len() >= 2 {
+            if let Some((candidates, consumed)) = self.module_candidates_for(path) {
+                let rest = &path[consumed..];
+                if rest.len() == 1
+                    && (self.find_module_enum(&candidates, &rest[0]).is_some()
+                        || self.find_module_struct(&candidates, &rest[0]).is_some())
+                {
+                    return rest.to_vec();
+                }
+                if rest.len() == 2 && self.find_module_enum(&candidates, &rest[0]).is_some() {
+                    return rest.to_vec();
+                }
+            }
+        }
+        path.to_vec()
+    }
+
+    fn expr_path_segments(&self, expr: &Expr) -> Option<Vec<String>> {
+        match &expr.kind {
+            ExprKind::Path(segments) => Some(segments.clone()),
+            ExprKind::Field { base, name } => {
+                let mut segments = self.expr_path_segments(base)?;
+                segments.push(name.clone());
+                Some(segments)
+            }
+            _ => None,
+        }
+    }
+
+    fn module_qualified_path(&self, expr: &Expr) -> Option<(Vec<usize>, Vec<String>)> {
+        let segments = self.expr_path_segments(expr)?;
+        if segments.is_empty() || self.lookup(&segments[0]).is_some() {
+            return None;
+        }
+        let (candidates, consumed) = self.module_candidates_for(&segments)?;
+        Some((candidates, segments[consumed..].to_vec()))
+    }
+
+    fn eval_module_value_path(&mut self, candidates: &[usize], rest: &[String]) -> Eval {
+        if rest.len() == 1 {
+            let name = &rest[0];
+            if let Some((index, constant_expr)) = self.find_module_constant(candidates, name) {
+                return self.eval_in_module_value(Some(index), &constant_expr);
+            }
+            if self.find_module_function(candidates, name).is_some() {
+                return Ok(Value::Function(name.clone()));
+            }
+            return Err(Signal::Panic(format!("module has no value `{name}`")));
+        }
+        if let Some((index, constant_expr)) = self.find_module_constant(candidates, &rest[0]) {
+            let mut value = self.eval_in_module_value(Some(index), &constant_expr)?;
+            for field_name in &rest[1..] {
+                value = self.read_field_at(&value, field_name, constant_expr.span.start)?;
+            }
+            return Ok(value);
+        }
+        if rest.len() == 2 && self.find_module_enum(candidates, &rest[0]).is_some() {
+            let type_name = &rest[0];
+            let variant = &rest[1];
+            let fields = self.variant_fields(type_name, variant, Vec::new());
+            return Ok(Value::Enum {
+                type_name: type_name.clone(),
+                variant: variant.clone(),
+                fields,
+            });
+        }
+        Err(Signal::Panic(format!("unknown path `{}`", rest.join("."))))
+    }
+
+    fn call_module_member(
+        &mut self,
+        candidates: &[usize],
+        rest: &[String],
+        args: &[Arg],
+        values: Vec<Value>,
+    ) -> Eval {
+        if rest.len() == 1 {
+            let name = &rest[0];
+            if let Some((index, function)) = self.find_module_function(candidates, name) {
+                return self.invoke_function(&function, args, values, Some(index));
+            }
+            if let Some((index, constant_expr)) = self.find_module_constant(candidates, name) {
+                let callee_value = self.eval_in_module_value(Some(index), &constant_expr)?;
+                return self.call_value(callee_value, values, constant_expr.span);
+            }
+            if let Some((_, decl)) = self.find_module_struct(candidates, name) {
+                return self.construct_type(&decl, args, values, Span::default());
+            }
+            return Err(Signal::Panic(format!("module has no function `{name}`")));
+        }
+        if rest.len() == 2 && self.find_module_enum(candidates, &rest[0]).is_some() {
+            let type_name = rest[0].clone();
+            let variant = rest[1].clone();
+            let fields = self.variant_fields(&type_name, &variant, values);
+            return Ok(Value::Enum {
+                type_name,
+                variant,
+                fields,
+            });
+        }
+        Err(Signal::Panic(format!(
+            "unknown function `{}`",
+            rest.join(".")
+        )))
+    }
+
+    fn eval_module_call(&mut self, candidates: &[usize], rest: &[String], args: &[Arg]) -> Eval {
+        let values = args
+            .iter()
+            .map(|arg| self.eval_expr(&arg.value))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.call_module_member(candidates, rest, args, values)
+    }
+
+    fn invoke_function(
+        &mut self,
+        function: &FnDecl,
+        args: &[Arg],
+        values: Vec<Value>,
+        module: Option<usize>,
+    ) -> Eval {
+        let previous = self.active_module;
+        self.active_module = module;
+        let result = match self.prepare_call(&function.params, args, values) {
+            Ok((values, write_backs)) => self.call_decl(function, values, write_backs),
+            Err(signal) => Err(signal),
+        };
+        self.active_module = previous;
+        result
+    }
+
+    fn call_decl_in_module(
+        &mut self,
+        function: &FnDecl,
+        values: Vec<Value>,
+        write_backs: Vec<Option<(String, Vec<Accessor>)>>,
+        module: Option<usize>,
+    ) -> Eval {
+        let previous = self.active_module;
+        self.active_module = module;
+        let result = self.call_decl(function, values, write_backs);
+        self.active_module = previous;
+        result
+    }
+
     fn eval_path(&mut self, segments: &[String]) -> Eval {
         if segments.len() == 2 && segments[0] == "Json" && segments[1] == "Null" {
             return Ok(Value::Json(JsonValue::Null));
+        }
+        if segments.len() >= 2 {
+            if let Some((candidates, consumed)) = self.module_candidates_for(segments) {
+                let rest = &segments[consumed..];
+                if !rest.is_empty() {
+                    return self.eval_module_value_path(&candidates, rest);
+                }
+            }
+        }
+        if segments.len() >= 2 && self.consts.contains_key(&segments[0]) {
+            let expr = self.consts.get(&segments[0]).cloned().unwrap();
+            let module = self.const_modules.get(&segments[0]).copied();
+            let mut value = self.eval_in_module_value(module, &expr)?;
+            for field_name in &segments[1..] {
+                value = self.read_field_at(&value, field_name, expr.span.start)?;
+            }
+            return Ok(value);
         }
         if segments.len() == 1 {
             let name = &segments[0];
@@ -1129,7 +1546,8 @@ impl<'a> Interpreter<'a> {
             }
             if self.consts.contains_key(name) {
                 let expr = self.consts.get(name).cloned().unwrap();
-                return self.eval_expr(&expr);
+                let module = self.const_modules.get(name).copied();
+                return self.eval_in_module_value(module, &expr);
             }
             if self.functions.contains_key(name) {
                 return Ok(Value::Function(name.clone()));
@@ -1178,6 +1596,14 @@ impl<'a> Interpreter<'a> {
             .map(|arg| self.eval_expr(&arg.value))
             .collect::<Result<Vec<_>, _>>()?;
         if let ExprKind::Path(segments) = &callee.kind {
+            if segments.len() >= 2 {
+                if let Some((candidates, consumed)) = self.module_candidates_for(segments) {
+                    let rest = &segments[consumed..];
+                    if !rest.is_empty() {
+                        return self.call_module_member(&candidates, rest, args, values);
+                    }
+                }
+            }
             if segments.len() == 1 {
                 let name = &segments[0];
                 if is_io_builtin_name(name) {
@@ -1205,12 +1631,25 @@ impl<'a> Interpreter<'a> {
                     _ => {}
                 }
                 if let Some(function) = self.functions.get(name).cloned() {
-                    let (values, write_backs) =
-                        self.prepare_call(&function.params, args, values)?;
-                    return self.call_decl(&function, values, write_backs);
+                    let module = self.function_modules.get(name).copied();
+                    return self.invoke_function(&function, args, values, module);
                 }
                 if let Some(decl) = self.structs.get(name).cloned() {
-                    return self.construct_struct(&decl, values);
+                    if matches!(decl.kind, StructKind::Alias(_)) {
+                        if let Some(Ty::Named(target)) = self.declared_type_at(expr.span.start) {
+                            if let Some(real) = self.structs.get(&target).cloned() {
+                                return self.construct_type(&real, args, values, expr.span);
+                            }
+                        }
+                    }
+                    return self.construct_type(&decl, args, values, expr.span);
+                }
+                if let Some(Ty::Named(target)) = self.declared_type_at(expr.span.start) {
+                    if target != *name {
+                        if let Some(decl) = self.structs.get(&target).cloned() {
+                            return self.construct_type(&decl, args, values, expr.span);
+                        }
+                    }
                 }
                 // A local holding a function value is called like any other
                 // value: `let f = parse; f()`.
@@ -1299,8 +1738,9 @@ impl<'a> Interpreter<'a> {
                     .get(&name)
                     .cloned()
                     .ok_or_else(|| Signal::Panic(format!("unknown function `{name}`")))?;
+                let module = self.function_modules.get(&name).copied();
                 let write_backs = vec![None; function.params.len()];
-                self.call_decl(&function, values, write_backs)
+                self.call_decl_in_module(&function, values, write_backs, module)
             }
             Value::Closure(closure) => self.call_closure(&closure, values, span),
             other => Err(Signal::Panic(format!(
@@ -1377,6 +1817,10 @@ impl<'a> Interpreter<'a> {
     }
 
     fn eval_method_call(&mut self, receiver: &Expr, name: &str, args: &[Arg], expr: &Expr) -> Eval {
+        if let Some((candidates, mut rest)) = self.module_qualified_path(receiver) {
+            rest.push(name.to_string());
+            return self.eval_module_call(&candidates, &rest, args);
+        }
         let mut receiver_value = self.eval_expr(receiver)?;
         let values = args
             .iter()
@@ -1420,23 +1864,37 @@ impl<'a> Interpreter<'a> {
             return result;
         }
         let type_name = value_type_name(&receiver_value);
-        if let Some(method) = self.methods.get(&(type_name, name.to_string())).cloned() {
-            let (argument_values, argument_write_backs) =
-                self.prepare_call(&method.params[1..], args, values)?;
-            let mut call_values = vec![receiver_value.clone()];
-            call_values.extend(argument_values);
-            let receiver_write_back = if method
-                .params
-                .first()
-                .is_some_and(|param| param.mode == ParamMode::Write)
-            {
-                place
-            } else {
-                None
-            };
-            let mut write_backs = vec![receiver_write_back];
-            write_backs.extend(argument_write_backs);
-            return self.call_decl(&method, call_values, write_backs);
+        if let Some(method) = self
+            .methods
+            .get(&(type_name.clone(), name.to_string()))
+            .cloned()
+        {
+            let module = self
+                .method_modules
+                .get(&(type_name, name.to_string()))
+                .copied();
+            let previous = self.active_module;
+            self.active_module = module;
+            let result = (|| -> Eval {
+                let (argument_values, argument_write_backs) =
+                    self.prepare_call(&method.params[1..], args, values)?;
+                let mut call_values = vec![receiver_value.clone()];
+                call_values.extend(argument_values);
+                let receiver_write_back = if method
+                    .params
+                    .first()
+                    .is_some_and(|param| param.mode == ParamMode::Write)
+                {
+                    place
+                } else {
+                    None
+                };
+                let mut write_backs = vec![receiver_write_back];
+                write_backs.extend(argument_write_backs);
+                self.call_decl(&method, call_values, write_backs)
+            })();
+            self.active_module = previous;
+            return result;
         }
         Err(Signal::Panic(format!(
             "no method `{name}` for {}",
@@ -1990,10 +2448,44 @@ impl<'a> Interpreter<'a> {
         }
     }
 
-    fn eval_struct_literal(&mut self, path: &[String], fields: &[(String, Expr)]) -> Eval {
+    fn eval_struct_literal(
+        &mut self,
+        path: &[String],
+        fields: &[(String, Expr)],
+        span: Span,
+    ) -> Eval {
+        let normalized = if path.len() >= 2 {
+            if let Some((candidates, consumed)) = self.module_candidates_for(path) {
+                let rest = &path[consumed..];
+                if rest.len() == 1 && self.find_module_struct(&candidates, &rest[0]).is_some() {
+                    Some(vec![rest[0].clone()])
+                } else if rest.len() == 2 && self.find_module_enum(&candidates, &rest[0]).is_some()
+                {
+                    Some(rest.to_vec())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let path: &[String] = normalized.as_deref().unwrap_or(path);
         if path.len() == 1 {
-            let type_name = &path[0];
-            let Some(decl) = self.structs.get(type_name).cloned() else {
+            let mut type_name = path[0].clone();
+            let is_alias = self
+                .structs
+                .get(&type_name)
+                .is_some_and(|decl| matches!(decl.kind, StructKind::Alias(_)));
+            if !self.structs.contains_key(&type_name) || is_alias {
+                if let Some(Ty::Named(target)) = self.declared_type_at(span.start) {
+                    if self.structs.contains_key(&target) {
+                        type_name = target;
+                    }
+                }
+            }
+            let Some(decl) = self.structs.get(&type_name).cloned() else {
                 return Err(Signal::Panic(format!("unknown struct `{type_name}`")));
             };
             self.push_scope();
@@ -2014,10 +2506,14 @@ impl<'a> Interpreter<'a> {
                 values.push((field.name.clone(), value));
             }
             self.pop_scope();
-            return Ok(Value::Struct {
+            let mut self_value = Value::Struct {
                 type_name: type_name.clone(),
                 fields: values,
-            });
+            };
+            if let Some(init) = decl.init.clone() {
+                self.run_self_block(&mut self_value, &init)?;
+            }
+            return Ok(self_value);
         }
         let type_name = path[..path.len() - 1].join(".");
         let variant = path.last().cloned().unwrap_or_default();
@@ -2034,28 +2530,157 @@ impl<'a> Interpreter<'a> {
         })
     }
 
-    fn construct_struct(&mut self, decl: &StructDecl, values: Vec<Value>) -> Eval {
-        match &decl.kind {
-            StructKind::Distinct(_) => Ok(Value::Struct {
+    fn construct_type(
+        &mut self,
+        decl: &StructDecl,
+        args: &[Arg],
+        values: Vec<Value>,
+        span: Span,
+    ) -> Eval {
+        let previous = self.active_module;
+        if let Some(Some(module)) = self.struct_modules.get(&decl.name).copied() {
+            self.active_module = Some(module);
+        }
+        let result = self.construct_type_inner(decl, args, values, span);
+        self.active_module = previous;
+        result
+    }
+
+    fn construct_type_inner(
+        &mut self,
+        decl: &StructDecl,
+        args: &[Arg],
+        values: Vec<Value>,
+        _span: Span,
+    ) -> Eval {
+        if let StructKind::Distinct(_) = &decl.kind {
+            return Ok(Value::Struct {
                 type_name: decl.name.clone(),
                 fields: vec![(
                     "value".into(),
                     values.first().cloned().unwrap_or(Value::Unit),
                 )],
-            }),
-            _ => {
-                let fields = decl
-                    .fields
-                    .iter()
-                    .zip(values.into_iter())
-                    .map(|(field, value)| (field.name.clone(), value))
-                    .collect();
-                Ok(Value::Struct {
-                    type_name: decl.name.clone(),
-                    fields,
-                })
+            });
+        }
+        if decl.constructors.is_empty() && decl.auto_params.is_empty() && decl.init.is_none() {
+            let fields = decl
+                .fields
+                .iter()
+                .zip(values.into_iter())
+                .map(|(field, value)| (field.name.clone(), value))
+                .collect();
+            return Ok(Value::Struct {
+                type_name: decl.name.clone(),
+                fields,
+            });
+        }
+        // Start from declared defaults. Fields without a default hold Unit
+        // until a constructor or an auto-constructor parameter sets them.
+        let mut field_values: Vec<(String, Value)> = Vec::with_capacity(decl.fields.len());
+        for field in &decl.fields {
+            let value = if let Some(default) = &field.default {
+                self.eval_expr(default)?
+            } else {
+                Value::Unit
+            };
+            field_values.push((field.name.clone(), value));
+        }
+        let mut self_value = Value::Struct {
+            type_name: decl.name.clone(),
+            fields: field_values,
+        };
+        if !decl.constructors.is_empty() {
+            let ctor = decl
+                .constructors
+                .iter()
+                .find(|ctor| runtime_params_accept(&ctor.params, args))
+                .or_else(|| decl.constructors.first())
+                .cloned()
+                .ok_or_else(|| Signal::Panic(format!("`{}` has no constructor", decl.name)))?;
+            let (param_values, _) = self.prepare_call(&ctor.params, args, values)?;
+            match &ctor.body {
+                FnBody::Block(block) => {
+                    self.run_constructor_block(&mut self_value, &ctor.params, param_values, block)?
+                }
+                FnBody::Expr(expr) => {
+                    self.run_constructor_expr(&mut self_value, &ctor.params, param_values, expr)?
+                }
+            }
+        } else if !decl.auto_params.is_empty() {
+            let (param_values, _) = self.prepare_call(&decl.auto_params, args, values)?;
+            for (param, value) in decl.auto_params.iter().zip(param_values) {
+                set_struct_field(&mut self_value, &param.name, value);
+            }
+        } else {
+            for (field, value) in decl.fields.iter().zip(values.into_iter()) {
+                set_struct_field(&mut self_value, &field.name, value);
             }
         }
+        if let Some(init) = decl.init.clone() {
+            self.run_self_block(&mut self_value, &init)?;
+        }
+        Ok(self_value)
+    }
+
+    fn run_constructor_block(
+        &mut self,
+        self_value: &mut Value,
+        params: &[Param],
+        param_values: Vec<Value>,
+        block: &Block,
+    ) -> Result<(), Signal> {
+        if self.depth > DEPTH_LIMIT {
+            return Err(Signal::Panic("call depth limit reached".into()));
+        }
+        self.depth += 1;
+        self.push_scope();
+        for (param, value) in params.iter().zip(param_values) {
+            self.declare(&param.name, value);
+        }
+        self.declare("self", self_value.clone());
+        let result = self.eval_block(block);
+        let updated = self.lookup("self");
+        self.pop_scope();
+        self.depth -= 1;
+        match result {
+            Ok(_) | Err(Signal::Return(_)) => {
+                if let Some(value) = updated {
+                    *self_value = value;
+                }
+                Ok(())
+            }
+            Err(signal) => Err(signal),
+        }
+    }
+
+    fn run_constructor_expr(
+        &mut self,
+        self_value: &mut Value,
+        params: &[Param],
+        param_values: Vec<Value>,
+        body: &Expr,
+    ) -> Result<(), Signal> {
+        self.push_scope();
+        for (param, value) in params.iter().zip(param_values) {
+            self.declare(&param.name, value);
+        }
+        self.declare("self", self_value.clone());
+        let result = self.eval_expr(body);
+        let updated = self.lookup("self");
+        self.pop_scope();
+        match result {
+            Ok(_) | Err(Signal::Return(_)) => {
+                if let Some(value) = updated {
+                    *self_value = value;
+                }
+                Ok(())
+            }
+            Err(signal) => Err(signal),
+        }
+    }
+
+    fn run_self_block(&mut self, self_value: &mut Value, block: &Block) -> Result<(), Signal> {
+        self.run_constructor_block(self_value, &[], Vec::new(), block)
     }
 
     fn variant_fields(
@@ -2114,6 +2739,10 @@ impl<'a> Interpreter<'a> {
     }
 
     fn read_field(&self, base: &Value, name: &str, expr: &Expr) -> Eval {
+        self.read_field_at(base, name, expr.span.start)
+    }
+
+    fn read_field_at(&self, base: &Value, name: &str, start: usize) -> Eval {
         match base {
             Value::Record(fields) => fields
                 .iter()
@@ -2139,10 +2768,7 @@ impl<'a> Interpreter<'a> {
                 .find(|(field, _)| field == name)
                 .map(|(_, value)| value.clone())
                 .ok_or_else(|| {
-                    Signal::Panic(format!(
-                        "no field `{name}` on enum value at {}",
-                        expr.span.start
-                    ))
+                    Signal::Panic(format!("no field `{name}` on enum value at {start}"))
                 }),
             _ => Err(Signal::Panic(format!(
                 "{} has no field `{name}`",
@@ -2227,16 +2853,30 @@ impl<'a> Interpreter<'a> {
         eval_binary_values(op, left_value, right_value)
     }
 
-    fn eval_cast(&mut self, value: Value, ty: &TypeExpr) -> Eval {
-        let target = match &ty.kind {
-            TypeKind::Path { path, .. } => path.last().cloned().unwrap_or_default(),
-            _ => String::new(),
+    fn eval_cast(&mut self, value: Value, ty: &TypeExpr, span: Span) -> Eval {
+        let target = match self.declared_type_at(span.start) {
+            Some(Ty::Int) => "Int".to_string(),
+            Some(Ty::Float) => "Float".to_string(),
+            Some(Ty::Number) => "Number".to_string(),
+            Some(Ty::Char) => "Char".to_string(),
+            _ => match &ty.kind {
+                TypeKind::Path { path, .. } => match path.last().map(String::as_str) {
+                    Some("Integer") => "Int".to_string(),
+                    Some("Double") => "Float".to_string(),
+                    Some(name) => name.to_string(),
+                    None => String::new(),
+                },
+                _ => String::new(),
+            },
         };
         match (value, target.as_str()) {
             (Value::Int(value), "Int") => Ok(Value::Int(value)),
             (Value::Int(value), "Float") => Ok(Value::Float(value as f64)),
             (Value::Float(value), "Float") => Ok(Value::Float(value)),
             (Value::Float(value), "Int") => Ok(Value::Int(value as i64)),
+            // `Number` keeps the underlying representation.
+            (value @ Value::Int(_), "Number") => Ok(value),
+            (value @ Value::Float(_), "Number") => Ok(value),
             (Value::Char(value), "Int") => Ok(Value::Int(value as i64)),
             (Value::Int(value), "Char") => Ok(Value::Char(
                 char::from_u32(value as u32).unwrap_or('\u{FFFD}'),
@@ -2687,8 +3327,10 @@ impl<'a> Interpreter<'a> {
                 else {
                     return None;
                 };
+                let normalized_path = path.as_ref().map(|path| self.normalize_pattern_path(path));
+                let path = normalized_path.as_deref().or(path.as_deref());
                 let expected_variant = if variant.is_empty() {
-                    path.as_ref().and_then(|path| path.last().cloned())
+                    path.and_then(|path| path.last().cloned())
                 } else {
                     Some(variant.clone())
                 };
@@ -2722,6 +3364,8 @@ impl<'a> Interpreter<'a> {
                 Some(bindings)
             }
             PatternKind::Struct { path, fields, .. } => {
+                let normalized_path = self.normalize_pattern_path(path);
+                let path = &normalized_path;
                 if path.len() >= 2 {
                     let variant = path.last().cloned().unwrap_or_default();
                     let Value::Enum {
@@ -2819,6 +3463,48 @@ fn set_accessor(value: &mut Value, accessors: &[Accessor], new_value: Value) -> 
     }
 }
 
+/// Whether a constructor parameter list accepts this argument list at run
+/// time. Named arguments match by parameter name; positional arguments fill
+/// the remaining parameters in order; missing parameters need a default.
+fn runtime_params_accept(params: &[Param], args: &[Arg]) -> bool {
+    let mut assigned = vec![false; params.len()];
+    let mut next_positional = 0usize;
+    for arg in args {
+        if let Some(name) = &arg.name {
+            let Some(index) = params.iter().position(|param| &param.name == name) else {
+                return false;
+            };
+            if assigned[index] {
+                return false;
+            }
+            assigned[index] = true;
+        } else {
+            while next_positional < params.len() && assigned[next_positional] {
+                next_positional += 1;
+            }
+            if next_positional >= params.len() {
+                return false;
+            }
+            assigned[next_positional] = true;
+            next_positional += 1;
+        }
+    }
+    params
+        .iter()
+        .enumerate()
+        .all(|(index, param)| assigned[index] || param.default.is_some())
+}
+
+fn set_struct_field(value: &mut Value, name: &str, field_value: Value) {
+    if let Value::Struct { fields, .. } = value {
+        if let Some(slot) = fields.iter_mut().find(|(field, _)| field == name) {
+            slot.1 = field_value;
+        } else {
+            fields.push((name.to_string(), field_value));
+        }
+    }
+}
+
 fn eval_binary_values(op: BinOp, left: Value, right: Value) -> Eval {
     match (op, left, right) {
         (BinOp::Add, Value::Int(a), Value::Int(b)) => a
@@ -2856,6 +3542,18 @@ fn eval_binary_values(op: BinOp, left: Value, right: Value) -> Eval {
         (BinOp::Mul, Value::Float(a), Value::Float(b)) => Ok(Value::Float(a * b)),
         (BinOp::Div, Value::Float(a), Value::Float(b)) => Ok(Value::Float(a / b)),
         (BinOp::Rem, Value::Float(a), Value::Float(b)) => Ok(Value::Float(a % b)),
+        // Mixed numeric operands (reachable through `Number`) promote to
+        // Float for the operation; two Int operands stay Int.
+        (BinOp::Add, Value::Int(a), Value::Float(b)) => Ok(Value::Float(a as f64 + b)),
+        (BinOp::Add, Value::Float(a), Value::Int(b)) => Ok(Value::Float(a + b as f64)),
+        (BinOp::Sub, Value::Int(a), Value::Float(b)) => Ok(Value::Float(a as f64 - b)),
+        (BinOp::Sub, Value::Float(a), Value::Int(b)) => Ok(Value::Float(a - b as f64)),
+        (BinOp::Mul, Value::Int(a), Value::Float(b)) => Ok(Value::Float(a as f64 * b)),
+        (BinOp::Mul, Value::Float(a), Value::Int(b)) => Ok(Value::Float(a * b as f64)),
+        (BinOp::Div, Value::Int(a), Value::Float(b)) => Ok(Value::Float(a as f64 / b)),
+        (BinOp::Div, Value::Float(a), Value::Int(b)) => Ok(Value::Float(a / b as f64)),
+        (BinOp::Rem, Value::Int(a), Value::Float(b)) => Ok(Value::Float(a as f64 % b)),
+        (BinOp::Rem, Value::Float(a), Value::Int(b)) => Ok(Value::Float(a % b as f64)),
         (BinOp::BitAnd, Value::Int(a), Value::Int(b)) => Ok(Value::Int(a & b)),
         (BinOp::BitOr, Value::Int(a), Value::Int(b)) => Ok(Value::Int(a | b)),
         (BinOp::BitXor, Value::Int(a), Value::Int(b)) => Ok(Value::Int(a ^ b)),
@@ -2899,6 +3597,8 @@ fn values_equal(left: &Value, right: &Value) -> bool {
         (Value::Unit, Value::Unit) => true,
         (Value::Int(a), Value::Int(b)) => a == b,
         (Value::Float(a), Value::Float(b)) => a == b,
+        (Value::Int(a), Value::Float(b)) => (*a as f64) == *b,
+        (Value::Float(a), Value::Int(b)) => *a == (*b as f64),
         (Value::Bool(a), Value::Bool(b)) => a == b,
         (Value::Char(a), Value::Char(b)) => a == b,
         (Value::Text(a), Value::Text(b)) => a == b,
@@ -2975,6 +3675,12 @@ fn compare_values(left: &Value, right: &Value) -> std::cmp::Ordering {
     match (left, right) {
         (Value::Int(a), Value::Int(b)) => a.cmp(b),
         (Value::Float(a), Value::Float(b)) => a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal),
+        (Value::Int(a), Value::Float(b)) => (*a as f64)
+            .partial_cmp(b)
+            .unwrap_or(std::cmp::Ordering::Equal),
+        (Value::Float(a), Value::Int(b)) => a
+            .partial_cmp(&(*b as f64))
+            .unwrap_or(std::cmp::Ordering::Equal),
         (Value::Text(a), Value::Text(b)) => a.cmp(b),
         (Value::Char(a), Value::Char(b)) => a.cmp(b),
         (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
@@ -3468,6 +4174,24 @@ fn decode_json_value(
                 ))
             }
         },
+        Ty::Number => match json {
+            JsonValue::Number(text) => {
+                if let Some(value) = json_number_as_int(json) {
+                    Value::Int(value)
+                } else {
+                    match text.parse::<f64>() {
+                        Ok(value) => Value::Float(value),
+                        Err(_) => return Err(("WrongType".into(), "expected a number".into())),
+                    }
+                }
+            }
+            other => {
+                return Err((
+                    "WrongType".into(),
+                    format!("expected a number, found {}", json_kind(other)),
+                ))
+            }
+        },
         Ty::Bool => match json {
             JsonValue::Bool(value) => Value::Bool(*value),
             other => {
@@ -3600,11 +4324,12 @@ fn type_expr_to_ty(ty: &TypeExpr) -> Option<Ty> {
         TypeKind::Path { path, args } => {
             let name = path.last()?.as_str();
             match name {
-                "Int" => Some(Ty::Int),
-                "Float" => Some(Ty::Float),
-                "Bool" => Some(Ty::Bool),
+                "Int" | "Integer" => Some(Ty::Int),
+                "Float" | "Double" => Some(Ty::Float),
+                "Number" => Some(Ty::Number),
+                "Bool" | "Boolean" => Some(Ty::Bool),
                 "Char" => Some(Ty::Char),
-                "Text" => Some(Ty::Text),
+                "Text" | "String" => Some(Ty::Text),
                 "Json" => Some(Ty::Json),
                 "List" if args.len() == 1 => Some(Ty::list(type_expr_to_ty(&args[0])?)),
                 "Map" if args.len() == 2 => Some(Ty::Map(

@@ -75,6 +75,15 @@ for (const binding of contributes.keybindings || []) {
   check(commands.includes(binding.command), `keybinding command ${binding.command} is not contributed`);
 }
 check(extensionSource.includes("'lsp'"), 'the extension must start morrow lsp');
+check(
+  extensionSource.includes('createFileSystemWatcher') &&
+    extensionSource.includes('workspace/didChangeWatchedFiles'),
+  'the extension must watch morrow.toml and notify the language server'
+);
+check(
+  extensionSource.includes('**/*.morrow'),
+  'the extension must watch project .morrow sources'
+);
 check(!extensionSource.includes('vscode-languageclient'), 'no language client dependency is allowed');
 check(fs.existsSync(path.join(root, 'src', 'extension.js')), 'src/extension.js must exist');
 
@@ -148,12 +157,19 @@ const keywords = [
   'dyn', 'else', 'enum', 'ensures', 'extend', 'extern', 'false', 'fn', 'for',
   'if', 'in', 'let', 'loop', 'match', 'move', 'mut', 'pub', 'pure', 'region',
   'requires', 'return', 'scope', 'self', 'Self', 'static', 'throw', 'throws',
-  'trait', 'true', 'type', 'unsafe', 'use', 'var', 'where', 'while', 'Unit'
+  'trait', 'true', 'type', 'unsafe', 'use', 'import', 'package', 'var', 'where', 'while', 'Unit',
+  'alias', 'class', 'data', 'constructor', 'init', 'Number', 'Double', 'String', 'Integer', 'Boolean'
 ];
 const missing = keywords.filter((keyword) => !grammarText.includes(keyword));
 check(missing.length === 0, `grammar is missing keywords: ${missing.join(', ')}`);
 check(grammarText.includes('interpolation'), 'string interpolation must be highlighted');
 check(grammarText.includes('comment.line.documentation'), 'doc comments must be highlighted');
+check(
+  grammarText.includes('punctuation.definition.type.begin.morrow') &&
+    grammarText.includes('entity.name.type.morrow') &&
+    grammarText.includes('variable.parameter.morrow'),
+  '/** ... */ doc comments must highlight tags, types and parameters'
+);
 check(grammarText.includes('constant.numeric.hex'), 'hex numbers must be highlighted');
 check(grammarText.includes('entity.name.function'), 'functions must be highlighted');
 
@@ -212,5 +228,6 @@ check(split.push(other.subarray(other.length - 1)).length === 1, 'the final byte
 const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
 check(readme.includes('morrow lsp'), 'the README must name morrow lsp');
 check(readme.includes('Honest limits'), 'the README must state its limits');
+check(readme.includes('morrow.toml'), 'the README must explain project dependency reloads');
 
 console.log(`validate: ok (${checks} checks, ${regexes} grammar regexes)`);

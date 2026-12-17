@@ -150,10 +150,13 @@ Notice what the reader learns: `Padded` has exactly the behaviour written here.
 There is no hidden base class, no `super` call reaching an ancestor three levels
 up, and no question about initialization order.
 
-## 5.3 Constructors, invariants, encapsulation
+## 5.3 Constructors, classes and invariants
 
-There is no `new` keyword and no constructor body. A product type is constructed
-with a literal, and validation lives in a named function:
+There is no `new` keyword. A product type can be constructed with a literal,
+with a `class` header's automatic constructor, or with a declared
+`constructor` or `init` block. `class`, `data class` and `type` share one
+nominal product model with value semantics; `class` is a declaration style,
+not a separate type category. Validation can still live in a named function:
 
 ```morrow
 pub type Email = distinct Text
@@ -166,15 +169,65 @@ extend Email {
     }
 }
 
-// Outside the module:
-let email = Email.parse(input)?              // the only way to get an Email
+class Account(owner: Text, balance: Int = 0) {
+    history: List<Int> = []
+    init {
+        if self.balance < 0 { panic("negative balance") }
+    }
+    fn canWithdraw(amount: Int) -> Bool { self.balance >= amount }
+    fn deposit(self: mut Account, amount: Int) {
+        self.balance += amount
+        self.history.push(amount)
+    }
+}
+
+class Session {
+    token: Text
+    constructor(token: Text) {
+        self.token = token
+    }
+}
 ```
+
+The declaration styles have one meaning:
+
+- **Type-style** (`type Vec2 = { x: Number, y: Number }`) declares fields and
+  keeps literal construction. `extend Vec2 { ... }` adds methods only; it
+  cannot add fields or change layout.
+- **Automatic constructor** (`class Rectangle(width: Float, height: Float)`)
+  turns header parameters into public fields in order and into the automatic
+  constructor's parameters. Defaults are allowed. The trailing body is
+  optional.
+- **Automatic constructor with `init`** runs field defaults in declaration
+  order, assigns the header parameters, then runs `init` once with a mutable
+  `self`.
+- **Custom constructor** (`class { constructor(...) { ... } }`) binds
+  parameters, binds `self` as a mutable place, and runs the body. Every field
+  without a default must be assigned on every path (`T034`). A class with a
+  `constructor` cannot be built with a struct literal (`T034`).
+- **`data class`** is a synonym for `class`.
+- **Methods** declared in a class body or an `extend` body share one method
+  table. A method may omit its receiver parameter; the receiver is then an
+  implicit read-only `self: view Target`. Mutation needs an explicit
+  `fn f(self: mut Target, ...)` receiver and a mutable place at the call site.
+- **Constructor delegation** (`this(...)` inside a constructor) is not
+  implemented. Constructors can call helper functions and constructors of other
+  types.
+
+`@struct` and `@cstruct` are attributes on product declarations, not a separate
+declaration category. `@struct` asserts declaration-order fields and value
+semantics. `@cstruct("CName")` and `extern c type CName = { ... }` imply
+`@struct`, restrict fields to C-compatible types (`T016`), and record C ABI
+intent; writing `@struct` with either reports `P0025`. FFI calls are not
+implemented and the native backend does not emit layouts yet, so no padding or
+ABI offset is promised. Custom conversion hooks are an unresolved design and
+none is implemented (see `docs/types-and-classes.md`).
 
 - **O-1.** A `distinct` type's constructor is visible only in its defining module.
   This is how validation is enforced structurally rather than by convention.
 - **O-2.** A product type with all-`pub` fields can be built with a literal from
-  anywhere. If a field is private, external code must use a declared
-  constructor or `Default`.
+  anywhere, unless it declares a `constructor`. If a field is private,
+  external code must use a declared constructor or `Default`.
 - **O-3.** Field defaults (`label: Text = ""`) make `Type { x: 1, .. }` legal;
   all non-defaulted fields are required. A missing field is an error listing the
   missing names.
@@ -183,7 +236,8 @@ let email = Email.parse(input)?              // the only way to get an Email
   like one.
 - **O-5.** Construction of a product type whose fields are all private is
   impossible outside the module, even with a literal. Libraries expose
-  `Type.new(..)` or `Type.parse(..)` and can keep invariants.
+  `Type.new(..)`, `Type.parse(..)`, or a declared `constructor` and can keep
+  invariants.
 
 Mutating methods take `mut Self` and therefore require a mutable place at the
 call site:
@@ -305,7 +359,8 @@ pub type User = {
 
 ## 5.5 Identity and reference semantics
 
-Morrow has no reference types and no `class`. Identity is a *handle*, and the
+Morrow has no reference types and no implementation inheritance (`class` is a
+product declaration style). Identity is a *handle*, and the
 handle says what it costs:
 
 ```morrow
@@ -374,9 +429,16 @@ for i in particles.rows() {              // index-based, no aliasing
 
 | Declaration | Visible in |
 |---|---|
-| (none) | the current module and its child modules |
-| `pub(package)` | the current package |
-| `pub` | everyone who can import the module |
+| (none) | the current file only |
+| `pub(package)` | the current logical package, or the current file's default package when no `package` declaration is present |
+| `pub` | everyone who can import the file, package or dependency |
+
+Package APIs export `pub` and `pub(package)`; external dependencies export
+`pub` only. Using a hidden declaration through a file import, package import,
+namespace alias, qualified path or glob reports `T012`. A namespace alias never
+bypasses visibility. Project-wide discovery in `project` and `hybrid` modes
+also respects visibility. The organization modes and package identity rules are
+in [12 §12.2](12-modules.md#122-modules-oop-modes-and-logical-packages).
 
 **O-20.** There is no `protected`, no `friend`, no `internal` keyword, and no
 visibility that depends on inheritance. Three levels cover every case the review
@@ -391,19 +453,21 @@ Morrow unbundles them:
 
 | Java class feature | Morrow |
 |---|---|
-| fields | `type` fields |
-| methods | `extend` |
+| fields | `type` fields or `class` header/properties |
+| methods | class body or `extend` |
 | interface | `trait` |
 | `extends` | composition + forwarding |
 | `implements` | `extend T : Trait` |
 | identity | `Shared<T>` / `Rc<T>` |
-| `new` | `Type { .. }` or `Type.new(..)` |
+| `new` | `Type { .. }`, `Type(...)` or a `constructor`/`init` block |
 | `private` fields | unmarked fields |
 | `final` class | `@sealed` trait or no `dyn` |
 | `static` members | module-level `fn`/`const` |
 | anonymous class | closure or `dyn` object with a local type |
 | `instanceof` | `match` on an enum, or a checked `Json` accessor |
 
-Every row is a smaller concept than the class, and the whole table is four
-declarations. The cost is verbosity in designs that lean on inheritance for
+The `class` and `data class` forms bundle fields, constructors and methods as
+syntax over the same four declarations; they add no inheritance or reference
+identity. Every row is a smaller concept than a Java class, and the whole table
+is four declarations. The cost is verbosity in designs that lean on inheritance for
 code reuse; §5.2 and [21](21-tradeoffs.md#214-no-implementation-inheritance) accept that cost openly.

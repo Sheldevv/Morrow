@@ -23,7 +23,10 @@ website, CI/CD, editor support and troubleshooting. Every example is indexed in
 [examples/README.md](examples/README.md).
 
 Editors: `morrow lsp` is a language server with diagnostics, completion, hover,
-signature help, inlay hints and semantic tokens. Ready-made extensions live in
+signature help, go-to-definition, inlay hints and semantic tokens. It reads
+`morrow.toml` and `[language] oop_mode`, loads project source files, logical
+packages and dependencies through the shared checker, and reloads when the
+manifest or a project `.morrow` source changes. Ready-made extensions live in
 [`editors/vscode`](editors/vscode/README.md) and
 [`editors/zed`](editors/zed/README.md); [docs/editors.md](docs/editors.md) has
 the setup steps and the limits.
@@ -60,6 +63,18 @@ Implemented: lexer, parser, type checker, typed failure propagation, explicit
 file access, embedded assets, a test runner and a CLI. Also implemented: four
 execution models that share the front end and semantic reference.
 
+The language now includes the `Number` type (keeps an underlying `Int` or
+`Float`, interoperates with `Int`/`Float`/`Double` in strict mode), transparent
+type aliases (`alias` and `type`, built-in `String`/`Integer`/`Boolean`/`Double`,
+cycle and `Decimal` diagnostics), unified `class` / `data class` / `type`
+declaration styles with automatic and custom constructors, `init` and implicit
+read-only `self` methods, and `@struct` / `@cstruct` / `extern c type`
+attributes on the same product model. Concise collection and map types use
+known type names, never capitalization, to separate maps from records. See
+[docs/types-and-classes.md](docs/types-and-classes.md). `Number` and project
+classes work in the interpreter, bytecode VM, fused executables and WebAssembly;
+the native direct backend refuses them with `N001`.
+
 The v0.5 ecosystem adds a self-hosted registry with accounts, tokens,
 organizations, ownership, yanking and reports; remote and git dependencies with
 a lockfile, shared cache and offline installs; semantic versioning; Ed25519
@@ -73,13 +88,25 @@ local self-hosted registry and site. A hosted copy runs on FreeBuff Sites at
 the bytecode VM, the interpreter and the native C generator through WebAssembly
 in a Web Worker, and embeds Monaco Editor with Morrow syntax highlighting, so
 users can edit and run the examples without installing anything. A Playwright
-browser test suite runs in CI; see [docs/ci-cd.md](docs/ci-cd.md). The compiler
-still cannot import compiled `.mpk` libraries or `.mh` headers.
+browser test suite runs in CI; see [docs/ci-cd.md](docs/ci-cd.md).
+
+`morrow check`, `morrow run`, `morrow test` and `morrow lsp` import direct
+project dependencies and project source files, including Morrow source
+libraries, `.mh` headers, declarations extracted from C headers, logical
+packages, selected declarations, namespace aliases, brace groups and `*`
+globs. Three project modes are selected with `[language] oop_mode = "project" |
+"file" | "hybrid"` (default `hybrid`). See [docs/modules.md](docs/modules.md)
+and [docs/libraries.md](docs/libraries.md). Bytecode and native `morrow build`
+do not link library imports or multi-file project sources yet, and calling a C
+function in the interpreter panics with an explicit message until native FFI
+exists.
 
 Not implemented yet: copy-on-write storage, regions, traits, user generic
-functions, modules, concurrency, GC, FFI, lazy iterators, a fixed-width bytecode
-lowering, and native code for aggregates. The native backend covers the scalar
-core and refuses the rest with `N001`; the fused model runs the full language.
+functions, concurrency, GC, FFI, lazy iterators, a fixed-width bytecode
+lowering, and native code for aggregates. Multi-file source modules work in
+`morrow check`, `run`, `test` and `lsp`; `morrow build` still compiles one file.
+The native backend covers the scalar core and refuses the rest with `N001`; the
+fused model runs the full language.
 [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) is the exact matrix.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md), [spec/25](spec/25-execution-models.md),
@@ -165,6 +192,36 @@ morrow doc --json examples/ecosystem/src/main.morrow > api.mh
 morrow doc --from-header api.mh
 ```
 
+### Importing a library
+
+Add the dependency to `morrow.toml`, then import it:
+
+```morrow
+use geometry          // exposes Rect, wider(...), countValid(...) directly
+use raylib as rl      // exposes rl.InitWindow(...), rl.Vector2, rl.LIGHTGRAY
+
+fn main() {
+    let r: Rect = { width: 4, height: 5 }
+    print(r.area())
+}
+```
+
+`use NAME` exposes the library's public functions, types, enums, constants,
+variant paths and public `extend` methods without a prefix. `use NAME as alias`
+exposes them only through `alias.Name`. `import` is a synonym for `use`, and
+project files support logical `package` declarations, package globs, explicit
+file imports and brace groups under the selected OOP mode (see
+[docs/modules.md](docs/modules.md)). Public `extend` methods work on values of
+imported types. Path dependencies, project and shared cache packages, and
+registry packages downloaded on demand are supported; git dependencies must be
+installed into the cache first. C headers contribute types, constants and
+function signatures with parameters and comments for checking, completion and
+hover; C function bodies are not translated.
+
+The interpreter, checker, test runner and language server load modules. Bytecode
+and native `morrow build` reject library imports and multi-file project builds
+with an explicit message.
+
 Plugins are separate executables with `plugin.toml`, an API version and declared
 permissions. The CLI checks both before starting one, and installation never
 runs plugin code. This is explicit policy, not an OS sandbox. See
@@ -177,7 +234,7 @@ and toolchain pages, accounts and a dashboard, and a downloads page that reads
 GitHub Releases directly. CI and release automation are in
 `.github/workflows/`; the first published release is
 [v0.5.0](https://github.com/Sheldevv/Morrow/releases/tag/v0.5.0), and the latest
-is [v0.5.1](https://github.com/Sheldevv/Morrow/releases/tag/v0.5.1). Releases
+is [v0.5.2](https://github.com/Sheldevv/Morrow/releases/tag/v0.5.2). Releases
 include CLI and VM archives, the VS Code `.vsix` and the Zed extension package.
 See [docs/ci-cd.md](docs/ci-cd.md).
 

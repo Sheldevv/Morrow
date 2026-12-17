@@ -1,0 +1,8 @@
+[package]
+name = "oop-project-demo"
+version = "0.1.0"
+kind = "application"
+description = "Project-oriented OOP: discovery and logical packages."
+
+[language]
+oop_mode = "project"

@@ -1,0 +1,10 @@
+package game.entities
+
+pub type Player = {
+    pub name: Text,
+    pub health: Int
+}
+
+pub fn spawnPlayer(name: Text) -> Player = Player { name: name, health: startingHealth() }
+
+pub fn describe(player: view Player) -> Text = "{player.name}: {player.health}"

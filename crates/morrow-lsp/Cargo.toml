@@ -12,3 +12,7 @@ path = "src/bin/morrow-lsp.rs"
 morrow-syntax.workspace = true
 morrow-semantics.workspace = true
 morrow-diagnostics.workspace = true
+morrow-package.workspace = true
+ureq = "3.6"
+serde_json = "1.0"
+toml = "0.8"

@@ -37,6 +37,41 @@ functions and stream capabilities.
 
 Not implemented yet: `fmt`, `lint` and `repl`. They print a message and exit 2.
 
+## Project organization and imports
+
+`morrow check`, `morrow run`, `morrow test` and `morrow lsp` follow
+`[language] oop_mode` in `morrow.toml` (`project`, `file` or `hybrid`; default
+`hybrid`). They load direct dependencies and all project source files under
+`src/`, resolve logical `package` declarations and check imports with the same
+module loader. See [modules.md](modules.md) for the full rules.
+
+```morrow
+package game
+
+import game.entities as entities   // namespace alias
+import game.entities.*             // package contents
+import entities.{player, enemy}    // file imports (file mode)
+
+fn main() {
+    let p = entities.Player { health: 10 }
+    print(p.health)
+}
+```
+
+`use` and `import` are synonyms. Selected declarations
+(`import game.entities.Player`), braces, per-item aliases and globs work in one
+resolver. `morrow lsp` uses the same project loader and reloads when
+`morrow.toml` or a project `.morrow` source changes.
+
+The dependency API surface is built from Morrow source, `.mh` headers or C
+header declarations (types, constants, function signatures, parameters and
+attached comments). Path dependencies are read from their directory; `.mpk`
+packages come from `.morrow/packages`, the shared cache, or the registry, which
+is queried and cached on demand. Calling a C function in the interpreter panics
+with an explicit message until FFI exists. Bytecode and native `morrow build`
+reject library imports and multi-file project builds; use `morrow run`,
+`morrow test` or `morrow check`. See [libraries.md](libraries.md).
+
 ## Build options
 
 | Option | Meaning |

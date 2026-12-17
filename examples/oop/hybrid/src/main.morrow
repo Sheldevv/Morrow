@@ -1,0 +1,12 @@
+package game
+
+import game.entities as entities
+import game.entities.{Enemy, spawnPlayer}
+import game.systems.*
+
+fn main() {
+    let player = spawnPlayer("Ada")
+    let enemy = Enemy { name: "Slime", damage: 3 }
+    print(entities.describe(player))
+    print(fight(player, enemy))
+}

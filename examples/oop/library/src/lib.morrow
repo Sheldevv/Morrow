@@ -1,0 +1,16 @@
+package geometry
+
+pub type Rect = {
+    pub width: Int,
+    pub height: Int
+}
+
+pub extend Rect {
+    pub fn area(self: view Rect) -> Int = self.width * self.height
+}
+
+pub fn wider(a: Rect, b: Rect) -> Rect {
+    let width = if a.width > b.width { a.width } else { b.width }
+    let height = if a.height > b.height { a.height } else { b.height }
+    return Rect { width: width, height: height }
+}

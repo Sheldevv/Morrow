@@ -11,12 +11,15 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use morrow_cli::{
-    analyze_with_leniency, bytecode_image, collect_assets, current_executable_has_fused_footer,
-    current_fused_payload, execute_tests_with_conversions, execute_with_conversions,
+    analyze_with_check_config, bytecode_image, collect_assets, current_executable_has_fused_footer,
+    current_fused_payload, execute_tests_with_modules, execute_with_modules,
     fuse_current_executable, fused_host_marked, human_size, project_template_for, read_source,
-    resolve_main_path, write_executable, Analysis, HELLO_TEMPLATE, LIBRARY_TEMPLATE,
+    resolve_main_path, write_executable, Analysis, RelatedFileDiagnostics, HELLO_TEMPLATE,
+    LIBRARY_TEMPLATE,
 };
+use morrow_semantics::CheckConfig;
 mod ecosystem;
+mod modules;
 mod pkg;
 mod plugins;
 mod registry;
@@ -405,7 +408,7 @@ fn create_project(directory: &Path, name: &str, kind: &str) -> Result<(), String
     Ok(())
 }
 
-fn load(path: &str) -> Result<(String, Analysis), ExitCode> {
+fn load(path: &str) -> Result<(String, Analysis, modules::LoadedModules), ExitCode> {
     let source = match read_source(path) {
         Ok(source) => source,
         Err(error) => {
@@ -420,8 +423,66 @@ fn load(path: &str) -> Result<(String, Analysis), ExitCode> {
             return Err(ExitCode::from(2));
         }
     };
-    let analysis = analyze_with_leniency(&source, true, config);
-    Ok((source, analysis))
+    let loaded_modules = modules::load_project_modules(path, &source);
+    for warning in &loaded_modules.warnings {
+        eprintln!("morrow: {warning}");
+    }
+    let check_config = if let Some(project) = &loaded_modules.project {
+        project.config_for_path(Path::new(path))
+    } else {
+        CheckConfig {
+            oop_mode: loaded_modules.mode,
+            current_file: None,
+            current_package: None,
+        }
+    };
+    let mut analysis = analyze_with_check_config(
+        &source,
+        true,
+        config.clone(),
+        &loaded_modules.apis,
+        check_config,
+    );
+    if let Some(project) = &loaded_modules.project {
+        let main_canonical =
+            std::fs::canonicalize(Path::new(path)).unwrap_or_else(|_| PathBuf::from(path));
+        if let Some(main_file) = project
+            .files
+            .iter()
+            .find(|file| file.absolute_path == main_canonical)
+        {
+            for (relative, diagnostic) in &project.diagnostics {
+                if relative == &main_file.relative_path {
+                    analysis.diagnostics.push(diagnostic.clone());
+                }
+            }
+        }
+        for file in &project.files {
+            if file.absolute_path == main_canonical {
+                continue;
+            }
+            let mut other = analyze_with_check_config(
+                &file.source,
+                false,
+                config.clone(),
+                &project.modules,
+                project.config_for_file(file),
+            );
+            for (relative, diagnostic) in &project.diagnostics {
+                if relative == &file.relative_path {
+                    other.diagnostics.push(diagnostic.clone());
+                }
+            }
+            if !other.diagnostics.is_empty() {
+                analysis.related.push(RelatedFileDiagnostics {
+                    path: file.absolute_path.to_string_lossy().to_string(),
+                    source: file.source.clone(),
+                    diagnostics: other.diagnostics,
+                });
+            }
+        }
+    }
+    Ok((source, analysis, loaded_modules))
 }
 
 fn project_syntax_config(path: &Path) -> Result<morrow_syntax::LeniencyConfig, String> {
@@ -474,7 +535,7 @@ fn command_run(arguments: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let (source, analysis) = match load(&path) {
+    let (source, analysis, loaded_modules) = match load(&path) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
@@ -544,10 +605,11 @@ fn command_run(arguments: &[String]) -> ExitCode {
             }
         };
     }
-    let result = execute_with_conversions(
+    let result = execute_with_modules(
         &analysis.program,
         &analysis.types,
         &analysis.conversions,
+        loaded_modules.runtime,
         program_args,
     );
     print!("{}", result.stdout);
@@ -710,7 +772,7 @@ fn command_build(arguments: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let (source, analysis) = match load(&path) {
+    let (source, analysis, loaded_modules) = match load(&path) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
@@ -720,6 +782,20 @@ fn command_build(arguments: &[String]) -> ExitCode {
     }
     if !analysis.diagnostics.is_empty() {
         eprint!("{}", analysis.render(&path, &source));
+    }
+    if let Some(project) = &loaded_modules.project {
+        if project.files.len() > 1 {
+            eprintln!("morrow build: multi-file project sources (packages, project-wide declarations and imported project files) are not supported in native or bytecode builds yet; use `morrow run` or `morrow check`");
+            return ExitCode::from(2);
+        }
+    }
+    if !loaded_modules.runtime.is_empty()
+        && analysis.program.items.iter().any(|item| {
+            matches!(&item.kind, ItemKind::Use(declaration) if declaration.path.first().map(String::as_str) != Some("std"))
+        })
+    {
+        eprintln!("morrow build: `use` of library modules is not supported in native or bytecode builds yet; use `morrow run`");
+        return ExitCode::from(2);
     }
 
     let project = toolchain::project_for_path(Path::new(&path));
@@ -1056,11 +1132,11 @@ fn command_check(arguments: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let (source, analysis) = match load(&path) {
+    let (source, analysis, _loaded_modules) = match load(&path) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
-    if !analysis.diagnostics.is_empty() {
+    if !analysis.diagnostics.is_empty() || analysis.has_errors() {
         eprint!("{}", analysis.render(&path, &source));
     }
     if analysis.has_errors() {
@@ -1079,7 +1155,7 @@ fn command_test(arguments: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let (source, analysis) = match load(&path) {
+    let (source, analysis, loaded_modules) = match load(&path) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
@@ -1087,8 +1163,12 @@ fn command_test(arguments: &[String]) -> ExitCode {
         eprint!("{}", analysis.render(&path, &source));
         return ExitCode::from(1);
     }
-    let outcomes =
-        execute_tests_with_conversions(&analysis.program, &analysis.types, &analysis.conversions);
+    let outcomes = execute_tests_with_modules(
+        &analysis.program,
+        &analysis.types,
+        &analysis.conversions,
+        loaded_modules.runtime,
+    );
     if outcomes.is_empty() {
         eprintln!("morrow test: no `@test` functions in {path}");
         return ExitCode::from(1);
@@ -1126,7 +1206,7 @@ fn command_audit(arguments: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let (source, analysis) = match load(&path) {
+    let (source, analysis, _loaded_modules) = match load(&path) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };

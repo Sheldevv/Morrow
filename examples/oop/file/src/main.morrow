@@ -1,0 +1,9 @@
+import entities.{player, enemy}
+import systems.*
+
+fn main() {
+    let player = Player { name: "Ada", health: 10 }
+    let enemy = Enemy { name: "Slime", damage: 3 }
+    print(playerLabel(player))
+    print(fight(player, enemy))
+}

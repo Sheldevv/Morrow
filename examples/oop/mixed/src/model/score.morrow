@@ -1,0 +1,9 @@
+package app.model
+
+pub type Score = {
+    pub value: Int
+}
+
+pub extend Score {
+    pub fn doubled(self: view Score) -> Int = self.value + self.value
+}

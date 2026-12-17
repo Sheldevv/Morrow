@@ -1,0 +1,5 @@
+package game.entities.ai
+
+import game.entities as entities
+
+pub fn chooseAction(enemy: view entities.Enemy) -> Int = enemy.damage

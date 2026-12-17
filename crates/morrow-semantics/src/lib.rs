@@ -7,7 +7,18 @@
 //! dot variants and empty containers).
 
 pub mod check;
+pub mod module;
+pub mod project;
 pub mod ty;
 
-pub use check::{check, check_library, CheckResult};
+pub use check::{
+    check, check_library, check_library_with_config, check_library_with_modules, check_with_config,
+    check_with_modules, module_api, CheckConfig, CheckResult, EnumInfo, FnSig, Mode, ParamInfo,
+    ResolvedImports, StructInfo, UnqualifiedImport,
+};
+pub use module::ModuleApi;
+pub use project::{
+    build_project_sources, check_config_for, file_module_path, source_files, ProjectFile,
+    ProjectSources,
+};
 pub use ty::{capability, Ty, CAPABILITIES};

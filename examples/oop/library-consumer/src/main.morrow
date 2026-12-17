@@ -1,0 +1,10 @@
+use geometry as geo
+
+fn main() {
+    let a = geo.Rect { width: 3, height: 4 }
+    let b = geo.Rect { width: 5, height: 2 }
+    let big = geo.wider(a, b)
+    print(a.area())
+    print(big.width)
+    print(big.height)
+}

@@ -9,6 +9,9 @@ second type system or a separate dialect.
 Leniency never changes the meaning of arithmetic, removes runtime safety
 checks, hides a failed operation, or makes an unsafe operation safe. A program
 that does not ask for leniency behaves exactly as it did before this feature.
+The `Number` type interoperates with `Int` and `Float` in every profile,
+including `strict`; that rule is part of the type system, not a leniency
+setting. See [types-and-classes.md](types-and-classes.md).
 
 ## Profiles at a glance
 

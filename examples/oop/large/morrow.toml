@@ -1,0 +1,8 @@
+[package]
+name = "oop-large-demo"
+version = "0.1.0"
+kind = "application"
+description = "A larger hybrid project with packages, slices, aliases and package visibility."
+
+[language]
+oop_mode = "hybrid"

@@ -1,0 +1,10 @@
+package game.entities
+
+pub type Player = {
+    pub name: Text,
+    pub health: Int
+}
+
+pub extend Player {
+    pub fn label(self: view Player) -> Text = "{self.name} ({self.health})"
+}

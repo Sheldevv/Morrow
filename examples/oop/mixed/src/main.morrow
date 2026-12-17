@@ -1,0 +1,13 @@
+package app
+
+// The legacy/ files use explicit file imports; the modern packages use
+// package, selected and glob imports.
+import legacy.{format, math}
+import app.model.Score
+import app.services.*
+
+fn main() {
+    let score = Score { value: 7 }
+    print(banner("morrow"))
+    print(boost(score) + double(3))
+}

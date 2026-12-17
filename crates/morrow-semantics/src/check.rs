@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use morrow_diagnostics::{Diagnostic, Span};
 use morrow_syntax::*;
 
+use crate::module::ModuleApi;
 use crate::ty::{capability, Ty};
 
 #[derive(Clone, Debug)]
@@ -26,6 +27,14 @@ pub struct StructInfo {
     pub fields: Vec<FieldInfo>,
     pub distinct: bool,
     pub alias: bool,
+    /// True when the type has an explicit or automatic constructor call.
+    pub has_constructors: bool,
+    /// Parameter lists of explicit `constructor(...)` declarations.
+    pub constructor_params: Vec<Vec<ParamInfo>>,
+    /// Parameters of the automatic constructor `class Name(...)`.
+    pub auto_params: Vec<ParamInfo>,
+    /// Requested representation (`@struct`, `@cstruct`, `extern c type`).
+    pub repr: StructRepr,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -46,6 +55,9 @@ pub struct ParamInfo {
     pub ty: Ty,
     pub mode: Mode,
     pub has_default: bool,
+    /// A trailing `...args: T` parameter accepts any number of extra
+    /// arguments. Used by imported C functions such as `TextFormat`.
+    pub variadic: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -82,25 +94,102 @@ pub struct CheckResult {
     /// Implicit conversions keyed by the expression's full span, so a conversion
     /// on a binary expression cannot affect its left operand (they share a start).
     pub conversions: HashMap<(usize, usize), Ty>,
+    /// Fully resolved imports, exposed so the LSP reuses the checker's decisions.
+    pub resolved_imports: ResolvedImports,
+}
+
+/// Project/context configuration for one checked source file.
+#[derive(Clone, Debug)]
+pub struct CheckConfig {
+    pub oop_mode: OopMode,
+    /// Source path relative to the project root (`src/main.morrow`).
+    pub current_file: Option<String>,
+    /// Explicit logical package of the current file, if it declares one.
+    pub current_package: Option<String>,
+}
+
+impl Default for CheckConfig {
+    fn default() -> Self {
+        CheckConfig {
+            oop_mode: OopMode::default(),
+            current_file: None,
+            current_package: None,
+        }
+    }
+}
+
+/// Imports resolved by the checker. LSP features and the CLI read this instead
+/// of reimplementing import rules.
+#[derive(Clone, Debug, Default)]
+pub struct ResolvedImports {
+    /// Namespace aliases to module indices (`import pkg as alias`, `use lib as x`).
+    pub aliases: HashMap<String, Vec<usize>>,
+    /// Modules whose visible declarations are available without a prefix.
+    pub unqualified: Vec<UnqualifiedImport>,
+    /// Every module imported by this file.
+    pub imported_modules: Vec<usize>,
+    /// Explicit logical package of this file, if any.
+    pub local_package: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnqualifiedImport {
+    pub module: usize,
+    /// `None` means all visible declarations; `Some(name)` selects one member.
+    pub selected: Option<String>,
 }
 
 pub fn check(program: &Program) -> CheckResult {
-    check_with_options(program, true)
+    check_with_modules(program, &[])
 }
 
 /// Check a library module. It has no `main`, but every declaration and body is
 /// checked exactly like an executable. Used for `.mpk` library packages.
 pub fn check_library(program: &Program) -> CheckResult {
-    check_with_options(program, false)
+    check_library_with_modules(program, &[])
 }
 
-fn check_with_options(program: &Program, require_main: bool) -> CheckResult {
-    let mut checker = Checker::new(program);
+/// Check a program with imported library modules available to `use`.
+pub fn check_with_modules(program: &Program, modules: &[ModuleApi]) -> CheckResult {
+    check_with_modules_options(program, modules, true, CheckConfig::default())
+}
+
+/// Check a library module with imported library modules available to `use`.
+pub fn check_library_with_modules(program: &Program, modules: &[ModuleApi]) -> CheckResult {
+    check_with_modules_options(program, modules, false, CheckConfig::default())
+}
+
+/// Check with project OOP mode and logical package context.
+pub fn check_with_config(
+    program: &Program,
+    modules: &[ModuleApi],
+    config: CheckConfig,
+) -> CheckResult {
+    check_with_modules_options(program, modules, true, config)
+}
+
+/// Check a library with project OOP mode and logical package context.
+pub fn check_library_with_config(
+    program: &Program,
+    modules: &[ModuleApi],
+    config: CheckConfig,
+) -> CheckResult {
+    check_with_modules_options(program, modules, false, config)
+}
+
+fn check_with_modules_options(
+    program: &Program,
+    modules: &[ModuleApi],
+    require_main: bool,
+    config: CheckConfig,
+) -> CheckResult {
+    let mut checker = Checker::with_modules_config(program, modules, config);
     checker.run_with_options(require_main);
     CheckResult {
         diagnostics: checker.diagnostics,
         types: checker.expr_types,
         conversions: checker.conversions,
+        resolved_imports: checker.resolved_imports,
     }
 }
 
@@ -108,12 +197,39 @@ struct Checker<'a> {
     program: &'a Program,
     structs: HashMap<String, StructInfo>,
     enums: HashMap<String, EnumInfo>,
+    /// Struct and enum shapes reached through a module-qualified type path.
+    /// They support field and pattern checks without exposing the bare name.
+    module_structs: HashMap<String, StructInfo>,
+    module_enums: HashMap<String, EnumInfo>,
     aliases: HashMap<String, Ty>,
+    /// Alias declarations that are resolved on demand so chains work in any
+    /// declaration order and cycles can be reported.
+    alias_decls: HashMap<String, TypeExpr>,
+    alias_spans: HashMap<String, Span>,
+    /// Declaration order, so alias cycle diagnostics are deterministic.
+    alias_order: Vec<String>,
+    alias_stack: Vec<String>,
+    alias_reported: HashSet<String>,
+    constructor_sigs: HashMap<String, Vec<FnSig>>,
+    auto_constructor_sigs: HashMap<String, FnSig>,
     fns: HashMap<String, FnSig>,
     methods: HashMap<(String, String), FnSig>,
     consts: HashMap<String, Ty>,
     fn_decls: HashMap<String, &'a FnDecl>,
     method_decls: HashMap<(String, String), &'a FnDecl>,
+    modules: Vec<ModuleApi>,
+    config: CheckConfig,
+    /// `use NAME as ALIAS` and the implicit prefix from `use NAME`.
+    import_aliases: HashMap<String, usize>,
+    unqualified_modules: Vec<usize>,
+    local_names: HashSet<String>,
+    local_methods: HashSet<(String, String)>,
+    imported_types: HashMap<String, usize>,
+    imported_values: HashMap<String, usize>,
+    visible_modules: HashSet<usize>,
+    project_ambiguous_types: HashMap<String, Vec<String>>,
+    project_ambiguous_values: HashMap<String, Vec<String>>,
+    resolved_imports: ResolvedImports,
 
     diagnostics: Vec<Diagnostic>,
     expr_types: HashMap<usize, Ty>,
@@ -136,17 +252,46 @@ struct Checker<'a> {
 }
 
 impl<'a> Checker<'a> {
-    fn new(program: &'a Program) -> Self {
+    fn with_modules(program: &'a Program, modules: &[ModuleApi]) -> Self {
+        Self::with_modules_config(program, modules, CheckConfig::default())
+    }
+
+    fn with_modules_config(
+        program: &'a Program,
+        modules: &[ModuleApi],
+        config: CheckConfig,
+    ) -> Self {
         Checker {
             program,
             structs: HashMap::new(),
             enums: HashMap::new(),
+            module_structs: HashMap::new(),
+            module_enums: HashMap::new(),
             aliases: HashMap::new(),
+            alias_decls: HashMap::new(),
+            alias_spans: HashMap::new(),
+            alias_order: Vec::new(),
+            alias_stack: Vec::new(),
+            alias_reported: HashSet::new(),
+            constructor_sigs: HashMap::new(),
+            auto_constructor_sigs: HashMap::new(),
             fns: HashMap::new(),
             methods: HashMap::new(),
             consts: HashMap::new(),
             fn_decls: HashMap::new(),
             method_decls: HashMap::new(),
+            modules: modules.to_vec(),
+            config,
+            import_aliases: HashMap::new(),
+            unqualified_modules: Vec::new(),
+            local_names: HashSet::new(),
+            local_methods: HashSet::new(),
+            imported_types: HashMap::new(),
+            imported_values: HashMap::new(),
+            visible_modules: HashSet::new(),
+            project_ambiguous_types: HashMap::new(),
+            project_ambiguous_values: HashMap::new(),
+            resolved_imports: ResolvedImports::default(),
             diagnostics: Vec::new(),
             expr_types: HashMap::new(),
             conversions: HashMap::new(),
@@ -181,14 +326,16 @@ impl<'a> Checker<'a> {
         self.leniency = settings;
         self.register_builtin_enums();
         self.register_names();
+        self.register_imports();
+        self.register_project_discovery();
         self.resolve_aliases();
         self.resolve_structs();
+        self.validate_struct_reprs();
         self.resolve_enums();
         self.register_signatures();
         self.check_consts();
         self.check_struct_defaults();
         self.check_bodies();
-        self.check_uses();
         if require_main {
             self.check_main();
         }
@@ -426,29 +573,76 @@ impl<'a> Checker<'a> {
 
     fn resolve_aliases(&mut self) {
         let program: &'a Program = self.program;
+        // First collect every alias declaration so chains resolve in any
+        // declaration order. Imported aliases are already resolved in modules.
         for item in &program.items {
             let ItemKind::Struct(decl) = &item.kind else {
                 continue;
             };
             if decl.generics.len() > 0 {
-                self.error(
-                    "T090",
-                    format!(
-                        "generic type `{}` is parsed but monomorphisation is not implemented yet",
-                        decl.name
-                    ),
-                    decl.name_span,
-                );
+                if matches!(decl.kind, StructKind::Alias(_)) {
+                    self.error(
+                        "T090",
+                        format!(
+                            "generic type `{}` is parsed but monomorphisation is not implemented yet",
+                            decl.name
+                        ),
+                        decl.name_span,
+                    );
+                }
                 continue;
             }
             if let StructKind::Alias(inner) = &decl.kind {
-                let ty = self.resolve_type(inner);
+                if self
+                    .alias_decls
+                    .insert(decl.name.clone(), inner.clone())
+                    .is_none()
+                {
+                    self.alias_order.push(decl.name.clone());
+                }
+                self.alias_spans.insert(decl.name.clone(), decl.name_span);
                 if let Some(info) = self.structs.get_mut(&decl.name) {
                     info.alias = true;
                 }
-                self.aliases.insert(decl.name.clone(), ty);
             }
         }
+        let names: Vec<String> = self.alias_order.clone();
+        for name in names {
+            let span = self
+                .alias_spans
+                .get(&name)
+                .copied()
+                .unwrap_or(self.program.span);
+            self.resolve_alias_decl(&name, span);
+        }
+    }
+
+    /// Resolve one alias declaration, following alias chains and reporting a
+    /// cycle with `T015`. The resulting type is stored in `aliases`.
+    fn resolve_alias_decl(&mut self, name: &str, span: Span) -> Ty {
+        if let Some(ty) = self.aliases.get(name).cloned() {
+            return ty;
+        }
+        let Some(inner) = self.alias_decls.get(name).cloned() else {
+            return Ty::Unknown;
+        };
+        if let Some(position) = self.alias_stack.iter().position(|entry| entry == name) {
+            let mut chain = self.alias_stack[position..].to_vec();
+            chain.push(name.to_string());
+            if self.alias_reported.insert(name.to_string()) {
+                self.error(
+                    "T015",
+                    format!("circular type alias: {}", chain.join(" -> ")),
+                    span,
+                );
+            }
+            return Ty::Unknown;
+        }
+        self.alias_stack.push(name.to_string());
+        let ty = self.resolve_type(&inner);
+        self.alias_stack.pop();
+        self.aliases.insert(name.to_string(), ty.clone());
+        ty
     }
 
     fn resolve_structs(&mut self) {
@@ -497,6 +691,47 @@ impl<'a> Checker<'a> {
             }
             if let Some(info) = self.structs.get_mut(&decl.name) {
                 info.fields = fields;
+                info.has_constructors =
+                    !decl.constructors.is_empty() || !decl.auto_params.is_empty();
+                info.repr = decl.repr.clone();
+            }
+        }
+    }
+
+    /// Check that `@cstruct` fields use only C-compatible value types.
+    fn validate_struct_reprs(&mut self) {
+        let program: &'a Program = self.program;
+        for item in &program.items {
+            let ItemKind::Struct(decl) = &item.kind else {
+                continue;
+            };
+            if !matches!(decl.repr, StructRepr::CStruct(_)) {
+                continue;
+            }
+            let Some(info) = self.structs.get(&decl.name).cloned() else {
+                continue;
+            };
+            for (index, field) in decl.fields.iter().enumerate() {
+                let Some(field_info) = info.fields.get(index) else {
+                    continue;
+                };
+                let ok = match &field_info.ty {
+                    Ty::Int | Ty::Float | Ty::Bool | Ty::Char => true,
+                    Ty::Named(name) => self.structs.get(name).is_some_and(|inner| {
+                        !inner.alias && matches!(inner.repr, StructRepr::CStruct(_))
+                    }),
+                    _ => false,
+                };
+                if !ok {
+                    self.error(
+                        "T016",
+                        format!(
+                            "field `{}` of C-compatible type `{}` has type `{}`; @cstruct fields must be Int, Float, Bool, Char or another @cstruct type",
+                            field.name, decl.name, field_info.ty
+                        ),
+                        field.ty.span,
+                    );
+                }
             }
         }
     }
@@ -571,6 +806,79 @@ impl<'a> Checker<'a> {
                     let sig = self.signature(function, None);
                     self.fns.insert(function.name.clone(), sig);
                 }
+                ItemKind::Struct(decl) => {
+                    if !matches!(decl.kind, StructKind::Product) {
+                        continue;
+                    }
+                    let target = decl.name.clone();
+                    let receiver = Ty::Named(target.clone());
+                    let mut ctors = Vec::new();
+                    for ctor in &decl.constructors {
+                        let sig = self.signature(ctor, Some(&receiver));
+                        let ctor_sig = FnSig {
+                            name: target.clone(),
+                            params: sig.params,
+                            ret: receiver.clone(),
+                            errors: sig.errors,
+                            pure: sig.pure,
+                            unsafe_fn: sig.unsafe_fn,
+                        };
+                        ctors.push(ctor_sig);
+                    }
+                    let auto_params = if !decl.auto_params.is_empty() {
+                        self.signature_params_only(&decl.auto_params)
+                    } else {
+                        Vec::new()
+                    };
+                    if !auto_params.is_empty() {
+                        self.auto_constructor_sigs.insert(
+                            target.clone(),
+                            FnSig {
+                                name: target.clone(),
+                                params: auto_params.clone(),
+                                ret: receiver.clone(),
+                                errors: BTreeSet::new(),
+                                pure: false,
+                                unsafe_fn: false,
+                            },
+                        );
+                    }
+                    if let Some(info) = self.structs.get_mut(&target) {
+                        info.constructor_params = ctors.iter().map(|c| c.params.clone()).collect();
+                        info.auto_params = auto_params;
+                    }
+                    if !ctors.is_empty() {
+                        self.constructor_sigs.insert(target.clone(), ctors);
+                    }
+                    for method in &decl.methods {
+                        let sig = self.signature(method, Some(&receiver));
+                        if let Some(first) = method.params.first() {
+                            if first.name != "self" {
+                                self.error(
+                                    "T004",
+                                    "a method must have a parameter named `self`",
+                                    method.name_span,
+                                );
+                            }
+                        } else {
+                            self.error(
+                                "T004",
+                                "a method must have a `self` parameter",
+                                method.name_span,
+                            );
+                        }
+                        let key = (target.clone(), method.name.clone());
+                        if self.methods.contains_key(&key) {
+                            self.error(
+                                "T002",
+                                format!("method `{}` is defined twice for `{target}`", method.name),
+                                method.name_span,
+                            );
+                        }
+                        self.methods.insert(key.clone(), sig);
+                        self.method_decls.insert(key, method);
+                    }
+                }
                 ItemKind::Extend(decl) => {
                     let target = match &decl.target.kind {
                         TypeKind::Path { path, .. } => path.last().cloned().unwrap_or_default(),
@@ -614,6 +922,36 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Resolve a parameter list without a full function declaration. Used for
+    /// the automatic constructor of `class Name(...)`.
+    fn signature_params_only(&mut self, params: &[Param]) -> Vec<ParamInfo> {
+        let mut resolved = Vec::new();
+        let mut names = HashSet::new();
+        for param in params {
+            if !names.insert(param.name.clone()) {
+                self.error(
+                    "T005",
+                    format!("parameter `{}` appears twice", param.name),
+                    param.name_span,
+                );
+            }
+            let ty = self.resolve_type(&param.ty);
+            let mode = match param.mode {
+                ParamMode::Value => Mode::Value,
+                ParamMode::Read => Mode::Read,
+                ParamMode::Write => Mode::Write,
+            };
+            resolved.push(ParamInfo {
+                name: param.name.clone(),
+                ty,
+                mode,
+                has_default: param.default.is_some(),
+                variadic: param.variadic,
+            });
+        }
+        resolved
+    }
+
     fn signature(&mut self, function: &FnDecl, receiver: Option<&Ty>) -> FnSig {
         self.generic_names.clear();
         for name in &function.generics {
@@ -652,6 +990,7 @@ impl<'a> Checker<'a> {
                 ty,
                 mode,
                 has_default: param.default.is_some(),
+                variadic: param.variadic,
             });
         }
         let ret = match &function.ret {
@@ -742,27 +1081,700 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_uses(&mut self) {
+    /// Resolve every `use` / `import` item against dependency modules, logical
+    /// packages and project source files.
+    fn register_imports(&mut self) {
         let program: &'a Program = self.program;
+        self.local_names.clear();
+        self.local_methods.clear();
+        for item in &program.items {
+            match &item.kind {
+                ItemKind::Function(function) => {
+                    self.local_names.insert(function.name.clone());
+                }
+                ItemKind::Constant(constant) => {
+                    self.local_names.insert(constant.name.clone());
+                }
+                ItemKind::Struct(decl) => {
+                    self.local_names.insert(decl.name.clone());
+                    for method in &decl.methods {
+                        self.local_methods
+                            .insert((decl.name.clone(), method.name.clone()));
+                    }
+                }
+                ItemKind::Enum(decl) => {
+                    self.local_names.insert(decl.name.clone());
+                }
+                ItemKind::Extend(decl) => {
+                    if let TypeKind::Path { path, .. } = &decl.target.kind {
+                        if let Some(target) = path.last() {
+                            for method in &decl.methods {
+                                self.local_methods
+                                    .insert((target.clone(), method.name.clone()));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.apply_package_declaration();
         for item in &program.items {
             let ItemKind::Use(use_decl) = &item.kind else {
                 continue;
             };
-            match use_decl.path.first().map(String::as_str) {
-                Some("std") => {}
-                Some("crate") => self.error(
-                    "M010",
-                    "module imports are not implemented yet; compile a single file",
-                    use_decl.span,
-                ),
-                Some(other) => self.error(
-                    "T006",
-                    format!("unknown module `{other}`; only `std` imports are accepted in 0.1"),
-                    use_decl.span,
-                ),
-                None => self.error("T006", "empty import path", use_decl.span),
+            let imports = effective_use_items(use_decl);
+            if imports.is_empty() {
+                self.error("T006", "empty import path", use_decl.span);
+                continue;
+            }
+            for declaration in &imports {
+                self.resolve_import_item(declaration, use_decl.span);
             }
         }
+    }
+
+    fn apply_package_declaration(&mut self) {
+        if let Some(decl) = self.program.package.clone() {
+            let name = decl.path.join(".");
+            if !self.config.oop_mode.allows_packages() {
+                self.error(
+                    "T014",
+                    format!(
+                        "`package {name}` is not allowed when `oop_mode = \"file\"`; remove the declaration or set `[language] oop_mode = \"hybrid\"` in morrow.toml"
+                    ),
+                    decl.span,
+                );
+                self.resolved_imports.local_package = None;
+                self.config.current_package = None;
+            } else if name.is_empty() {
+                self.error("T006", "empty `package` declaration", decl.span);
+            } else {
+                self.resolved_imports.local_package = Some(name.clone());
+                self.config.current_package = Some(name);
+            }
+        } else {
+            self.resolved_imports.local_package = self.config.current_package.clone();
+        }
+    }
+
+    fn module_visible(&self, index: usize, name: &str) -> bool {
+        self.modules[index].name_visible_to(name, self.config.current_package.as_deref())
+    }
+
+    fn module_exposes_unqualified(&self, index: usize, name: &str) -> bool {
+        self.resolved_imports.unqualified.iter().any(|entry| {
+            entry.module == index
+                && entry
+                    .selected
+                    .as_deref()
+                    .is_none_or(|selected| selected == name)
+        })
+    }
+
+    fn report_hidden(&mut self, index: usize, name: &str, label: &str, span: Span) {
+        let origin = self.modules[index].origin_label();
+        self.error(
+            "T012",
+            format!(
+                "{label} `{name}` in {origin} is not visible from this package; mark it `pub` or stay in the same package"
+            ),
+            span,
+        );
+    }
+
+    fn report_project_ambiguity(&mut self, name: &str, origins: &[String], span: Span) {
+        self.error(
+            "T013",
+            format!(
+                "ambiguous declaration `{name}`: visible in {}; add an explicit import or use a qualified name",
+                origins.join(", ")
+            ),
+            span,
+        );
+    }
+
+    /// Find the longest module/package prefix of an import path.
+    fn find_module_prefix(&self, path: &[String]) -> Option<(usize, usize)> {
+        for length in (1..=path.len()).rev() {
+            let prefix = path[..length].join(".");
+            if let Some(index) = self
+                .modules
+                .iter()
+                .position(|module| module.is_dependency && module.matches_name(&prefix))
+            {
+                return Some((index, length));
+            }
+            if self.config.oop_mode.allows_packages() {
+                if let Some(index) = self.modules.iter().position(|module| {
+                    module.is_package
+                        && (module.package.as_deref() == Some(prefix.as_str())
+                            || module.name == prefix
+                            || module.matches_name(&prefix))
+                }) {
+                    return Some((index, length));
+                }
+            }
+            if let Some(index) = self.modules.iter().position(|module| {
+                !module.is_dependency
+                    && !module.is_package
+                    && module.file_module_path.join(".") == prefix
+            }) {
+                return Some((index, length));
+            }
+        }
+        None
+    }
+
+    fn file_module_index(&self, path: &[String]) -> Option<usize> {
+        let prefix = path.join(".");
+        self.modules.iter().position(|module| {
+            !module.is_dependency
+                && !module.is_package
+                && module.file_module_path.join(".") == prefix
+        })
+    }
+
+    fn resolve_file_glob(&self, prefix: &[String], _span: Span) -> Option<Vec<usize>> {
+        let current_dir = self
+            .modules
+            .iter()
+            .find(|module| {
+                !module.is_dependency
+                    && !module.is_package
+                    && module.source_relative.as_deref() == self.config.current_file.as_deref()
+                    && self.config.current_file.is_some()
+            })
+            .map(|module| {
+                let mut directory = module.file_module_path.clone();
+                directory.pop();
+                directory
+            })
+            .unwrap_or_default();
+        let mut candidates: Vec<Vec<String>> = Vec::new();
+        let mut relative = current_dir;
+        relative.extend(prefix.iter().cloned());
+        candidates.push(relative);
+        candidates.push(prefix.to_vec());
+        let mut seen: HashSet<Vec<String>> = HashSet::new();
+        for candidate in candidates {
+            if !seen.insert(candidate.clone()) {
+                continue;
+            }
+            let mut indices: Vec<usize> = self
+                .modules
+                .iter()
+                .enumerate()
+                .filter(|(_, module)| {
+                    !module.is_dependency
+                        && !module.is_package
+                        && module.file_module_path.len() == candidate.len() + 1
+                        && module.file_module_path[..candidate.len()] == candidate[..]
+                        && module.source_relative.as_deref() != self.config.current_file.as_deref()
+                })
+                .map(|(index, _)| index)
+                .collect();
+            if !indices.is_empty() {
+                indices.sort_by(|left, right| {
+                    self.modules[*left]
+                        .file_module_path
+                        .cmp(&self.modules[*right].file_module_path)
+                });
+                return Some(indices);
+            }
+        }
+        None
+    }
+
+    fn record_imported_module(&mut self, index: usize) {
+        self.visible_modules.insert(index);
+        if !self.resolved_imports.imported_modules.contains(&index) {
+            self.resolved_imports.imported_modules.push(index);
+        }
+    }
+
+    fn report_alias_conflict(&mut self, alias: &str, existing: usize, incoming: usize, span: Span) {
+        if existing != incoming {
+            let left = self.modules[existing].origin_label();
+            let right = self.modules[incoming].origin_label();
+            self.error(
+                "T013",
+                format!("ambiguous import alias `{alias}`: refers to both {left} and {right}"),
+                span,
+            );
+        }
+    }
+
+    fn resolve_import_item(&mut self, declaration: &UseItem, declaration_span: Span) {
+        let path = &declaration.path;
+        let span = if declaration.span.end > declaration.span.start {
+            declaration.span
+        } else {
+            declaration_span
+        };
+        if path.is_empty() {
+            self.error("T006", "empty import path", span);
+            return;
+        }
+        if path[0] == "std" {
+            return;
+        }
+        if path[0] == "crate" {
+            self.error(
+                "M010",
+                "`crate` imports are not supported; use a file module path or a logical package",
+                span,
+            );
+            return;
+        }
+        let dotted = path.join(".");
+        if declaration.glob {
+            if let Some(index) = self
+                .modules
+                .iter()
+                .position(|module| module.is_dependency && module.matches_name(&dotted))
+            {
+                if path.len() == 1 {
+                    if let Some(existing) = self.import_aliases.get(&path[0]).copied() {
+                        self.report_alias_conflict(&path[0], existing, index, span);
+                    } else {
+                        self.import_aliases.insert(path[0].clone(), index);
+                    }
+                }
+                self.expose_module(index, None, span);
+                return;
+            }
+            if self.config.oop_mode.allows_packages() {
+                if let Some(index) = self.modules.iter().position(|module| {
+                    module.is_package
+                        && (module.package.as_deref() == Some(dotted.as_str())
+                            || module.name == dotted
+                            || module.matches_name(&dotted))
+                }) {
+                    self.expose_module(index, None, span);
+                    return;
+                }
+            }
+            if let Some(indices) = self.resolve_file_glob(path, span) {
+                for index in indices {
+                    self.expose_module(index, None, span);
+                }
+                return;
+            }
+            if let Some(index) = self.file_module_index(path) {
+                self.expose_module(index, None, span);
+                return;
+            }
+            self.error(
+                "T006",
+                format!("import glob `{dotted}.*` matched no package or source files"),
+                span,
+            );
+            return;
+        }
+        let Some((index, consumed)) = self.find_module_prefix(path) else {
+            self.error(
+                "T006",
+                format!("unknown module or package `{dotted}`"),
+                span,
+            );
+            return;
+        };
+        if consumed == path.len() {
+            if let Some(alias) = &declaration.alias {
+                if let Some(existing) = self.import_aliases.get(alias).copied() {
+                    self.report_alias_conflict(alias, existing, index, span);
+                } else {
+                    self.import_aliases.insert(alias.clone(), index);
+                }
+                self.resolved_imports
+                    .aliases
+                    .entry(alias.clone())
+                    .or_default()
+                    .push(index);
+                self.record_imported_module(index);
+                self.merge_module_methods(index, None);
+                return;
+            }
+            if path.len() == 1 {
+                let key = path[0].clone();
+                if let Some(existing) = self.import_aliases.get(&key).copied() {
+                    self.report_alias_conflict(&key, existing, index, span);
+                } else {
+                    self.import_aliases.insert(key, index);
+                }
+            }
+            self.expose_module(index, None, span);
+            return;
+        }
+        let remainder = &path[consumed..];
+        if remainder.len() != 1 {
+            self.error(
+                "T006",
+                format!("unknown module or package `{dotted}`"),
+                span,
+            );
+            return;
+        }
+        let member = &remainder[0];
+        if let Some(alias) = &declaration.alias {
+            self.error(
+                "T006",
+                format!(
+                    "cannot alias declaration `{member}` from {}; alias the package or module instead",
+                    self.modules[index].origin_label()
+                ),
+                span,
+            );
+            let _ = alias;
+            return;
+        }
+        if !self.modules[index].has_any_item(member) {
+            self.error(
+                "T006",
+                format!(
+                    "{} has no declaration `{member}`",
+                    self.modules[index].origin_label()
+                ),
+                span,
+            );
+            return;
+        }
+        if !self.module_visible(index, member) {
+            self.report_hidden(index, member, "declaration", span);
+            return;
+        }
+        self.expose_module(index, Some(member), span);
+    }
+
+    fn merge_module_methods(&mut self, index: usize, only_target: Option<&str>) {
+        let module = self.modules[index].clone();
+        let mut keys: Vec<(String, String)> = module.methods.keys().cloned().collect();
+        keys.sort();
+        for (target, method) in keys {
+            if let Some(only) = only_target {
+                if target != only {
+                    continue;
+                }
+            }
+            if !self.module_visible(index, &target) {
+                continue;
+            }
+            let key = (target.clone(), method.clone());
+            if !self.local_methods.contains(&key) && !self.methods.contains_key(&key) {
+                if let Some(sig) = module.methods.get(&(target, method)) {
+                    self.methods.insert(key, sig.clone());
+                }
+            }
+        }
+    }
+
+    fn record_type_origin(&mut self, name: &str, index: usize, span: Span) -> bool {
+        if self.local_names.contains(name) {
+            return false;
+        }
+        if let Some(existing) = self.imported_types.get(name).copied() {
+            if existing != index {
+                let left = self.modules[existing].origin_label();
+                let right = self.modules[index].origin_label();
+                self.error(
+                    "T013",
+                    format!("ambiguous name `{name}`: imported from both {left} and {right}"),
+                    span,
+                );
+            }
+            return false;
+        }
+        if self.structs.contains_key(name)
+            || self.enums.contains_key(name)
+            || self.aliases.contains_key(name)
+        {
+            return false;
+        }
+        self.imported_types.insert(name.to_string(), index);
+        true
+    }
+
+    fn record_value_origin(&mut self, name: &str, index: usize, span: Span) -> bool {
+        if self.local_names.contains(name) {
+            return false;
+        }
+        if let Some(existing) = self.imported_values.get(name).copied() {
+            if existing != index {
+                let left = self.modules[existing].origin_label();
+                let right = self.modules[index].origin_label();
+                self.error(
+                    "T013",
+                    format!("ambiguous name `{name}`: imported from both {left} and {right}"),
+                    span,
+                );
+            }
+            return false;
+        }
+        if self.fns.contains_key(name) || self.consts.contains_key(name) {
+            return false;
+        }
+        self.imported_values.insert(name.to_string(), index);
+        true
+    }
+
+    fn remember_module_type(&mut self, index: usize, name: &str) {
+        let Some(module) = self.modules.get(index) else {
+            return;
+        };
+        if let Some(info) = module.structs.get(name) {
+            self.module_structs.insert(name.to_string(), info.clone());
+        }
+        if let Some(info) = module.enums.get(name) {
+            self.module_enums.insert(name.to_string(), info.clone());
+        }
+    }
+
+    fn insert_type_from(&mut self, index: usize, name: &str, span: Span) {
+        let module = self.modules[index].clone();
+        let struct_info = module.structs.get(name).cloned();
+        let enum_info = module.enums.get(name).cloned();
+        let alias = module.aliases.get(name).cloned();
+        if struct_info.is_none() && enum_info.is_none() && alias.is_none() {
+            return;
+        }
+        if !self.record_type_origin(name, index, span) {
+            return;
+        }
+        if let Some(ty) = alias {
+            self.aliases.insert(name.to_string(), ty);
+        } else if let Some(info) = struct_info {
+            self.structs.insert(name.to_string(), info);
+        } else if let Some(info) = enum_info {
+            self.enums.insert(name.to_string(), info);
+        }
+    }
+
+    fn insert_value_from(&mut self, index: usize, name: &str, span: Span) {
+        let module = self.modules[index].clone();
+        let function = module.functions.get(name).cloned();
+        let constant = module.constants.get(name).cloned();
+        if function.is_none() && constant.is_none() {
+            return;
+        }
+        if !self.record_value_origin(name, index, span) {
+            return;
+        }
+        if let Some(sig) = function {
+            self.fns.insert(name.to_string(), sig);
+        } else if let Some(ty) = constant {
+            self.consts.insert(name.to_string(), ty);
+        }
+    }
+
+    /// Expose a module's declarations without a prefix. `only` selects one
+    /// declaration imported explicitly.
+    fn expose_module(&mut self, index: usize, only: Option<&str>, span: Span) {
+        let module = self.modules[index].clone();
+        if let Some(name) = only {
+            if !self.module_visible(index, name) {
+                self.report_hidden(index, name, "declaration", span);
+                return;
+            }
+            self.insert_type_from(index, name, span);
+            self.insert_value_from(index, name, span);
+            self.merge_module_methods(index, Some(name));
+            let entry = UnqualifiedImport {
+                module: index,
+                selected: Some(name.to_string()),
+            };
+            if !self.resolved_imports.unqualified.contains(&entry) {
+                self.resolved_imports.unqualified.push(entry);
+            }
+        } else {
+            let mut type_names: BTreeSet<String> = BTreeSet::new();
+            type_names.extend(module.structs.keys().cloned());
+            type_names.extend(module.enums.keys().cloned());
+            type_names.extend(module.aliases.keys().cloned());
+            for name in type_names {
+                if self.module_visible(index, &name) {
+                    self.insert_type_from(index, &name, span);
+                }
+            }
+            let mut value_names: BTreeSet<String> = BTreeSet::new();
+            value_names.extend(module.functions.keys().cloned());
+            value_names.extend(module.constants.keys().cloned());
+            for name in value_names {
+                if self.module_visible(index, &name) {
+                    self.insert_value_from(index, &name, span);
+                }
+            }
+            self.merge_module_methods(index, None);
+            let entry = UnqualifiedImport {
+                module: index,
+                selected: None,
+            };
+            if !self.resolved_imports.unqualified.contains(&entry) {
+                self.resolved_imports.unqualified.push(entry);
+            }
+        }
+        if !self.unqualified_modules.contains(&index) {
+            self.unqualified_modules.push(index);
+        }
+        self.record_imported_module(index);
+    }
+
+    /// Project/Hybrid discovery of visible declarations from logical packages.
+    fn register_project_discovery(&mut self) {
+        if !self.config.oop_mode.discovers_project_wide() {
+            return;
+        }
+        let mut modules: Vec<usize> = self
+            .modules
+            .iter()
+            .enumerate()
+            .filter(|(_, module)| module.is_package && !module.is_dependency)
+            .map(|(index, _)| index)
+            .collect();
+        if modules.is_empty() {
+            return;
+        }
+        modules.sort_by(|left, right| self.modules[*left].name.cmp(&self.modules[*right].name));
+        let span = self
+            .program
+            .package
+            .as_ref()
+            .map(|package| package.span)
+            .unwrap_or(self.program.span);
+        let mut type_names: BTreeSet<String> = BTreeSet::new();
+        for index in &modules {
+            type_names.extend(self.modules[*index].structs.keys().cloned());
+            type_names.extend(self.modules[*index].enums.keys().cloned());
+            type_names.extend(self.modules[*index].aliases.keys().cloned());
+        }
+        for name in type_names {
+            if self.local_names.contains(&name) || self.imported_types.contains_key(&name) {
+                continue;
+            }
+            let candidates: Vec<usize> = modules
+                .iter()
+                .copied()
+                .filter(|index| {
+                    self.modules[*index].has_type(&name) && self.module_visible(*index, &name)
+                })
+                .collect();
+            if candidates.is_empty() {
+                continue;
+            }
+            let chosen = candidates[0];
+            if candidates.len() > 1 {
+                let origins: Vec<String> = candidates
+                    .iter()
+                    .map(|index| self.modules[*index].origin_label())
+                    .collect();
+                self.project_ambiguous_types
+                    .entry(name.clone())
+                    .or_insert(origins);
+                continue;
+            }
+            if self.modules[chosen].ambiguous.contains(&name) {
+                self.project_ambiguous_types
+                    .entry(name.clone())
+                    .or_insert_with(|| {
+                        vec![format!(
+                            "multiple declarations in {}",
+                            self.modules[chosen].origin_label()
+                        )]
+                    });
+                continue;
+            }
+            self.insert_type_from(chosen, &name, span);
+            self.merge_module_methods(chosen, Some(&name));
+        }
+        let mut value_names: BTreeSet<String> = BTreeSet::new();
+        for index in &modules {
+            value_names.extend(self.modules[*index].functions.keys().cloned());
+            value_names.extend(self.modules[*index].constants.keys().cloned());
+        }
+        for name in value_names {
+            if self.local_names.contains(&name) || self.imported_values.contains_key(&name) {
+                continue;
+            }
+            let candidates: Vec<usize> = modules
+                .iter()
+                .copied()
+                .filter(|index| {
+                    let module = &self.modules[*index];
+                    (module.functions.contains_key(&name) || module.constants.contains_key(&name))
+                        && self.module_visible(*index, &name)
+                })
+                .collect();
+            if candidates.is_empty() {
+                continue;
+            }
+            let chosen = candidates[0];
+            if candidates.len() > 1 {
+                let origins: Vec<String> = candidates
+                    .iter()
+                    .map(|index| self.modules[*index].origin_label())
+                    .collect();
+                self.project_ambiguous_values
+                    .entry(name.clone())
+                    .or_insert(origins);
+                continue;
+            }
+            if self.modules[chosen].ambiguous.contains(&name) {
+                self.project_ambiguous_values
+                    .entry(name.clone())
+                    .or_insert_with(|| {
+                        vec![format!(
+                            "multiple declarations in {}",
+                            self.modules[chosen].origin_label()
+                        )]
+                    });
+                continue;
+            }
+            self.insert_value_from(chosen, &name, span);
+        }
+    }
+
+    /// Resolve a use-site path such as `alias.Type`, `pkg.sub.func` or
+    /// `entities.player.Type` into a module index and the remaining member path.
+    fn resolve_module_path(&self, segments: &[String]) -> Option<(usize, Vec<String>)> {
+        if segments.is_empty() {
+            return None;
+        }
+        if let Some(index) = self.import_aliases.get(&segments[0]).copied() {
+            return Some((index, segments[1..].to_vec()));
+        }
+        for length in (1..=segments.len()).rev() {
+            let prefix = segments[..length].join(".");
+            if self.config.oop_mode.allows_packages() {
+                if let Some(index) = self.modules.iter().enumerate().find_map(|(index, module)| {
+                    if module.is_package
+                        && !module.is_dependency
+                        && (module.package.as_deref() == Some(prefix.as_str())
+                            || module.name == prefix
+                            || module.matches_name(&prefix))
+                    {
+                        Some(index)
+                    } else {
+                        None
+                    }
+                }) {
+                    return Some((index, segments[length..].to_vec()));
+                }
+            }
+            if let Some(index) = self.modules.iter().enumerate().find_map(|(index, module)| {
+                if !module.is_dependency
+                    && !module.is_package
+                    && module.file_module_path.join(".") == prefix
+                    && self.visible_modules.contains(&index)
+                {
+                    Some(index)
+                } else {
+                    None
+                }
+            }) {
+                return Some((index, segments[length..].to_vec()));
+            }
+        }
+        None
     }
 
     fn check_main(&mut self) {
@@ -882,17 +1894,85 @@ impl<'a> Checker<'a> {
 
     fn resolve_path_type(&mut self, path: &[String], args: &[TypeExpr], span: Span) -> Ty {
         let name = path.last().cloned().unwrap_or_default();
+        if path.len() == 1 && self.alias_decls.contains_key(&name) {
+            if !args.is_empty() {
+                self.error(
+                    "T008",
+                    "generic type arguments on an alias are not implemented yet",
+                    span,
+                );
+            }
+            let alias_span = self.alias_spans.get(&name).copied().unwrap_or(span);
+            return self.resolve_alias_decl(&name, alias_span);
+        }
+        if path.len() >= 2 {
+            if let Some((index, rest)) = self.resolve_module_path(path) {
+                if rest.len() != 1 {
+                    self.error("T010", format!("unknown type `{}`", path.join(".")), span);
+                    return Ty::Unknown;
+                }
+                let item = rest[0].clone();
+                if !self.modules[index].has_type(&item) {
+                    if self.modules[index].has_any_item(&item) {
+                        self.report_hidden(index, &item, "type", span);
+                    } else {
+                        self.error(
+                            "T010",
+                            format!(
+                                "unknown type `{item}` in {}",
+                                self.modules[index].origin_label()
+                            ),
+                            span,
+                        );
+                    }
+                    return Ty::Unknown;
+                }
+                if !self.module_visible(index, &item) {
+                    self.report_hidden(index, &item, "type", span);
+                    return Ty::Unknown;
+                }
+                if let Some(ty) = self.modules[index].aliases.get(&item).cloned() {
+                    if !args.is_empty() {
+                        self.error(
+                            "T008",
+                            "generic type arguments on an alias are not implemented yet",
+                            span,
+                        );
+                    }
+                    return ty;
+                }
+                if !args.is_empty() {
+                    self.error(
+                        "T090",
+                        "generic type arguments are not implemented yet",
+                        span,
+                    );
+                }
+                self.remember_module_type(index, &item);
+                self.merge_module_methods(index, Some(&item));
+                return Ty::Named(item);
+            }
+        }
         if self.generic_names.contains(&name) {
             return Ty::Unknown;
         }
         match name.as_str() {
             "Unit" => Ty::Unit,
-            "Int" => Ty::Int,
-            "Float" => Ty::Float,
-            "Bool" => Ty::Bool,
+            "Int" | "Integer" => Ty::Int,
+            "Float" | "Double" => Ty::Float,
+            "Number" => Ty::Number,
+            "Bool" | "Boolean" => Ty::Bool,
             "Char" => Ty::Char,
-            "Text" => Ty::Text,
+            "Text" | "String" => Ty::Text,
             "Bytes" => Ty::Bytes,
+            "Decimal" => {
+                self.error(
+                    "T017",
+                    "`Decimal` is not a built-in alias; Morrow has no decimal floating-point type",
+                    span,
+                );
+                Ty::Unknown
+            }
             "Any" => Ty::Unknown,
             "Option" => {
                 if args.len() != 1 {
@@ -1001,7 +2081,18 @@ impl<'a> Checker<'a> {
                     }
                     return Ty::Named(name);
                 }
-                self.error("T010", format!("unknown type `{}`", path.join(".")), span);
+                if let Some(origins) = self.project_ambiguous_types.get(&name).cloned() {
+                    self.error(
+                        "T013",
+                        format!(
+                            "ambiguous declaration `{name}`: visible in {}; add an explicit import or use a qualified name",
+                            origins.join(", ")
+                        ),
+                        span,
+                    );
+                } else {
+                    self.error("T010", format!("unknown type `{}`", path.join(".")), span);
+                }
                 Ty::Unknown
             }
         }
@@ -1013,6 +2104,12 @@ impl<'a> Checker<'a> {
             || *expected == Ty::Unknown
             || *actual == Ty::Never
         {
+            return;
+        }
+        // `Int` and `Float` are `Number` values without changing their
+        // representation. This widening never depends on leniency and needs
+        // no runtime conversion.
+        if matches!(actual, Ty::Int | Ty::Float) && *expected == Ty::Number {
             return;
         }
         if self.implicit_conversion_allowed(actual, expected) {
@@ -1060,6 +2157,14 @@ impl<'a> Checker<'a> {
         if right == Ty::Unknown {
             return left;
         }
+        // Branches that already involve `Number` keep `Number`; two concrete
+        // numeric types still need a `Number` annotation or an explicit cast.
+        if matches!(left, Ty::Number) && matches!(right, Ty::Int | Ty::Float | Ty::Number) {
+            return Ty::Number;
+        }
+        if matches!(right, Ty::Number) && matches!(left, Ty::Int | Ty::Float) {
+            return Ty::Number;
+        }
         self.error(
             "T030",
             format!("branches have different types: `{left}` and `{right}`"),
@@ -1102,6 +2207,93 @@ impl<'a> Checker<'a> {
                 self.leave_attributes(saved);
             }
         }
+        for item in &program.items {
+            let ItemKind::Struct(decl) = &item.kind else {
+                continue;
+            };
+            if !matches!(decl.kind, StructKind::Product) {
+                continue;
+            }
+            let saved = self.enter_attributes(&item.attributes);
+            let receiver = Ty::Named(decl.name.clone());
+            for method in &decl.methods {
+                let method_saved = self.enter_attributes(&method.attributes);
+                self.check_function(method, Some(&receiver));
+                self.leave_attributes(method_saved);
+            }
+            if let Some(init) = &decl.init {
+                let init_saved = self.enter_attributes(&init.attributes);
+                self.scopes.clear();
+                self.push_scope();
+                self.return_ty = Ty::Unit;
+                self.errors = BTreeSet::new();
+                self.pure = false;
+                self.loop_depth = 0;
+                self.labels.clear();
+                self.caught = 0;
+                self.iter_roots.clear();
+                self.declare("self", receiver.clone(), true);
+                let body_ty = self.check_block(init, Some(&Ty::Unit));
+                self.expect(&body_ty, &Ty::Unit, init.span);
+                self.pop_scope();
+                self.leave_attributes(init_saved);
+            }
+            for ctor in &decl.constructors {
+                self.check_constructor(decl, ctor);
+            }
+            self.leave_attributes(saved);
+        }
+    }
+
+    fn check_constructor(&mut self, decl: &StructDecl, ctor: &FnDecl) {
+        let saved = self.enter_attributes(&ctor.attributes);
+        self.scopes.clear();
+        self.push_scope();
+        self.return_ty = Ty::Unit;
+        self.errors = BTreeSet::new();
+        self.pure = false;
+        self.loop_depth = 0;
+        self.labels.clear();
+        self.caught = 0;
+        self.iter_roots.clear();
+        for param in &ctor.params {
+            let ty = self.resolve_type(&param.ty);
+            self.declare(&param.name, ty, param.mode == ParamMode::Write);
+        }
+        self.declare("self", Ty::Named(decl.name.clone()), true);
+        for param in &ctor.params {
+            if let Some(default) = &param.default {
+                let ty = self.resolve_type(&param.ty);
+                let value_ty = self.check_expr(default, Some(&ty));
+                self.expect(&value_ty, &ty, default.span);
+            }
+        }
+        if let FnBody::Block(block) = &ctor.body {
+            let body_ty = self.check_block(block, Some(&Ty::Unit));
+            self.expect(&body_ty, &Ty::Unit, block.span);
+            let mut assigned = HashSet::new();
+            collect_self_assignments(block, &mut assigned);
+            for field in &decl.fields {
+                if !field.default.is_some() && !assigned.contains(&field.name) {
+                    self.error(
+                        "T034",
+                        format!(
+                            "constructor of `{}` does not initialize field `{}`",
+                            decl.name, field.name
+                        ),
+                        ctor.name_span,
+                    );
+                }
+            }
+        } else {
+            self.error(
+                "T034",
+                "a constructor needs a `{ ... }` body",
+                ctor.name_span,
+            );
+        }
+        self.pop_scope();
+        self.leave_attributes(saved);
     }
 
     fn check_function(&mut self, function: &FnDecl, receiver: Option<&Ty>) {
@@ -1514,6 +2706,9 @@ impl<'a> Checker<'a> {
                 ty
             }
             ExprKind::Field { base, name } => {
+                if let Some((index, rest)) = self.module_qualified_path(expr) {
+                    return self.check_module_value_path(index, &rest, expr.span);
+                }
                 let base_ty = self.check_expr(base, None);
                 self.field_type(&base_ty, name, expr.span)
             }
@@ -1549,7 +2744,11 @@ impl<'a> Checker<'a> {
 
     fn record_fits_struct(&self, actual: &Ty, expected: &Ty) -> bool {
         match (actual, expected) {
-            (Ty::Record(fields), Ty::Named(name)) => match self.structs.get(name) {
+            (Ty::Record(fields), Ty::Named(name)) => match self
+                .structs
+                .get(name)
+                .or_else(|| self.module_structs.get(name))
+            {
                 Some(info) => {
                     info.fields.len() == fields.len()
                         && info.fields.iter().all(|field| {
@@ -1584,7 +2783,11 @@ impl<'a> Checker<'a> {
                 Ty::Unknown
             }
             Ty::Named(type_name) => {
-                if let Some(info) = self.structs.get(type_name) {
+                if let Some(info) = self
+                    .structs
+                    .get(type_name)
+                    .or_else(|| self.module_structs.get(type_name))
+                {
                     if let Some(field) = info.fields.iter().find(|f| f.name == name) {
                         return field.ty.clone();
                     }
@@ -1618,6 +2821,7 @@ impl<'a> Checker<'a> {
             | Ty::Never
             | Ty::Int
             | Ty::Float
+            | Ty::Number
             | Ty::Bool
             | Ty::Char
             | Ty::Text
@@ -1637,9 +2841,15 @@ impl<'a> Checker<'a> {
             Ty::Tuple(items) => items.iter().all(|item| self.is_copy_ty(item)),
             Ty::Array(inner, _) => self.is_copy_ty(inner),
             Ty::Named(name) => {
-                if let Some(info) = self.structs.get(name) {
+                if let Some(info) = self
+                    .structs
+                    .get(name)
+                    .or_else(|| self.module_structs.get(name))
+                {
                     info.fields.iter().all(|field| self.is_copy_ty(&field.ty))
-                } else if let Some(info) = self.enums.get(name) {
+                } else if let Some(info) =
+                    self.enums.get(name).or_else(|| self.module_enums.get(name))
+                {
                     info.variants.iter().all(|variant| {
                         variant
                             .fields
@@ -1793,7 +3003,8 @@ impl<'a> Checker<'a> {
             PatternLiteral::Text(_) => Ty::Text,
             PatternLiteral::Char(_) => Ty::Char,
         };
-        if *ty != Ty::Unknown && literal_ty != *ty {
+        let number_ok = *ty == Ty::Number && matches!(literal_ty, Ty::Int | Ty::Float);
+        if *ty != Ty::Unknown && literal_ty != *ty && !number_ok {
             // An integer literal can match a distinct Int wrapper only through
             // its constructor, not directly.
             self.error(
@@ -1846,7 +3057,11 @@ impl<'a> Checker<'a> {
                 _ => None,
             };
         }
-        match self.enums.get(type_name).and_then(|info| {
+        let enum_info = self
+            .enums
+            .get(type_name)
+            .or_else(|| self.module_enums.get(type_name));
+        match enum_info.and_then(|info| {
             info.variants
                 .iter()
                 .find(|candidate| candidate.name == variant)
@@ -1857,6 +3072,7 @@ impl<'a> Checker<'a> {
                 let known = self
                     .enums
                     .get(type_name)
+                    .or_else(|| self.module_enums.get(type_name))
                     .map(|info| {
                         info.variants
                             .iter()
@@ -1878,6 +3094,39 @@ impl<'a> Checker<'a> {
                 None
             }
         }
+    }
+
+    fn check_variant_call(
+        &mut self,
+        enum_name: &str,
+        variant_name: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> Ty {
+        if !self.enums.contains_key(enum_name) {
+            self.error("T010", format!("unknown type `{enum_name}`"), span);
+            return Ty::Unknown;
+        }
+        let Some(variant) = self.enum_variant(enum_name, variant_name, span) else {
+            return Ty::Unknown;
+        };
+        let field_types: Vec<Ty> = variant.fields.iter().map(|f| f.ty.clone()).collect();
+        if args.len() != field_types.len() {
+            self.error(
+                "T031",
+                format!(
+                    "variant `{enum_name}.{variant_name}` needs {} argument(s), found {}",
+                    field_types.len(),
+                    args.len()
+                ),
+                span,
+            );
+        }
+        for (arg, field_ty) in args.iter().zip(field_types.iter()) {
+            let ty = self.check_expr(&arg.value, Some(field_ty));
+            self.expect(&ty, field_ty, arg.value.span);
+        }
+        Ty::Named(enum_name.to_string())
     }
 
     fn enum_type_name(&self, ty: &Ty) -> Option<String> {
@@ -1920,7 +3169,25 @@ impl<'a> Checker<'a> {
         ty: &Ty,
         span: Span,
     ) {
-        let (type_name, variant) = if let Some(path) = path {
+        let normalized: Option<Vec<String>> = path.and_then(|p| {
+            if p.len() >= 2 {
+                if let Some((index, rest)) = self.resolve_module_path(p) {
+                    let module = &self.modules[index];
+                    if rest.len() == 2 && module.enums.contains_key(&rest[0]) {
+                        return Some(vec![rest[0].clone(), rest[1].clone()]);
+                    }
+                    if rest.len() == 1
+                        && !variant_name.is_empty()
+                        && module.enums.contains_key(&rest[0])
+                    {
+                        return Some(vec![rest[0].clone()]);
+                    }
+                }
+            }
+            None
+        });
+        let effective_path = normalized.as_deref().or(path);
+        let (type_name, variant) = if let Some(path) = effective_path {
             if variant_name.is_empty() {
                 if path.len() == 1 {
                     match self.enum_type_name(ty) {
@@ -1934,10 +3201,24 @@ impl<'a> Checker<'a> {
                             return;
                         }
                     }
+                } else if path.len() == 3
+                    && self
+                        .import_aliases
+                        .get(&path[0])
+                        .is_some_and(|index| self.modules[*index].enums.contains_key(&path[1]))
+                {
+                    (path[1].clone(), path[2].clone())
                 } else {
                     let variant = path.last().cloned().unwrap_or_default();
                     (path[..path.len() - 1].join("."), variant)
                 }
+            } else if path.len() == 2
+                && self
+                    .import_aliases
+                    .get(&path[0])
+                    .is_some_and(|index| self.modules[*index].enums.contains_key(&path[1]))
+            {
+                (path[1].clone(), variant_name.to_string())
             } else {
                 (path.join("."), variant_name.to_string())
             }
@@ -1995,6 +3276,26 @@ impl<'a> Checker<'a> {
         ty: &Ty,
         span: Span,
     ) {
+        let normalized = if path.len() >= 2 {
+            if let Some((index, rest)) = self.resolve_module_path(path) {
+                let matched = {
+                    let module = &self.modules[index];
+                    (rest.len() == 1 && module.structs.contains_key(&rest[0]))
+                        || (rest.len() == 2 && module.enums.contains_key(&rest[0]))
+                };
+                if matched {
+                    self.remember_module_type(index, &rest[0]);
+                    Some(rest)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let path: &[String] = normalized.as_deref().unwrap_or(path);
         if path.len() >= 2 {
             // `Shape.Rect { width, height }` matches an enum variant.
             let variant = path.last().cloned().unwrap_or_default();
@@ -2017,7 +3318,10 @@ impl<'a> Checker<'a> {
         }
         let type_name = path.first().cloned().unwrap_or_default();
         let info = if let Ty::Named(name) = ty {
-            self.structs.get(name).cloned()
+            self.structs
+                .get(name)
+                .or_else(|| self.module_structs.get(name))
+                .cloned()
         } else {
             None
         };
@@ -2125,6 +3429,17 @@ impl<'a> Checker<'a> {
                     let ty = self.check_expr(item, Some(&element_ty));
                     if element_ty == Ty::Unknown {
                         element_ty = ty;
+                    } else if element_ty == ty {
+                        // Same element type.
+                    } else if element_ty.is_numeric() && ty.is_numeric() {
+                        // Mixed numeric elements need a common type. A `Number`
+                        // annotation already covers this; without one, infer
+                        // `Number` so `[1, 2.5]` keeps both representations.
+                        if element_expected.is_some() {
+                            self.expect(&ty, &element_ty, item.span);
+                        } else {
+                            element_ty = Ty::Number;
+                        }
                     } else {
                         self.expect(&ty, &element_ty, item.span);
                     }
@@ -2155,6 +3470,9 @@ impl<'a> Checker<'a> {
                 self.check_variant_expr(name, args, expected, expr.span)
             }
             ExprKind::Field { base, name } => {
+                if let Some((index, rest)) = self.module_qualified_path(expr) {
+                    return self.check_module_value_path(index, &rest, expr.span);
+                }
                 let base_ty = self.check_expr(base, None);
                 self.field_type(&base_ty, name, expr.span)
             }
@@ -2182,8 +3500,16 @@ impl<'a> Checker<'a> {
                         }
                         Ty::option(Ty::Json)
                     }
-                    Ty::Named(name) if self.structs.contains_key(&name) => {
-                        let fields = self.structs[&name].fields.clone();
+                    Ty::Named(name)
+                        if self.structs.contains_key(&name)
+                            || self.module_structs.contains_key(&name) =>
+                    {
+                        let fields = self
+                            .structs
+                            .get(&name)
+                            .or_else(|| self.module_structs.get(&name))
+                            .map(|info| info.fields.clone())
+                            .unwrap_or_default();
                         match literal_text(index) {
                             Some(key) => match fields.iter().find(|field| field.name == key) {
                                 Some(field) => field.ty.clone(),
@@ -2297,7 +3623,16 @@ impl<'a> Checker<'a> {
                 let then_ty = self.check_block(then_block, expected);
                 if let Some(else_branch) = else_branch {
                     let else_ty = self.check_expr(else_branch, expected);
-                    self.unify(then_ty, else_ty, expr.span)
+                    // An annotated `Number` result accepts branches that keep
+                    // different numeric representations.
+                    if matches!(expected, Some(Ty::Number))
+                        && then_ty.is_numeric()
+                        && else_ty.is_numeric()
+                    {
+                        Ty::Number
+                    } else {
+                        self.unify(then_ty, else_ty, expr.span)
+                    }
                 } else {
                     self.expect(&then_ty, &Ty::Unit, then_block.span);
                     Ty::Unit
@@ -2575,6 +3910,103 @@ impl<'a> Checker<'a> {
         if segments.len() == 2 && segments[0] == "Json" && segments[1] == "Null" {
             return Ty::Json;
         }
+        if segments.len() >= 2 {
+            if let Some((index, rest)) = self.resolve_module_path(segments) {
+                if rest.len() == 1 {
+                    let name = &rest[0];
+                    if self.modules[index].constants.contains_key(name) {
+                        if !self.module_visible(index, name) {
+                            self.report_hidden(index, name, "constant", span);
+                            return Ty::Unknown;
+                        }
+                        return self.modules[index].constants[name].clone();
+                    }
+                    if let Some(sig) = self.modules[index].functions.get(name) {
+                        if !self.module_visible(index, name) {
+                            self.report_hidden(index, name, "function", span);
+                            return Ty::Unknown;
+                        }
+                        return Ty::Function(
+                            sig.params.iter().map(|param| param.ty.clone()).collect(),
+                            Box::new(sig.ret.clone()),
+                            sig.errors.clone(),
+                        );
+                    }
+                    if self.modules[index].has_any_item(name) {
+                        if !self.module_visible(index, name) {
+                            self.report_hidden(index, name, "declaration", span);
+                        } else {
+                            self.error(
+                                "T011",
+                                format!(
+                                    "{} has no value `{name}`",
+                                    self.modules[index].origin_label()
+                                ),
+                                span,
+                            );
+                        }
+                    } else {
+                        self.error(
+                            "T011",
+                            format!(
+                                "{} has no value `{name}`",
+                                self.modules[index].origin_label()
+                            ),
+                            span,
+                        );
+                    }
+                    return Ty::Unknown;
+                }
+                if rest.len() == 2 && self.modules[index].enums.contains_key(&rest[0]) {
+                    let enum_name = rest[0].clone();
+                    let variant_name = rest[1].clone();
+                    if !self.module_visible(index, &enum_name) {
+                        self.report_hidden(index, &enum_name, "enum", span);
+                        return Ty::Unknown;
+                    }
+                    let module = self.modules[index].clone();
+                    if let Some(info) = module.enums.get(&enum_name) {
+                        if let Some(variant) = info
+                            .variants
+                            .iter()
+                            .find(|variant| variant.name == variant_name)
+                        {
+                            if !variant.fields.is_empty() {
+                                self.error(
+                                    "T031",
+                                    format!(
+                                        "variant `{enum_name}.{variant_name}` needs {} argument(s)",
+                                        variant.fields.len()
+                                    ),
+                                    span,
+                                );
+                            }
+                            return Ty::Named(enum_name);
+                        }
+                    }
+                    if let Some(variant) = self.enum_variant(&enum_name, &variant_name, span) {
+                        if !variant.fields.is_empty() {
+                            self.error(
+                                "T031",
+                                format!(
+                                    "variant `{enum_name}.{variant_name}` needs {} argument(s)",
+                                    variant.fields.len()
+                                ),
+                                span,
+                            );
+                        }
+                        return Ty::Named(enum_name);
+                    }
+                    return Ty::Unknown;
+                }
+                self.error(
+                    "T011",
+                    format!("unknown name `{}`", segments.join(".")),
+                    span,
+                );
+                return Ty::Unknown;
+            }
+        }
         if segments.len() == 1 {
             let name = &segments[0];
             if let Some((ty, moved)) = self.lookup(name).map(|var| (var.ty.clone(), var.moved)) {
@@ -2595,8 +4027,26 @@ impl<'a> Checker<'a> {
                     sig.errors.clone(),
                 );
             }
-            self.error("T011", format!("unknown name `{name}` in this scope"), span);
+            if let Some(origins) = self.project_ambiguous_values.get(name).cloned() {
+                self.report_project_ambiguity(name, &origins, span);
+            } else {
+                self.error("T011", format!("unknown name `{name}` in this scope"), span);
+            }
             return Ty::Unknown;
+        }
+        // Fields on a constant, local or imported without an alias.
+        if segments.len() >= 2 {
+            if let Some(ty) = self.consts.get(&segments[0]).cloned() {
+                return self.field_chain_on(None, ty, &segments[1..], span);
+            }
+            let module_index = self.unqualified_modules.iter().copied().find(|index| {
+                self.modules[*index].constants.contains_key(&segments[0])
+                    && self.module_exposes_unqualified(*index, &segments[0])
+            });
+            if let Some(index) = module_index {
+                let ty = self.modules[index].constants[&segments[0]].clone();
+                return self.field_chain_on(Some(index), ty, &segments[1..], span);
+            }
         }
         // `Enum.Variant`, `Enum.Variant` with payload needs a call.
         let enum_name = segments[..segments.len() - 1].join(".");
@@ -2616,6 +4066,16 @@ impl<'a> Checker<'a> {
                 return Ty::Named(enum_name);
             }
             return Ty::Unknown;
+        }
+        if segments.len() == 2 {
+            if let Some(origins) = self.project_ambiguous_values.get(&segments[0]).cloned() {
+                self.report_project_ambiguity(&segments.join("."), &origins, span);
+                return Ty::Unknown;
+            }
+            if let Some(origins) = self.project_ambiguous_types.get(&segments[0]).cloned() {
+                self.report_project_ambiguity(&segments[0], &origins, span);
+                return Ty::Unknown;
+            }
         }
         self.error(
             "T011",
@@ -2794,6 +4254,15 @@ impl<'a> Checker<'a> {
         left_span: Span,
         right_span: Span,
     ) -> Option<Ty> {
+        // `Number` interoperates with every numeric type in every mode.
+        if *left_ty == Ty::Number || *right_ty == Ty::Number {
+            let left_ok = matches!(left_ty, Ty::Int | Ty::Float | Ty::Number);
+            let right_ok = matches!(right_ty, Ty::Int | Ty::Float | Ty::Number);
+            if left_ok && right_ok {
+                return Some(Ty::Number);
+            }
+            return None;
+        }
         if !self.leniency.implicit_casts_enabled() {
             return None;
         }
@@ -2842,6 +4311,117 @@ impl<'a> Checker<'a> {
 
     fn check_call(&mut self, callee: &Expr, args: &[Arg], span: Span, expected: Option<&Ty>) -> Ty {
         if let ExprKind::Path(segments) = &callee.kind {
+            if segments.len() >= 2 {
+                if let Some((index, rest)) = self.resolve_module_path(segments) {
+                    let module = self.modules[index].clone();
+                    if rest.len() == 1 {
+                        let member = rest[0].clone();
+                        if let Some(sig) = module.functions.get(&member).cloned() {
+                            if !self.module_visible(index, &member) {
+                                self.report_hidden(index, &member, "function", span);
+                                return Ty::Unknown;
+                            }
+                            return self.check_signature_call(&sig, args, span, false);
+                        }
+                        if let Some(ty) = module.constants.get(&member).cloned() {
+                            if !self.module_visible(index, &member) {
+                                self.report_hidden(index, &member, "constant", span);
+                                return Ty::Unknown;
+                            }
+                            return self.check_function_value_call(ty, args, span);
+                        }
+                        if let Some(info) = module.structs.get(&member).cloned() {
+                            if !self.module_visible(index, &member) {
+                                self.report_hidden(index, &member, "type", span);
+                                return Ty::Unknown;
+                            }
+                            if info.distinct {
+                                if let Some(field) = info.fields.first() {
+                                    if args.len() != 1 {
+                                        self.error(
+                                            "T031",
+                                            format!("`{member}` needs one argument"),
+                                            span,
+                                        );
+                                    }
+                                    if let Some(arg) = args.first() {
+                                        let ty = self.check_expr(&arg.value, Some(&field.ty));
+                                        self.expect(&ty, &field.ty, arg.value.span);
+                                    }
+                                    return Ty::Named(member);
+                                }
+                            }
+                            if info.has_constructors {
+                                self.remember_module_type(index, &member);
+                                return self.check_struct_constructor(&member, &info, args, span);
+                            }
+                            if info.fields.len() == args.len() && !info.fields.is_empty() {
+                                for (field, arg) in info.fields.iter().zip(args.iter()) {
+                                    let ty = self.check_expr(&arg.value, Some(&field.ty));
+                                    self.expect(&ty, &field.ty, arg.value.span);
+                                }
+                                return Ty::Named(member);
+                            }
+                            self.error(
+                                "T011",
+                                format!("`{member}` is a type, not a function"),
+                                span,
+                            );
+                            return Ty::Unknown;
+                        }
+                        if module.has_any_item(&member) && !self.module_visible(index, &member) {
+                            self.report_hidden(index, &member, "declaration", span);
+                        } else {
+                            self.error(
+                                "T011",
+                                format!("{} has no function `{member}`", module.origin_label()),
+                                span,
+                            );
+                        }
+                        return Ty::Unknown;
+                    }
+                    if rest.len() == 2 && module.enums.contains_key(&rest[0]) {
+                        let enum_name = rest[0].clone();
+                        if !self.module_visible(index, &enum_name) {
+                            self.report_hidden(index, &enum_name, "enum", span);
+                            return Ty::Unknown;
+                        }
+                        if let Some(info) = module.enums.get(&enum_name).cloned() {
+                            if let Some(variant) = info
+                                .variants
+                                .iter()
+                                .find(|variant| variant.name == rest[1])
+                                .cloned()
+                            {
+                                if args.len() != variant.fields.len() {
+                                    self.error(
+                                        "T031",
+                                        format!(
+                                            "variant `{enum_name}.{}` takes {} argument(s), found {}",
+                                            rest[1],
+                                            variant.fields.len(),
+                                            args.len()
+                                        ),
+                                        span,
+                                    );
+                                }
+                                for (field, arg) in variant.fields.iter().zip(args.iter()) {
+                                    let ty = self.check_expr(&arg.value, Some(&field.ty));
+                                    self.expect(&ty, &field.ty, arg.value.span);
+                                }
+                                return Ty::Named(enum_name);
+                            }
+                        }
+                        return self.check_variant_call(&enum_name, &rest[1], args, span);
+                    }
+                    self.error(
+                        "T011",
+                        format!("unknown function `{}`", segments.join(".")),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+            }
             if segments.len() == 1 {
                 let name = &segments[0];
                 if let Some(ty) = self.check_free_builtin(name, args, span) {
@@ -2863,6 +4443,29 @@ impl<'a> Checker<'a> {
                             return Ty::Named(name.clone());
                         }
                     }
+                    let target_name = self.resolve_struct_alias_name(name);
+                    if target_name != *name {
+                        if let Some(target) = self.structs.get(&target_name).cloned() {
+                            if target.has_constructors {
+                                return self.check_struct_constructor(
+                                    &target_name,
+                                    &target,
+                                    args,
+                                    span,
+                                );
+                            }
+                            if target.fields.len() == args.len() && !target.fields.is_empty() {
+                                for (field, arg) in target.fields.iter().zip(args.iter()) {
+                                    let ty = self.check_expr(&arg.value, Some(&field.ty));
+                                    self.expect(&ty, &field.ty, arg.value.span);
+                                }
+                                return Ty::Named(target_name.clone());
+                            }
+                        }
+                    }
+                    if info.has_constructors {
+                        return self.check_struct_constructor(name, &info, args, span);
+                    }
                     // Product constructor with all fields in order.
                     if info.fields.len() == args.len() && !info.fields.is_empty() {
                         for (field, arg) in info.fields.iter().zip(args.iter()) {
@@ -2877,7 +4480,11 @@ impl<'a> Checker<'a> {
                 if let Some(callee_ty) = self.lookup(name).map(|var| var.ty.clone()) {
                     return self.check_function_value_call(callee_ty, args, span);
                 }
-                self.error("T011", format!("unknown function `{name}`"), span);
+                if let Some(origins) = self.project_ambiguous_values.get(name).cloned() {
+                    self.report_project_ambiguity(name, &origins, span);
+                } else {
+                    self.error("T011", format!("unknown function `{name}`"), span);
+                }
                 return Ty::Unknown;
             }
             // `Enum.Variant(...)`
@@ -3175,6 +4782,100 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Resolve a transparent alias of a product type to the product name.
+    fn resolve_struct_alias_name(&self, name: &str) -> String {
+        if self.structs.get(name).is_some_and(|info| !info.alias) {
+            return name.to_string();
+        }
+        if let Some(Ty::Named(target)) = self.aliases.get(name) {
+            if self.structs.contains_key(target) {
+                return target.clone();
+            }
+        }
+        name.to_string()
+    }
+
+    /// Whether a parameter list can accept an argument list by arity and
+    /// parameter names (types are checked separately).
+    fn params_accept(&self, params: &[ParamInfo], args: &[Arg]) -> bool {
+        let mut assigned = vec![false; params.len()];
+        let mut next_positional = 0usize;
+        for arg in args {
+            if let Some(name) = &arg.name {
+                let Some(index) = params.iter().position(|param| &param.name == name) else {
+                    return false;
+                };
+                if assigned[index] {
+                    return false;
+                }
+                assigned[index] = true;
+            } else {
+                while next_positional < params.len() && assigned[next_positional] {
+                    next_positional += 1;
+                }
+                if next_positional >= params.len() {
+                    return false;
+                }
+                assigned[next_positional] = true;
+                next_positional += 1;
+            }
+        }
+        params
+            .iter()
+            .enumerate()
+            .all(|(index, param)| assigned[index] || param.has_default)
+    }
+
+    fn check_struct_constructor(
+        &mut self,
+        name: &str,
+        info: &StructInfo,
+        args: &[Arg],
+        span: Span,
+    ) -> Ty {
+        let candidates: Vec<&Vec<ParamInfo>> = if !info.constructor_params.is_empty() {
+            info.constructor_params.iter().collect()
+        } else {
+            vec![&info.auto_params]
+        };
+        let chosen = candidates
+            .iter()
+            .find(|params| self.params_accept(params, args))
+            .copied();
+        let Some(params) = chosen else {
+            let counts: Vec<String> = candidates
+                .iter()
+                .map(|params| {
+                    let required = params.iter().filter(|p| !p.has_default).count();
+                    if required == params.len() {
+                        params.len().to_string()
+                    } else {
+                        format!("{required}..{}", params.len())
+                    }
+                })
+                .collect();
+            self.error(
+                "T031",
+                format!(
+                    "`{name}` has no constructor that accepts {} argument(s); expected {}",
+                    args.len(),
+                    counts.join(" or ")
+                ),
+                span,
+            );
+            return Ty::Named(name.to_string());
+        };
+        let sig = FnSig {
+            name: name.to_string(),
+            params: params.clone(),
+            ret: Ty::Named(name.to_string()),
+            errors: BTreeSet::new(),
+            pure: false,
+            unsafe_fn: false,
+        };
+        self.check_signature_call(&sig, args, span, false)
+    }
+
     fn check_signature_call(
         &mut self,
         sig: &FnSig,
@@ -3212,8 +4913,16 @@ impl<'a> Checker<'a> {
             return sig.call_type();
         }
         let params = &sig.params[offset..];
-        // Map each argument to a parameter index.
+        let variadic = params.last().is_some_and(|param| param.variadic);
+        let fixed_len = if variadic {
+            params.len() - 1
+        } else {
+            params.len()
+        };
+        // Map each argument to a parameter index. Extra positional arguments
+        // go to a trailing variadic parameter (for example `TextFormat`).
         let mut assigned: Vec<Option<usize>> = vec![None; params.len()];
+        let mut extra_args: Vec<&Arg> = Vec::new();
         let mut next_positional = 0usize;
         let mut seen_named = false;
         for (arg_index, arg) in args.iter().enumerate() {
@@ -3238,16 +4947,20 @@ impl<'a> Checker<'a> {
                         arg.value.span,
                     );
                 }
-                while next_positional < params.len() && assigned[next_positional].is_some() {
+                while next_positional < fixed_len && assigned[next_positional].is_some() {
                     next_positional += 1;
                 }
-                let index = if next_positional < params.len() {
-                    Some(next_positional)
-                } else {
+                if next_positional < fixed_len {
+                    let index = Some(next_positional);
+                    next_positional += 1;
+                    index
+                } else if variadic {
+                    extra_args.push(arg);
                     None
-                };
-                next_positional += 1;
-                index
+                } else {
+                    next_positional += 1;
+                    None
+                }
             };
             if let Some(index) = index {
                 if assigned[index].is_some() {
@@ -3261,8 +4974,12 @@ impl<'a> Checker<'a> {
         for (index, param) in params.iter().enumerate() {
             let arg = assigned[index].and_then(|arg_index| args.get(arg_index));
             if let Some(arg) = arg {
-                let ty = self.check_expr(&arg.value, Some(&param.ty));
-                self.expect(&ty, &param.ty, arg.value.span);
+                if param.ty == Ty::Unknown {
+                    self.check_expr(&arg.value, None);
+                } else {
+                    let ty = self.check_expr(&arg.value, Some(&param.ty));
+                    self.expect(&ty, &param.ty, arg.value.span);
+                }
                 match param.mode {
                     Mode::Value => self.consume(&arg.value),
                     Mode::Read => {}
@@ -3279,7 +4996,7 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-            } else if !param.has_default {
+            } else if !param.has_default && !param.variadic {
                 self.error(
                     "T031",
                     format!("missing argument for parameter `{}`", param.name),
@@ -3287,7 +5004,10 @@ impl<'a> Checker<'a> {
                 );
             }
         }
-        if args.len() > params.len() {
+        for arg in extra_args {
+            self.check_expr(&arg.value, None);
+        }
+        if !variadic && args.len() > params.len() {
             self.error(
                 "T031",
                 format!(
@@ -3423,7 +5143,256 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn module_qualified_path(&self, expr: &Expr) -> Option<(usize, Vec<String>)> {
+        let segments = expression_path_segments(expr)?;
+        if segments.is_empty() {
+            return None;
+        }
+        if self.lookup(&segments[0]).is_some() {
+            return None;
+        }
+        self.resolve_module_path(&segments)
+    }
+
+    fn check_module_value_path(&mut self, index: usize, rest: &[String], span: Span) -> Ty {
+        let module = self.modules[index].clone();
+        if rest.len() == 1 {
+            let name = &rest[0];
+            if let Some(ty) = module.constants.get(name) {
+                if !self.module_visible(index, name) {
+                    self.report_hidden(index, name, "constant", span);
+                    return Ty::Unknown;
+                }
+                return ty.clone();
+            }
+            if let Some(sig) = module.functions.get(name) {
+                if !self.module_visible(index, name) {
+                    self.report_hidden(index, name, "function", span);
+                    return Ty::Unknown;
+                }
+                return Ty::Function(
+                    sig.params.iter().map(|param| param.ty.clone()).collect(),
+                    Box::new(sig.ret.clone()),
+                    sig.errors.clone(),
+                );
+            }
+            self.error(
+                "T011",
+                format!("{} has no value `{name}`", module.origin_label()),
+                span,
+            );
+            return Ty::Unknown;
+        }
+        if rest.len() == 2 && module.enums.contains_key(&rest[0]) {
+            let enum_name = rest[0].clone();
+            let variant_name = rest[1].clone();
+            if !self.module_visible(index, &enum_name) {
+                self.report_hidden(index, &enum_name, "enum", span);
+                return Ty::Unknown;
+            }
+            if self.enums.contains_key(&enum_name) {
+                if let Some(variant) = self.enum_variant(&enum_name, &variant_name, span) {
+                    if !variant.fields.is_empty() {
+                        self.error(
+                            "T031",
+                            format!(
+                                "variant `{enum_name}.{variant_name}` needs {} argument(s)",
+                                variant.fields.len()
+                            ),
+                            span,
+                        );
+                    }
+                    return Ty::Named(enum_name);
+                }
+                return Ty::Unknown;
+            }
+            if let Some(info) = module.enums.get(&enum_name) {
+                if let Some(variant) = info
+                    .variants
+                    .iter()
+                    .find(|variant| variant.name == variant_name)
+                {
+                    if !variant.fields.is_empty() {
+                        self.error(
+                            "T031",
+                            format!(
+                                "variant `{enum_name}.{variant_name}` needs {} argument(s)",
+                                variant.fields.len()
+                            ),
+                            span,
+                        );
+                    }
+                    return Ty::Named(enum_name);
+                }
+            }
+        }
+        // Fields on a module constant, such as `rl.LIGHTGRAY.r`.
+        if let Some(ty) = module.constants.get(&rest[0]).cloned() {
+            if !self.module_visible(index, &rest[0]) {
+                self.report_hidden(index, &rest[0], "constant", span);
+                return Ty::Unknown;
+            }
+            return self.field_chain_on(Some(index), ty, &rest[1..], span);
+        }
+        self.error(
+            "T011",
+            format!("unknown name `{}.{}`", module.name, rest.join(".")),
+            span,
+        );
+        Ty::Unknown
+    }
+
+    fn field_chain_on(
+        &mut self,
+        module_index: Option<usize>,
+        mut current: Ty,
+        fields: &[String],
+        span: Span,
+    ) -> Ty {
+        for field_name in fields {
+            let next = match &current {
+                Ty::Named(type_name) => {
+                    let field_ty = module_index
+                        .and_then(|index| self.modules.get(index))
+                        .and_then(|module| module.structs.get(type_name))
+                        .and_then(|info| {
+                            info.fields
+                                .iter()
+                                .find(|field| field.name == *field_name)
+                                .map(|field| field.ty.clone())
+                        })
+                        .or_else(|| {
+                            self.structs.get(type_name).and_then(|info| {
+                                info.fields
+                                    .iter()
+                                    .find(|field| field.name == *field_name)
+                                    .map(|field| field.ty.clone())
+                            })
+                        });
+                    match field_ty {
+                        Some(ty) => ty,
+                        None => {
+                            self.error(
+                                "T021",
+                                format!("`{current}` has no field `{field_name}`"),
+                                span,
+                            );
+                            return Ty::Unknown;
+                        }
+                    }
+                }
+                Ty::Record(record_fields) => {
+                    match record_fields
+                        .iter()
+                        .find(|(name, _)| name == field_name)
+                        .map(|(_, ty)| ty.clone())
+                    {
+                        Some(ty) => ty,
+                        None => {
+                            self.error(
+                                "T021",
+                                format!("the record has no field `{field_name}`"),
+                                span,
+                            );
+                            return Ty::Unknown;
+                        }
+                    }
+                }
+                _ => {
+                    self.error("T021", format!("`{current}` has no fields"), span);
+                    return Ty::Unknown;
+                }
+            };
+            current = next;
+        }
+        current
+    }
+
     fn check_method_call(&mut self, receiver: &Expr, name: &str, args: &[Arg], span: Span) -> Ty {
+        if let Some((index, mut rest)) = self.module_qualified_path(receiver) {
+            rest.push(name.to_string());
+            let module = self.modules[index].clone();
+            if rest.len() == 1 {
+                let function_name = &rest[0];
+                if let Some(sig) = module.functions.get(function_name).cloned() {
+                    if !self.module_visible(index, function_name) {
+                        self.report_hidden(index, function_name, "function", span);
+                        return Ty::Unknown;
+                    }
+                    return self.check_signature_call(&sig, args, span, false);
+                }
+                if let Some(ty) = module.constants.get(function_name).cloned() {
+                    if !self.module_visible(index, function_name) {
+                        self.report_hidden(index, function_name, "constant", span);
+                        return Ty::Unknown;
+                    }
+                    return self.check_function_value_call(ty, args, span);
+                }
+                if let Some(info) = module.structs.get(function_name).cloned() {
+                    if !self.module_visible(index, function_name) {
+                        self.report_hidden(index, function_name, "type", span);
+                        return Ty::Unknown;
+                    }
+                    let struct_name = function_name.clone();
+                    if info.distinct {
+                        if let Some(field) = info.fields.first() {
+                            if args.len() != 1 {
+                                self.error(
+                                    "T031",
+                                    format!("`{struct_name}` needs one argument"),
+                                    span,
+                                );
+                            }
+                            if let Some(arg) = args.first() {
+                                let ty = self.check_expr(&arg.value, Some(&field.ty));
+                                self.expect(&ty, &field.ty, arg.value.span);
+                            }
+                            return Ty::Named(struct_name);
+                        }
+                    }
+                    if info.has_constructors {
+                        self.remember_module_type(index, &struct_name);
+                        return self.check_struct_constructor(&struct_name, &info, args, span);
+                    }
+                    if info.fields.len() == args.len() && !info.fields.is_empty() {
+                        for (field, arg) in info.fields.iter().zip(args.iter()) {
+                            let ty = self.check_expr(&arg.value, Some(&field.ty));
+                            self.expect(&ty, &field.ty, arg.value.span);
+                        }
+                        return Ty::Named(struct_name);
+                    }
+                    self.error(
+                        "T011",
+                        format!("`{struct_name}` is a type, not a function"),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+                self.error(
+                    "T011",
+                    format!("module `{}` has no function `{function_name}`", module.name),
+                    span,
+                );
+                return Ty::Unknown;
+            }
+            if rest.len() == 2 && module.enums.contains_key(&rest[0]) {
+                if !self.module_visible(index, &rest[0]) {
+                    self.report_hidden(index, &rest[0], "enum", span);
+                    return Ty::Unknown;
+                }
+                return self.check_variant_call(&rest[0], &rest[1], args, span);
+            }
+            if module.has_any_item(&rest[0]) && !self.module_visible(index, &rest[0]) {
+                self.report_hidden(index, &rest[0], "declaration", span);
+            } else {
+                self.error(
+                    "T011",
+                    format!("unknown function `{}.{}`", module.name, rest.join(".")),
+                    span,
+                );
+            }
+            return Ty::Unknown;
+        }
         let receiver_ty = self.check_expr(receiver, None);
         if let Some(ty) = self.check_builtin_method(receiver, &receiver_ty, name, args, span) {
             return ty;
@@ -4286,21 +6255,104 @@ impl<'a> Checker<'a> {
         fields: &[(String, Expr)],
         span: Span,
     ) -> Ty {
-        let (type_name, type_fields) = if path.len() == 1 {
+        let mut module_resolved: Option<(String, Vec<FieldInfo>)> = None;
+        let normalized = if path.len() >= 2 {
+            if let Some((index, rest)) = self.resolve_module_path(path) {
+                let module = self.modules[index].clone();
+                if rest.len() == 1 && module.structs.contains_key(&rest[0]) {
+                    if !self.module_visible(index, &rest[0]) {
+                        self.report_hidden(index, &rest[0], "type", span);
+                        return Ty::Unknown;
+                    }
+                    let info = module.structs[&rest[0]].clone();
+                    self.remember_module_type(index, &rest[0]);
+                    module_resolved = Some((rest[0].clone(), info.fields));
+                    Some(rest)
+                } else if rest.len() == 2 && module.enums.contains_key(&rest[0]) {
+                    if !self.module_visible(index, &rest[0]) {
+                        self.report_hidden(index, &rest[0], "enum", span);
+                        return Ty::Unknown;
+                    }
+                    let Some(variant) = module.enums[&rest[0]]
+                        .variants
+                        .iter()
+                        .find(|variant| variant.name == rest[1])
+                        .cloned()
+                    else {
+                        self.error(
+                            "T010",
+                            format!("unknown type `{}` in a struct literal", path.join(".")),
+                            span,
+                        );
+                        return Ty::Unknown;
+                    };
+                    self.remember_module_type(index, &rest[0]);
+                    module_resolved = Some((rest[0].clone(), variant.fields));
+                    Some(rest)
+                } else if rest.len() == 1 && module.has_type(&rest[0]) {
+                    if !self.module_visible(index, &rest[0]) {
+                        self.report_hidden(index, &rest[0], "type", span);
+                        return Ty::Unknown;
+                    }
+                    self.error(
+                        "T010",
+                        format!("`{}` is an alias, not a struct", rest[0]),
+                        span,
+                    );
+                    return Ty::Unknown;
+                } else {
+                    self.error(
+                        "T010",
+                        format!("unknown type `{}` in a struct literal", path.join(".")),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let path: &[String] = normalized.as_deref().unwrap_or(path);
+        let (type_name, type_fields) = if let Some((name, fields)) = module_resolved {
+            (name, fields)
+        } else if path.len() == 1 {
             let name = &path[0];
-            let Some(info) = self.structs.get(name).cloned() else {
-                self.error(
-                    "T010",
-                    format!("unknown type `{name}` in a struct literal"),
-                    span,
-                );
+            let Some(mut info) = self.structs.get(name).cloned() else {
+                if let Some(origins) = self.project_ambiguous_types.get(name).cloned() {
+                    self.report_project_ambiguity(name, &origins, span);
+                } else {
+                    self.error(
+                        "T010",
+                        format!("unknown type `{name}` in a struct literal"),
+                        span,
+                    );
+                }
                 return Ty::Unknown;
             };
+            let mut resolved_name = name.clone();
             if info.alias {
-                self.error("T010", format!("`{name}` is an alias, not a struct"), span);
-                return Ty::Unknown;
+                if let Some(Ty::Named(target)) = self.aliases.get(name).cloned() {
+                    if let Some(target_info) = self.structs.get(&target).cloned() {
+                        info = target_info;
+                        resolved_name = target;
+                    }
+                }
+                if resolved_name == *name {
+                    self.error("T010", format!("`{name}` is an alias, not a struct"), span);
+                    return Ty::Unknown;
+                }
             }
-            (name.clone(), info.fields)
+            if info.has_constructors {
+                self.error(
+                    "T034",
+                    format!("`{resolved_name}` has a constructor; call `{resolved_name}(...)` instead of a struct literal"),
+                    span,
+                );
+                return Ty::Named(resolved_name);
+            }
+            (resolved_name, info.fields)
         } else {
             let variant = path.last().cloned().unwrap_or_default();
             let type_name = path[..path.len() - 1].join(".");
@@ -4427,6 +6479,77 @@ impl<'a> Checker<'a> {
 
 /// Error types that the language predeclares. They have no declaration in
 /// source, so `throws` and `Result` must accept them by name.
+fn collect_self_assignments(block: &Block, out: &mut HashSet<String>) {
+    for stmt in &block.statements {
+        collect_stmt_assignments(stmt, out);
+    }
+    if let Some(tail) = &block.tail {
+        collect_expr_assignments(tail, out);
+    }
+}
+
+fn collect_stmt_assignments(stmt: &Stmt, out: &mut HashSet<String>) {
+    match &stmt.kind {
+        StmtKind::Assign { place, .. } => {
+            if let ExprKind::Field { base, name } = &place.kind {
+                if matches!(&base.kind, ExprKind::Path(path) if path.len() == 1 && path[0] == "self")
+                {
+                    out.insert(name.clone());
+                }
+            }
+        }
+        StmtKind::Expr(expr) => collect_expr_assignments(expr, out),
+        StmtKind::Let { value, .. } => collect_expr_assignments(value, out),
+        StmtKind::Var {
+            value: Some(value), ..
+        } => collect_expr_assignments(value, out),
+        StmtKind::Return(Some(value)) => collect_expr_assignments(value, out),
+        StmtKind::Throw(value) => collect_expr_assignments(value, out),
+        StmtKind::Defer(block) => collect_self_assignments(block, out),
+        StmtKind::Region { block, .. } | StmtKind::Scope { block } => {
+            collect_self_assignments(block, out)
+        }
+        _ => {}
+    }
+}
+
+fn collect_expr_assignments(expr: &Expr, out: &mut HashSet<String>) {
+    match &expr.kind {
+        ExprKind::If {
+            then_block,
+            else_branch,
+            ..
+        } => {
+            collect_self_assignments(then_block, out);
+            if let Some(branch) = else_branch {
+                collect_expr_assignments(branch, out);
+            }
+        }
+        ExprKind::IfLet {
+            then_block,
+            else_branch,
+            ..
+        } => {
+            collect_self_assignments(then_block, out);
+            if let Some(branch) = else_branch {
+                collect_expr_assignments(branch, out);
+            }
+        }
+        ExprKind::Match { arms, .. } => {
+            for arm in arms {
+                collect_expr_assignments(&arm.body, out);
+            }
+        }
+        ExprKind::Loop { block, .. } | ExprKind::While { body: block, .. } => {
+            collect_self_assignments(block, out)
+        }
+        ExprKind::For { body: block, .. } => collect_self_assignments(block, out),
+        ExprKind::Block(block) | ExprKind::Unsafe(block) => collect_self_assignments(block, out),
+        ExprKind::Catch { block, .. } => collect_self_assignments(block, out),
+        _ => {}
+    }
+}
+
 fn is_builtin_error(name: &str) -> bool {
     matches!(name, "JsonError" | "IOError" | "ParseError" | "Timeout")
 }
@@ -4439,6 +6562,36 @@ fn literal_text(expr: &Expr) -> Option<String> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// Dotted path of a `Path` or nested `Field` expression.
+fn expression_path_segments(expr: &Expr) -> Option<Vec<String>> {
+    match &expr.kind {
+        ExprKind::Path(segments) => Some(segments.clone()),
+        ExprKind::Field { base, name } => {
+            let mut segments = expression_path_segments(base)?;
+            segments.push(name.clone());
+            Some(segments)
+        }
+        _ => None,
+    }
+}
+
+/// Expanded import items, with a fallback for ASTs built without `items`.
+fn effective_use_items(declaration: &UseDecl) -> Vec<UseItem> {
+    if !declaration.items.is_empty() {
+        return declaration.items.clone();
+    }
+    if declaration.path.is_empty() {
+        Vec::new()
+    } else {
+        vec![UseItem {
+            path: declaration.path.clone(),
+            glob: false,
+            alias: declaration.alias.clone(),
+            span: declaration.span,
+        }]
     }
 }
 
@@ -4475,11 +6628,139 @@ fn json_encodable(ty: &Ty) -> bool {
 
 fn dynamic_target_supported(ty: &Ty) -> bool {
     match ty {
-        Ty::Int | Ty::Float | Ty::Bool | Ty::Text | Ty::Json | Ty::Named(_) | Ty::Record(_) => true,
+        Ty::Int
+        | Ty::Float
+        | Ty::Number
+        | Ty::Bool
+        | Ty::Text
+        | Ty::Json
+        | Ty::Named(_)
+        | Ty::Record(_) => true,
         Ty::Option(inner) | Ty::List(inner) => dynamic_target_supported(inner),
         Ty::Map(key, value) => **key == Ty::Text && dynamic_target_supported(value),
         _ => false,
     }
+}
+
+/// Build the public API of a library source file. Returns `None` when the
+/// source has parse errors. The returned module can be passed to
+/// `check_with_modules` so another program can `use` it.
+pub fn module_api(name: &str, source: &str) -> Option<ModuleApi> {
+    let parsed = parse_program(source);
+    if parsed
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.is_error())
+    {
+        return None;
+    }
+    let mut checker = Checker::with_modules(&parsed.program, &[]);
+    checker.run_with_options(false);
+    let mut api = extract_module_api(name, &parsed.program, &checker, false);
+    api.is_dependency = true;
+    if let Some(package) = &parsed.program.package {
+        api.package = Some(package.path.join("."));
+    }
+    Some(api)
+}
+
+/// Build a project file API from a parsed program and the current modules.
+/// Includes `pub` and `pub(package)` declarations; private items stay local to
+/// the declaring file and are never part of an API.
+pub(crate) fn project_file_api(
+    name: &str,
+    program: &Program,
+    modules: &[ModuleApi],
+    config: CheckConfig,
+) -> ModuleApi {
+    let mut checker = Checker::with_modules_config(program, modules, config);
+    checker.run_with_options(false);
+    extract_module_api(name, program, &checker, true)
+}
+
+fn extract_module_api(
+    name: &str,
+    program: &Program,
+    checker: &Checker<'_>,
+    include_package_visibility: bool,
+) -> ModuleApi {
+    let mut api = ModuleApi {
+        name: name.to_string(),
+        ..ModuleApi::default()
+    };
+    for item in &program.items {
+        let include = item.visibility == Visibility::Public
+            || (include_package_visibility && item.visibility == Visibility::Package);
+        if !include {
+            continue;
+        }
+        let package_only = item.visibility == Visibility::Package;
+        let mark_package = |item_name: &str, api: &mut ModuleApi| {
+            if package_only {
+                api.package_items.insert(item_name.to_string());
+            }
+        };
+        match &item.kind {
+            ItemKind::Function(function) => {
+                if let Some(sig) = checker.fns.get(&function.name) {
+                    api.functions.insert(function.name.clone(), sig.clone());
+                    mark_package(&function.name, &mut api);
+                }
+            }
+            ItemKind::Constant(constant) => {
+                if let Some(ty) = checker.consts.get(&constant.name) {
+                    api.constants.insert(constant.name.clone(), ty.clone());
+                    mark_package(&constant.name, &mut api);
+                }
+            }
+            ItemKind::Struct(decl) => {
+                if let Some(info) = checker.structs.get(&decl.name) {
+                    if info.alias {
+                        if let Some(ty) = checker.aliases.get(&decl.name) {
+                            api.aliases.insert(decl.name.clone(), ty.clone());
+                        } else {
+                            api.structs.insert(decl.name.clone(), info.clone());
+                        }
+                    } else {
+                        api.structs.insert(decl.name.clone(), info.clone());
+                    }
+                    for method in &decl.methods {
+                        let key = (decl.name.clone(), method.name.clone());
+                        if let Some(sig) = checker.methods.get(&key) {
+                            api.methods.insert(key, sig.clone());
+                        }
+                    }
+                    mark_package(&decl.name, &mut api);
+                } else if let Some(ty) = checker.aliases.get(&decl.name) {
+                    api.aliases.insert(decl.name.clone(), ty.clone());
+                    mark_package(&decl.name, &mut api);
+                }
+            }
+            ItemKind::Enum(decl) => {
+                if let Some(info) = checker.enums.get(&decl.name) {
+                    api.enums.insert(decl.name.clone(), info.clone());
+                    mark_package(&decl.name, &mut api);
+                }
+            }
+            ItemKind::Extend(decl) => {
+                let target = match &decl.target.kind {
+                    TypeKind::Path { path, .. } => path.last().cloned(),
+                    _ => None,
+                };
+                let Some(target) = target else {
+                    continue;
+                };
+                for method in &decl.methods {
+                    let key = (target.clone(), method.name.clone());
+                    if let Some(sig) = checker.methods.get(&key) {
+                        api.methods.insert(key, sig.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    api
 }
 
 #[cfg(test)]

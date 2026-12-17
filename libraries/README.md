@@ -42,11 +42,14 @@ native libraries for Linux, macOS and Windows, plus its planned Morrow header.
 
 ## Current limits
 
-- The reference compiler cannot import library packages yet. The `.mpk` files
-  are complete, reproducible distribution artifacts; source-level linking is
-  future work.
+- `morrow check`, `morrow run`, `morrow test` and `morrow lsp` import project
+  dependencies with `use`, including the Morrow source, `.mh` headers and C
+  header declarations of these libraries. Bytecode and native `morrow build`
+  still do not link library imports, so the `.mpk` files are also complete
+  distribution artifacts.
 - Morrow cannot call C yet. `raylib` bundles the real C headers and libraries,
-  and its `.mh` header records the planned Morrow surface, but FFI calls are
-  future work.
+  and `use raylib` exposes its header declarations, docs and parameters to the
+  checker and language server, but calling a C function panics in the
+  interpreter and FFI calls are future work.
 - `morrow-gfx` has a software frame model, not a GPU/window backend.
   `morrow-gui` has layout and hit testing, not a window or renderer.

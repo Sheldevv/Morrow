@@ -14,6 +14,10 @@ pub enum Ty {
     Never,
     Int,
     Float,
+    /// Type-erased numeric value that keeps its underlying representation
+    /// (`Int` or `Float`). `Int` and `Float` convert to `Number` implicitly,
+    /// independent of leniency; `Number` narrows only with an explicit `as`.
+    Number,
     Bool,
     Char,
     Text,
@@ -66,6 +70,7 @@ impl Ty {
             | Ty::Never
             | Ty::Int
             | Ty::Float
+            | Ty::Number
             | Ty::Bool
             | Ty::Char
             | Ty::Text
@@ -89,7 +94,7 @@ impl Ty {
     }
 
     pub fn is_numeric(&self) -> bool {
-        matches!(self, Ty::Int | Ty::Float)
+        matches!(self, Ty::Int | Ty::Float | Ty::Number)
     }
 
     pub fn is_integer(&self) -> bool {
@@ -112,6 +117,7 @@ impl Ty {
             Ty::Never => "Never".into(),
             Ty::Int => "Int".into(),
             Ty::Float => "Float".into(),
+            Ty::Number => "Number".into(),
             Ty::Bool => "Bool".into(),
             Ty::Char => "Char".into(),
             Ty::Text => "Text".into(),
@@ -156,7 +162,10 @@ impl Ty {
     }
 
     pub fn is_ordered(&self) -> bool {
-        matches!(self, Ty::Int | Ty::Float | Ty::Text | Ty::Char | Ty::Bool)
+        matches!(
+            self,
+            Ty::Int | Ty::Float | Ty::Number | Ty::Text | Ty::Char | Ty::Bool
+        )
     }
 }
 
@@ -167,6 +176,7 @@ impl fmt::Display for Ty {
             Ty::Never => write!(f, "Never"),
             Ty::Int => write!(f, "Int"),
             Ty::Float => write!(f, "Float"),
+            Ty::Number => write!(f, "Number"),
             Ty::Bool => write!(f, "Bool"),
             Ty::Char => write!(f, "Char"),
             Ty::Text => write!(f, "Text"),

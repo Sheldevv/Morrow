@@ -13,6 +13,24 @@ morrow doc src/lib.morrow           # render the public API
 `morrow package` checks a `kind = "library"` project with the same checker, but
 it does not require `main`.
 
+## An import, package or OOP mode fails
+
+Check `[language] oop_mode` in `morrow.toml` and the diagnostic code:
+
+| Code | Cause and fix |
+|---|---|
+| `T014` | A `package` declaration appears in `file` mode. Remove it or switch to `project`/`hybrid`. |
+| `T006` | An imported module, package, selected declaration or glob target does not exist. Check the path, spelling and mode rules. |
+| `T012` | A declaration is private or `pub(package)` outside its logical package. Make it `pub` or access it from its package. |
+| `T013` | A name is ambiguous or an import/alias collides. Qualify it with a package alias or add one explicit import. |
+| `M-1` | Distinct packages import each other in a cycle. Remove one import edge; discovery adds no edges, and same-package cycles are legal. |
+| `P0017` | `package` must appear once, before items (after any `@file:` attributes). |
+| `P0018`–`P0020` | Invalid import/glob/group/alias syntax. See [modules.md](modules.md) for accepted forms. |
+
+`morrow build` rejects multi-file projects and library imports with an
+explicit message; use `morrow check`, `morrow run` or `morrow test` for
+multi-file projects.
+
 ## A native build fails with `N001`
 
 The native backend covers a core of the language: scalars, control flow,

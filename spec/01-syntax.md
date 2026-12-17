@@ -11,7 +11,7 @@ spellings; new code uses `view T`, `T?` and `..`.
 reference compiler implements today. This chapter is normative for 0.3 and
 marks design-only parts where they appear. The reference interpreter implements
 the brace form, records, maps, `view`/`mut`, `T?`, ranges, pipelines, `for mut`,
-`Result` and typed failure propagation. Traits, user generics, regions, modules,
+`Result` and typed failure propagation. Traits, user generics, regions, multi-file
 FFI and the indent form are not implemented.
 
 ## 1.1 Source form
@@ -132,9 +132,14 @@ predeclared. `Json` is a predeclared nominal type, not a keyword. There are 43
 reserved words; the language has no contextual keywords. `map` is contextual:
 it starts a map literal only when `{` follows.
 
-Not in the language, by design: `class`, `interface`, `struct`, `record`,
-`async`, `await`, `yield`, `null`, `nil`, `try`, `finally`, `macro`, `impl`,
-`override`, `virtual`, `new`, `delete`, `goto`, `operator`, `template`.
+`class` and `data class` declare the same nominal product type as `type`
+(see [05](05-objects.md)); `alias` declares a transparent type alias. There is
+no separate `struct` keyword: `@struct`, `@cstruct` and `extern c type` mark
+product declarations with layout intent.
+
+Not in the language, by design: `interface`, `record`, `async`, `await`,
+`yield`, `null`, `nil`, `try`, `finally`, `macro`, `impl`, `override`,
+`virtual`, `new`, `delete`, `goto`, `operator`, `template`.
 
 `is`, `spawn` and `shape` are **not** in 0.3. Use `match` instead of `is`; use
 `type` for a named product instead of `shape`. `static` is reserved, but the
@@ -255,10 +260,12 @@ type Predicate<T> = fn(view T) -> Bool
 
 - `{ }` after `=` declares a **nominal** product type. Fields are separated by
   newlines or commas. `pub` marks a field visible outside the module; default is
-  private. A braced body whose first entry is a type name is a map alias, not a
-  record: `type Index = {Text: Int[]}` means `Map<Text, List<Int>>`. Record
-  fields use lowerCamel, so the existing `type Counter = { value: Int }` keeps
-  its product meaning.
+  private. A braced body is a record when the first entry's name is not a known
+  type name. It is the concise map type when the first entry begins with a
+  known type name (a built-in, or a type/class/enum/alias declared in the
+  file). Capitalisation is never consulted: `type Index = {Text: Int[]}` is a
+  map alias, while `type Pair = { Name: Int, Count: Int }` is a record.
+  `alias Name = {K: V}` is always a map type.
 - `T[]` is the concise spelling of `List<T>`. `T[N]` is the concise spelling of
   `[T; N]`; in 0.3, `N` is a non-negative integer literal. Suffixes bind left
   to right: `Int?[]` is `List<Option<Int>>`, and `Int[]?` is
@@ -285,6 +292,56 @@ type Predicate<T> = fn(view T) -> Bool
   copies `Text` and `List` in O(1) with copy-on-write; the reference interpreter
   copies eagerly, with the same observable value semantics ([03 §3.4](03-memory.md#34-copy-on-write-and-value-semantics)).
 - A product type with a field of a non-`Copy` type is itself non-`Copy`.
+
+### Number and type aliases
+
+`Number` is a built-in numeric type holding either an `Int` or a `Float`
+without converting an integer to a float. `Int`, `Float` and `Double` convert
+to `Number` implicitly in every leniency profile, including `strict`. A
+`Number` narrows only with an explicit `as Int` or `as Float`. Two `Int`
+operands keep integer arithmetic; when either value is a float the operation
+uses binary64. The native direct backend does not implement `Number` yet and
+reports `N001`; all other execution models share the rules in
+[02](02-types.md#number-and-numeric-interoperability).
+
+`alias Name = Type` and `type Name = Type` both declare a transparent alias
+that is identical to its target. Chains resolve on demand and cycles report
+`T015`. Built-in aliases are `String` = `Text`, `Integer` = `Int`,
+`Boolean` = `Bool` and `Double` = `Float`. `Decimal` is not built in and
+reports `T017` because Morrow has no decimal arithmetic; `Double` is binary64.
+
+### Classes
+
+```morrow
+class Counter(start: Int) {
+    value: Int = 0
+    init { self.value = start }
+    fn get() -> Int { self.value }
+    fn add(self: mut Counter, amount: Int) { self.value += amount }
+}
+
+class Service {
+    port: Int
+    constructor(port: Int) { self.port = port }
+}
+
+data class Tag(label: Text)
+type Vec2 = { x: Number, y: Number }
+```
+
+These are conveniences over one product-type model with value semantics and
+no implementation inheritance. Header parameters become public fields and
+automatic constructor parameters. Fields and defaults are initialized first,
+then header parameters are set, then `init` runs once. A custom `constructor`
+must assign every field without a default (`T034`). A class with a constructor
+cannot be built with a struct literal (`T034`). Constructor delegation is not
+implemented. `extend` adds methods only; class and extension methods may omit
+the receiver, which is an implicit read-only `self: view Target`; mutation
+requires an explicit `mut self`. `@struct` asserts declaration-order layout and
+value semantics. `@cstruct("Name")` and `extern c type Name = { ... }` imply
+`@struct` and restrict fields to C-compatible types (`T016`); FFI calls remain
+unimplemented. See [05](05-objects.md#53-constructors-classes-and-invariants)
+and [docs/types-and-classes.md](../docs/types-and-classes.md).
 
 ### Enums
 
@@ -352,7 +409,9 @@ extend Circle : Shape {
 ```
 
 `extend T { }` adds inherent methods. It works on named types and, by structural
-method lookup, on a record whose fields match a declared type. `extend T : A, B
+method lookup, on a record whose fields match a declared type. A method may
+omit its receiver parameter; the parser supplies `self: view T`, so mutation
+still needs an explicit `mut` receiver. `extend T : A, B
 { }` declares trait conformance; it is **parsed but rejected** in 0.3 with
 P0102. Coherence is design-only: a conformance would be legal only if the trait
 or the type is local to the current package (the orphan rule), and it must live
@@ -363,17 +422,22 @@ would add methods but cannot change layout or add state.
 
 ```morrow
 use std.io
-use std.fs
-use std.time.Duration
-use std.http.Client as HttpClient
-use crate.db.pool
-
-pub use crate.db.pool.Pool
+import std.time.Duration
+import entities.player
+import entities.{player, enemy}
+import game.entities as entities
+import game.entities.{Player, Enemy}
+import game.entities.*
+import game.{entities, systems}.*
+import game.entities.SubType as Alias
 ```
 
-Modules are derived from file paths (§1.9). `use` imports names. There is no
-`mod` declaration and no namespace keyword: the file system is the module
-system, so a module can never disagree with its own path.
+Modules are derived from file paths (§1.9). `use` and `import` are synonyms.
+Logical `package a.b` declarations organize declarations in project and hybrid
+modes; file mode uses explicit file imports only. A namespace alias uses
+`entities.Player`; selected declarations, package contents and globs use the
+rules in [12 §12.2](12-modules.md#122-modules-oop-modes-and-logical-packages).
+There is no `class` keyword: use `type` records and `extend` methods.
 
 ### Attributes
 
@@ -859,27 +923,49 @@ two; do not present it as working today.
 myapp/
   morrow.toml
   src/
-    main.morrow             -> module myapp.main         (binary root)
-    lib.morrow              -> module myapp              (library root)
+    main.morrow             -> module main                    (application root)
+    lib.morrow              -> module lib                     (library root)
     net/
       http/
-        client.morrow       -> module myapp.net.http.client
+        client.morrow       -> module net.http.client
   tests/
     client_test.morrow      -> module tests.client_test
 ```
 
-- The module path is the file path below `src/`, with `/` → `.` and `.morrow`
-  removed. There is no `mod` declaration, so a module cannot lie about its path.
-  The reference compiler compiles one file; `use std.*` is accepted and ignored,
-  and other modules are an explicit error (M010). The multi-file rules here are
-  design-only.
-- `lib.morrow` is the package root module; `pub use` re-exports its API.
-- A directory with a `lib.morrow` is a subpackage boundary only if it has its
-  own `morrow.toml`.
-- Every file is private by default; `pub` on an item exports it from its module.
-  Re-export with `pub use`.
-- Cyclic module dependencies inside a package are allowed. Cycles between
-  packages are a compile error ([12 §12.4](12-modules.md#122-modules)).
+- The file module path is the path below `src/`, with `/` → `.` and `.morrow`
+  removed. There is no `mod` declaration, so a file module cannot lie about its
+  path.
+- A project selects one organization mode in `morrow.toml`:
+
+  ```toml
+  [language]
+  oop_mode = "hybrid"   # "project", "file" or "hybrid" (default)
+  ```
+
+  `project` discovers exported declarations project-wide and supports logical
+  packages. `file` requires explicit file imports, rejects `package` (T014) and
+  supports file braces and globs. `hybrid` (default) combines discovery,
+  packages and explicit imports. See
+  [12 §12.2](12-modules.md#122-modules-oop-modes-and-logical-packages).
+- A file can declare one `package a.b` before its items. Packages are logical
+  names and can span files; they do not have to match directories.
+- `use` and `import` are synonyms. Exact module/package imports expose visible
+  declarations unqualified; `as alias` creates a namespace alias; a trailing
+  `.Member` selects one declaration; `.{}` groups items; `.*` imports package
+  contents or direct child files. File globs match direct `.morrow` children
+  only and exclude the importing file.
+- Every file is private by default; `pub` exports from its file/package API and
+  `pub(package)` exports only within the logical package. See
+  [05 §5.7](05-objects.md#57-visibility).
+- `std` imports are accepted and ignored for compatibility; `crate` imports are
+  an error (M010).
+- Cyclic imports inside one logical package are legal. Cycles between distinct
+  packages are error M-1 and print the cycle. File mode has no packages; mutual
+  file imports are allowed there. Project-wide discovery adds no implicit import
+  edges.
+- Multi-file project check, run, test and language-server analysis are
+  implemented. Bytecode and native `morrow build` compile one file and reject
+  multi-file projects and library imports with an explicit message.
 
 ## 1.10 What the syntax refuses to do
 

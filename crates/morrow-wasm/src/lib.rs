@@ -168,6 +168,7 @@ fn run_source(source: &str, engine: Engine, stdin: &str) {
             diagnostics: Vec::new(),
             types: HashMap::new(),
             conversions: HashMap::new(),
+            resolved_imports: morrow_semantics::ResolvedImports::default(),
         }
     } else {
         check(&parsed.program)

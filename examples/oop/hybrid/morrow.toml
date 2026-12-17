@@ -1,0 +1,8 @@
+[package]
+name = "oop-hybrid-demo"
+version = "0.1.0"
+kind = "application"
+description = "Hybrid OOP: packages, aliases, selected imports and a package glob."
+
+[language]
+oop_mode = "hybrid"

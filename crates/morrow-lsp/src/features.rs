@@ -5,20 +5,23 @@
 //! help, inlay hints, definitions, document symbols and semantic tokens from
 //! the same AST. There is no second grammar.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use morrow_diagnostics::{Severity, Span};
-use morrow_semantics::Ty;
+use morrow_semantics::{CheckConfig, Ty, UnqualifiedImport};
 use morrow_syntax::lexer::Punct;
 use morrow_syntax::{
-    lex, Block, Expr, ExprKind, FnBody, FnDecl, ItemKind, PatternKind, StmtKind, Token, TokenKind,
+    lex, Block, Expr, ExprKind, FnBody, FnDecl, ItemKind, OopMode, PatternKind, StmtKind, Token,
+    TokenKind,
 };
 
 use crate::builtins;
 use crate::json::Json;
+use crate::project::ExternalModule;
 use crate::symbols::{type_text, SymbolKind, Symbols};
 use crate::text::LineIndex;
-use crate::{analyze, Analysis};
+use crate::{analyze_with_config, Analysis};
+use morrow_syntax::ast::{StructKind, StructRepr};
 
 pub const TOKEN_TYPES: &[&str] = &[
     "namespace",
@@ -69,15 +72,121 @@ pub struct Document {
     pub index: LineIndex,
     pub tokens: Vec<Token>,
     pub comments: Vec<Comment>,
+    /// Project dependency and source modules available to this document. The
+    /// order matches the `ModuleApi` list used by the checker.
+    pub modules: Vec<ExternalModule>,
+    /// Namespace aliases and module paths that name a module prefix.
+    pub imports: HashMap<String, usize>,
+    /// Modules whose visible declarations are available without a prefix.
+    pub unqualified: Vec<UnqualifiedImport>,
+    /// Package modules discoverable without an import in Project/Hybrid mode.
+    pub project_wide: Vec<usize>,
+    pub local_package: Option<String>,
+    /// Diagnostics from the shared project loader (for example package cycles).
+    pub extra_diagnostics: Vec<morrow_diagnostics::Diagnostic>,
 }
 
 impl Document {
+    #[allow(dead_code)]
     pub fn new(uri: String, source: String, library: bool) -> Document {
-        let analysis = analyze(&source, library);
+        Document::new_with_modules(uri, source, library, Vec::new())
+    }
+
+    pub fn new_with_modules(
+        uri: String,
+        source: String,
+        library: bool,
+        modules: Vec<ExternalModule>,
+    ) -> Document {
+        Document::new_with_project(
+            uri,
+            source,
+            library,
+            modules,
+            CheckConfig::default(),
+            Vec::new(),
+        )
+    }
+
+    pub fn new_with_project(
+        uri: String,
+        source: String,
+        library: bool,
+        modules: Vec<ExternalModule>,
+        config: CheckConfig,
+        extra_diagnostics: Vec<morrow_diagnostics::Diagnostic>,
+    ) -> Document {
+        let mode = config.oop_mode;
+        let analysis = analyze_with_config(&source, library, &modules, config);
         let symbols = Symbols::collect(&analysis.program, &source, &analysis.types);
         let index = LineIndex::new(&source);
         let tokens = lex(&source).tokens;
         let comments = collect_comments(&source, &tokens);
+        let mut imports: HashMap<String, usize> = HashMap::new();
+        let resolved = analysis.resolved_imports.clone();
+        let local_package = resolved.local_package.clone().or_else(|| {
+            analysis
+                .program
+                .package
+                .as_ref()
+                .map(|package| package.path.join("."))
+        });
+        let mut unqualified = resolved.unqualified.clone();
+        let mut imported_modules = resolved.imported_modules.clone();
+        for (alias, indices) in &resolved.aliases {
+            if let Some(&module_index) = indices.first() {
+                imports.insert(alias.clone(), module_index);
+            }
+        }
+        // When the edited source has syntax errors the checker does not run,
+        // so derive completion hints from the parsed import declarations. This
+        // is only a tooling fallback; diagnostics and saved files always use
+        // the shared checker's resolved imports.
+        if analysis.parse_failed
+            && resolved.aliases.is_empty()
+            && resolved.unqualified.is_empty()
+            && resolved.imported_modules.is_empty()
+        {
+            derive_fallback_imports(
+                &analysis.program,
+                &modules,
+                mode,
+                &mut imports,
+                &mut unqualified,
+                &mut imported_modules,
+            );
+        }
+        if mode.allows_packages() {
+            for (module_index, module) in modules.iter().enumerate() {
+                if module.api.is_package
+                    && !module.api.is_dependency
+                    && !imported_modules.contains(&module_index)
+                {
+                    imported_modules.push(module_index);
+                }
+            }
+        }
+        for module_index in imported_modules {
+            let Some(module) = modules.get(module_index) else {
+                continue;
+            };
+            imports
+                .entry(module.primary.clone())
+                .or_insert(module_index);
+            for name in &module.names {
+                imports.entry(name.clone()).or_insert(module_index);
+            }
+        }
+        let project_wide: Vec<usize> = if mode.discovers_project_wide() {
+            modules
+                .iter()
+                .enumerate()
+                .filter(|(_, module)| module.api.is_package && !module.api.is_dependency)
+                .map(|(module_index, _)| module_index)
+                .collect()
+        } else {
+            Vec::new()
+        };
         Document {
             uri,
             source,
@@ -86,7 +195,276 @@ impl Document {
             index,
             tokens,
             comments,
+            modules,
+            imports,
+            unqualified,
+            project_wide,
+            local_package,
+            extra_diagnostics,
         }
+    }
+
+    /// Whether a module declaration is visible to this file.
+    pub fn module_visible(&self, module_index: usize, symbol: &crate::symbols::Symbol) -> bool {
+        let Some(module) = self.modules.get(module_index) else {
+            return false;
+        };
+        // Record fields are part of their type's surface: the checker does not
+        // hide fields of a visible record type, and neither does completion.
+        if symbol.kind == SymbolKind::Field {
+            let Some(container) = symbol.container.as_deref() else {
+                return false;
+            };
+            return module.api.has_type(container)
+                && module
+                    .api
+                    .name_visible_to(container, self.local_package.as_deref())
+                && !module.api.ambiguous.contains(container);
+        }
+        if !module
+            .api
+            .name_visible_to(&symbol.name, self.local_package.as_deref())
+        {
+            return false;
+        }
+        if module.api.ambiguous.contains(&symbol.name) {
+            return false;
+        }
+        matches!(
+            symbol.visibility,
+            morrow_syntax::Visibility::Public | morrow_syntax::Visibility::Package
+        )
+    }
+
+    /// Whether an unqualified import exposes `name` from `module_index`.
+    pub fn exposes_unqualified(&self, module_index: usize, name: &str) -> bool {
+        self.unqualified.iter().any(|entry| {
+            entry.module == module_index
+                && entry
+                    .selected
+                    .as_deref()
+                    .is_none_or(|selected| selected == name)
+        }) || self.project_wide.contains(&module_index)
+    }
+
+    fn unqualified_indices(&self) -> Vec<usize> {
+        let mut indices: Vec<usize> = self.unqualified.iter().map(|entry| entry.module).collect();
+        for &index in &self.project_wide {
+            if !indices.contains(&index) {
+                indices.push(index);
+            }
+        }
+        indices
+    }
+
+    /// Module index and member path immediately left of `dot`, when the
+    /// expression starts with an alias or a module/package path.
+    fn qualified_before(&self, dot: usize) -> Option<(usize, Vec<String>)> {
+        let before = self.source.get(..dot)?.trim_end();
+        let bytes = before.as_bytes();
+        let mut segments: Vec<String> = Vec::new();
+        let mut end = before.len();
+        loop {
+            if end == 0 {
+                break;
+            }
+            let mut start = end;
+            while start > 0
+                && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_')
+            {
+                start -= 1;
+            }
+            if start == end {
+                break;
+            }
+            segments.push(before[start..end].to_string());
+            end = start;
+            while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+                end -= 1;
+            }
+            if end > 0 && bytes[end - 1] == b'.' {
+                end -= 1;
+                while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+                    end -= 1;
+                }
+                continue;
+            }
+            break;
+        }
+        segments.reverse();
+        for split in (1..=segments.len()).rev() {
+            let prefix = segments[..split].join(".");
+            if let Some(&module_index) = self.imports.get(&prefix) {
+                return Some((module_index, segments[split..].to_vec()));
+            }
+        }
+        None
+    }
+
+    fn module_symbol(&self, module_index: usize, name: &str) -> Option<&crate::symbols::Symbol> {
+        let items = &self.modules.get(module_index)?.symbols.items;
+        let order = |kind: SymbolKind| match kind {
+            SymbolKind::Function => 0,
+            SymbolKind::Type | SymbolKind::Enum => 1,
+            SymbolKind::Constant => 2,
+            SymbolKind::Method => 3,
+            SymbolKind::Field => 4,
+            SymbolKind::Variant => 5,
+            _ => 6,
+        };
+        items
+            .iter()
+            .filter(|symbol| symbol.name == name && self.module_visible(module_index, symbol))
+            .min_by_key(|symbol| order(symbol.kind))
+    }
+
+    fn module_variant(
+        &self,
+        module_index: usize,
+        enum_name: &str,
+        variant: &str,
+    ) -> Option<&crate::symbols::Symbol> {
+        self.modules
+            .get(module_index)?
+            .symbols
+            .items
+            .iter()
+            .find(|symbol| {
+                symbol.kind == SymbolKind::Variant
+                    && symbol.name == variant
+                    && symbol.container.as_deref() == Some(enum_name)
+            })
+    }
+
+    fn external_function(&self, name: &str) -> Option<&crate::symbols::Symbol> {
+        let mut indices = self.unqualified_indices();
+        for index in self.imports.values() {
+            if !indices.contains(index) {
+                indices.push(*index);
+            }
+        }
+        for index in indices {
+            let Some(module) = self.modules.get(index) else {
+                continue;
+            };
+            if !self.exposes_unqualified(index, name) {
+                continue;
+            }
+            if let Some(symbol) = module.symbols.items.iter().find(|symbol| {
+                symbol.name == name
+                    && symbol.kind == SymbolKind::Function
+                    && self.module_visible(index, symbol)
+            }) {
+                return Some(symbol);
+            }
+        }
+        None
+    }
+
+    fn unqualified_member(&self, container: &str, member: &str) -> Option<&crate::symbols::Symbol> {
+        for index in self.unqualified_indices() {
+            let Some(module) = self.modules.get(index) else {
+                continue;
+            };
+            if !self.exposes_unqualified(index, container) {
+                continue;
+            }
+            let has_type = module.symbols.items.iter().any(|symbol| {
+                symbol.name == container
+                    && matches!(symbol.kind, SymbolKind::Type | SymbolKind::Enum)
+                    && self.module_visible(index, symbol)
+            });
+            if !has_type {
+                continue;
+            }
+            if let Some(symbol) = module.symbols.items.iter().find(|symbol| {
+                symbol.name == member
+                    && symbol.container.as_deref() == Some(container)
+                    && matches!(symbol.kind, SymbolKind::Variant | SymbolKind::Field)
+                    && self.module_visible(index, symbol)
+            }) {
+                return Some(symbol);
+            }
+        }
+        None
+    }
+
+    fn module_file_location(
+        &self,
+        module_index: usize,
+        predicate: &dyn Fn(&crate::symbols::Symbol) -> bool,
+    ) -> Option<Json> {
+        let module = self.modules.get(module_index)?;
+        for file in &module.files {
+            for symbol in &file.symbols.items {
+                if predicate(symbol) && self.module_visible(module_index, symbol) {
+                    return Some(external_file_location(file, symbol));
+                }
+            }
+        }
+        None
+    }
+
+    /// Definition target for a module-qualified member path.
+    fn qualified_module_definition(
+        &self,
+        module_index: usize,
+        rest: &[String],
+        word: &str,
+    ) -> Option<Json> {
+        if rest.is_empty() {
+            return self.module_file_location(module_index, &|symbol| {
+                symbol.name == word
+                    && matches!(
+                        symbol.kind,
+                        SymbolKind::Function
+                            | SymbolKind::Type
+                            | SymbolKind::Enum
+                            | SymbolKind::Constant
+                            | SymbolKind::Module
+                    )
+            });
+        }
+        let container = rest.last().map(String::as_str).unwrap_or("");
+        self.module_file_location(module_index, &|symbol| {
+            symbol.name == word
+                && symbol.container.as_deref() == Some(container)
+                && matches!(
+                    symbol.kind,
+                    SymbolKind::Variant | SymbolKind::Field | SymbolKind::Method
+                )
+        })
+    }
+
+    /// Definition target for an unqualified imported or discovered name.
+    fn unqualified_definition(&self, word: &str) -> Option<Json> {
+        for index in self.unqualified_indices() {
+            if !self.exposes_unqualified(index, word) {
+                continue;
+            }
+            if let Some(location) = self.qualified_module_definition(index, &[], word) {
+                return Some(location);
+            }
+        }
+        None
+    }
+
+    /// Definition target for a method or field on a receiver type.
+    fn member_definition(&self, type_name: &str, word: &str) -> Option<Json> {
+        for (index, module) in self.modules.iter().enumerate() {
+            for file in &module.files {
+                for symbol in &file.symbols.items {
+                    if symbol.name == word
+                        && symbol.container.as_deref() == Some(type_name)
+                        && matches!(symbol.kind, SymbolKind::Method | SymbolKind::Field)
+                        && self.module_visible(index, symbol)
+                    {
+                        return Some(external_file_location(file, symbol));
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn position(&self, offset: usize) -> Json {
@@ -223,6 +601,9 @@ impl Document {
                             if let Some(symbol) = self.symbols.resolve(name, dot, None) {
                                 return symbol.ty.as_ref().map(|ty| ty.base_name());
                             }
+                            if let Some(symbol) = self.external_function(name) {
+                                return symbol.ty.as_ref().map(|ty| ty.base_name());
+                            }
                             return None;
                         }
                     }
@@ -273,6 +654,120 @@ impl Document {
             None
         }
         find(&self.analysis.program.items, name)
+    }
+}
+
+fn find_fallback_module(
+    modules: &[ExternalModule],
+    path: &[String],
+    mode: OopMode,
+) -> Option<(usize, usize)> {
+    for length in (1..=path.len()).rev() {
+        let prefix = path[..length].join(".");
+        if let Some(index) = modules
+            .iter()
+            .position(|module| module.api.is_dependency && module.matches(&prefix))
+        {
+            return Some((index, length));
+        }
+        if mode.allows_packages() {
+            if let Some(index) = modules.iter().position(|module| {
+                module.api.is_package
+                    && !module.api.is_dependency
+                    && (module.api.package.as_deref() == Some(prefix.as_str())
+                        || module.primary == prefix
+                        || module.matches(&prefix))
+            }) {
+                return Some((index, length));
+            }
+        }
+        if let Some(index) = modules.iter().position(|module| {
+            !module.api.is_dependency
+                && !module.api.is_package
+                && module.api.file_module_path.join(".") == prefix
+        }) {
+            return Some((index, length));
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn derive_fallback_imports(
+    program: &morrow_syntax::Program,
+    modules: &[ExternalModule],
+    mode: OopMode,
+    imports: &mut HashMap<String, usize>,
+    unqualified: &mut Vec<UnqualifiedImport>,
+    imported_modules: &mut Vec<usize>,
+) {
+    for item in &program.items {
+        let ItemKind::Use(declaration) = &item.kind else {
+            continue;
+        };
+        for entry in &declaration.items {
+            let path = &entry.path;
+            if path.is_empty() || path[0] == "std" || path[0] == "crate" {
+                continue;
+            }
+            if entry.glob {
+                if let Some((index, consumed)) = find_fallback_module(modules, path, mode) {
+                    if consumed == path.len() {
+                        if path.len() == 1 {
+                            imports.entry(path[0].clone()).or_insert(index);
+                        }
+                        if !imported_modules.contains(&index) {
+                            imported_modules.push(index);
+                        }
+                        unqualified.push(UnqualifiedImport {
+                            module: index,
+                            selected: None,
+                        });
+                        continue;
+                    }
+                }
+                for (index, module) in modules.iter().enumerate() {
+                    if !module.api.is_dependency
+                        && !module.api.is_package
+                        && module.api.file_module_path.len() == path.len() + 1
+                        && module.api.file_module_path[..path.len()] == path[..]
+                    {
+                        if !imported_modules.contains(&index) {
+                            imported_modules.push(index);
+                        }
+                        unqualified.push(UnqualifiedImport {
+                            module: index,
+                            selected: None,
+                        });
+                    }
+                }
+                continue;
+            }
+            let Some((index, consumed)) = find_fallback_module(modules, path, mode) else {
+                continue;
+            };
+            if !imported_modules.contains(&index) {
+                imported_modules.push(index);
+            }
+            if consumed == path.len() {
+                if let Some(alias) = &entry.alias {
+                    imports.insert(alias.clone(), index);
+                } else {
+                    if path.len() == 1 {
+                        imports.entry(path[0].clone()).or_insert(index);
+                    }
+                    unqualified.push(UnqualifiedImport {
+                        module: index,
+                        selected: None,
+                    });
+                }
+            } else if consumed + 1 == path.len() && entry.alias.is_none() {
+                unqualified.push(UnqualifiedImport {
+                    module: index,
+                    selected: Some(path[consumed].clone()),
+                });
+            }
+        }
     }
 }
 
@@ -340,7 +835,12 @@ fn scan_comments(source: &str, start: usize, end: usize, out: &mut Vec<Comment>)
 
 pub fn diagnostics(document: &Document) -> Json {
     let mut items = Vec::new();
-    for diagnostic in &document.analysis.diagnostics {
+    for diagnostic in document
+        .analysis
+        .diagnostics
+        .iter()
+        .chain(document.extra_diagnostics.iter())
+    {
         let mut end = diagnostic.span.end.min(document.source.len());
         if end <= diagnostic.span.start {
             end = next_char_boundary(&document.source, end);
@@ -402,8 +902,20 @@ pub fn completion(document: &Document, offset: usize) -> Json {
 
     if trimmed.ends_with('.') {
         let dot = trimmed.len() - 1;
+        if let Some((module_index, rest)) = document.qualified_before(dot) {
+            push_module_members(document, module_index, &rest, &mut items);
+            return Json::Array(items);
+        }
         if let Some(type_name) = document.receiver_type(dot) {
             push_method_items(document, &type_name, &mut items);
+            return Json::Array(items);
+        }
+        let before = document.source[..dot].trim_end();
+        let left = &before[before
+            .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .map(|index| index + 1)
+            .unwrap_or(0)..];
+        if !left.is_empty() && push_unqualified_type_members(document, left, &mut items) {
             return Json::Array(items);
         }
         return Json::Array(items);
@@ -483,6 +995,102 @@ pub fn completion(document: &Document, offset: usize) -> Json {
             }
             items.push(Json::object(fields));
         }
+    }
+
+    // Public names from explicit imports and project-wide discovery.
+    let local_names: HashSet<String> = document
+        .symbols
+        .top_level()
+        .map(|symbol| symbol.name.clone())
+        .collect();
+    let explicit_names: HashSet<String> = document
+        .unqualified
+        .iter()
+        .filter_map(|entry| entry.selected.clone())
+        .collect();
+    let mut unqualified_modules: Vec<(usize, Option<String>)> = document
+        .unqualified
+        .iter()
+        .map(|entry| (entry.module, entry.selected.clone()))
+        .collect();
+    for &module_index in &document.project_wide {
+        if !unqualified_modules
+            .iter()
+            .any(|(index, selected)| *index == module_index && selected.is_none())
+        {
+            unqualified_modules.push((module_index, None));
+        }
+    }
+    let mut emitted: HashSet<String> = HashSet::new();
+    for (module_index, selected) in unqualified_modules {
+        let Some(module) = document.modules.get(module_index) else {
+            continue;
+        };
+        let is_discovery = document.project_wide.contains(&module_index);
+        for symbol in module.symbols.top_level() {
+            if let Some(selected_name) = &selected {
+                if symbol.name != *selected_name {
+                    continue;
+                }
+            }
+            if !document.module_visible(module_index, symbol) {
+                continue;
+            }
+            if selected.is_none()
+                && (local_names.contains(&symbol.name) || explicit_names.contains(&symbol.name))
+            {
+                continue;
+            }
+            if is_discovery
+                && document.unqualified.iter().any(|entry| {
+                    entry.module == module_index
+                        && entry.selected.is_some()
+                        && entry.selected.as_deref() == Some(symbol.name.as_str())
+                })
+            {
+                continue;
+            }
+            if !selected.is_some() && !emitted.insert(symbol.name.clone()) {
+                continue;
+            }
+            push_external_completion(symbol, &mut items);
+        }
+        for symbol in &module.symbols.items {
+            if symbol.kind != SymbolKind::Variant {
+                continue;
+            }
+            let container_visible = symbol.container.as_deref().is_some_and(|container| {
+                selected
+                    .as_deref()
+                    .is_none_or(|selected| selected == container)
+                    && module.symbols.items.iter().any(|candidate| {
+                        candidate.name == container
+                            && matches!(candidate.kind, SymbolKind::Type | SymbolKind::Enum)
+                            && document.module_visible(module_index, candidate)
+                    })
+            });
+            if container_visible {
+                push_external_variant(symbol, &mut items);
+            }
+        }
+    }
+    let mut seen_aliases = HashSet::new();
+    for (alias, module_index) in &document.imports {
+        if alias.contains('.') {
+            continue;
+        }
+        if !seen_aliases.insert(alias.clone()) {
+            continue;
+        }
+        let Some(module) = document.modules.get(*module_index) else {
+            continue;
+        };
+        items.push(Json::object(vec![
+            ("label", Json::text(alias.clone())),
+            ("kind", Json::Int(9)),
+            ("detail", Json::text(format!("module {}", module.primary))),
+            ("insertText", Json::text(alias.clone())),
+        ]));
     }
 
     for function in builtins::PREDECLARED {
@@ -612,6 +1220,38 @@ fn push_method_items(document: &Document, type_name: &str, items: &mut Vec<Json>
             ]));
         }
     }
+    for (module_index, module) in document.modules.iter().enumerate() {
+        for symbol in module.symbols.methods_for_type(type_name) {
+            if !document.module_visible(module_index, symbol) {
+                continue;
+            }
+            let mut fields = vec![
+                ("label", Json::text(symbol.name.clone())),
+                ("kind", Json::Int(2)),
+                ("detail", Json::text(symbol.detail.clone())),
+            ];
+            if let Some(doc) = &symbol.doc {
+                fields.push(("documentation", markdown(doc)));
+            }
+            items.push(Json::object(fields));
+        }
+        for symbol in &module.symbols.items {
+            if symbol.kind == SymbolKind::Field
+                && symbol.container.as_deref() == Some(type_name)
+                && document.module_visible(module_index, symbol)
+            {
+                let mut fields = vec![
+                    ("label", Json::text(symbol.name.clone())),
+                    ("kind", Json::Int(5)),
+                    ("detail", Json::text(symbol.detail.clone())),
+                ];
+                if let Some(doc) = &symbol.doc {
+                    fields.push(("documentation", markdown(doc)));
+                }
+                items.push(Json::object(fields));
+            }
+        }
+    }
 }
 
 fn function_snippet(document: &Document, name: &str) -> String {
@@ -728,9 +1368,39 @@ pub fn hover(document: &Document, offset: usize) -> Json {
     }
     if previous > 0 && document.source.as_bytes()[previous - 1] == b'.' {
         let dot = previous - 1;
+        if let Some((module_index, rest)) = document.qualified_before(dot) {
+            let symbol = if rest.is_empty() {
+                document.module_symbol(module_index, word)
+            } else if rest.len() == 1 {
+                document
+                    .module_variant(module_index, &rest[0], word)
+                    .or_else(|| document.module_symbol(module_index, word))
+            } else {
+                None
+            };
+            if let Some(symbol) = symbol {
+                return hover_external_symbol(document, symbol, span);
+            }
+            return Json::Null;
+        }
         if let Some(type_name) = document.receiver_type(dot) {
             if let Some(method) = document.symbols.resolve(word, offset, Some(&type_name)) {
                 return hover_symbol(document, method, span);
+            }
+            if let Some(method) = document
+                .modules
+                .iter()
+                .enumerate()
+                .find_map(|(index, module)| {
+                    module.symbols.items.iter().find(|symbol| {
+                        symbol.kind == SymbolKind::Method
+                            && symbol.name == word
+                            && symbol.container.as_deref() == Some(type_name.as_str())
+                            && document.module_visible(index, symbol)
+                    })
+                })
+            {
+                return hover_external_symbol(document, method, span);
             }
             if let Some(method) = builtins::builtin_method(&type_name, word) {
                 return hover_markdown(&method.signature, method.doc, span, document);
@@ -745,10 +1415,37 @@ pub fn hover(document: &Document, offset: usize) -> Json {
             }) {
                 return hover_symbol(document, field, span);
             }
+            if let Some(field) = document.modules.iter().find_map(|module| {
+                module.symbols.items.iter().find(|symbol| {
+                    symbol.kind == SymbolKind::Field
+                        && symbol.name == word
+                        && symbol.container.as_deref() == Some(type_name.as_str())
+                })
+            }) {
+                return hover_external_symbol(document, field, span);
+            }
+        }
+        let left = document.source[..dot].trim_end();
+        let left = &left[left
+            .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .map(|index| index + 1)
+            .unwrap_or(0)..];
+        if !left.is_empty() {
+            if let Some(member) = document.unqualified_member(left, word) {
+                return hover_external_symbol(document, member, span);
+            }
         }
     }
     if let Some(symbol) = document.symbols.resolve(word, offset, None) {
         return hover_symbol(document, symbol, span);
+    }
+    for module_index in document.unqualified_indices() {
+        if !document.exposes_unqualified(module_index, word) {
+            continue;
+        }
+        if let Some(symbol) = document.module_symbol(module_index, word) {
+            return hover_external_symbol(document, symbol, span);
+        }
     }
     if let Some(function) = builtins::predeclared(word) {
         return hover_markdown(function.signature, function.doc, span, document);
@@ -786,6 +1483,239 @@ fn hover_symbol(document: &Document, symbol: &crate::symbols::Symbol, span: Span
         ("contents", markdown(&text)),
         ("range", document.range(span)),
     ])
+}
+
+fn push_unqualified_type_members(
+    document: &Document,
+    container: &str,
+    items: &mut Vec<Json>,
+) -> bool {
+    let mut matched = false;
+    for module_index in document.unqualified_indices() {
+        let Some(module) = document.modules.get(module_index) else {
+            continue;
+        };
+        if !document.exposes_unqualified(module_index, container) {
+            continue;
+        }
+        if !module.symbols.items.iter().any(|symbol| {
+            symbol.name == container
+                && matches!(symbol.kind, SymbolKind::Type | SymbolKind::Enum)
+                && document.module_visible(module_index, symbol)
+        }) {
+            continue;
+        }
+        for symbol in &module.symbols.items {
+            if symbol.container.as_deref() != Some(container) {
+                continue;
+            }
+            match symbol.kind {
+                SymbolKind::Variant => {
+                    matched = true;
+                    let mut fields = vec![
+                        ("label", Json::text(symbol.name.clone())),
+                        ("kind", Json::Int(20)),
+                        ("detail", Json::text(format!("{container} variant"))),
+                        ("insertText", Json::text(symbol.name.clone())),
+                        ("filterText", Json::text(symbol.name.clone())),
+                    ];
+                    if let Some(doc) = &symbol.doc {
+                        fields.push(("documentation", markdown(doc)));
+                    }
+                    items.push(Json::object(fields));
+                }
+                SymbolKind::Field => {
+                    matched = true;
+                    let mut fields = vec![
+                        ("label", Json::text(symbol.name.clone())),
+                        ("kind", Json::Int(5)),
+                        ("detail", Json::text(symbol.detail.clone())),
+                    ];
+                    if let Some(doc) = &symbol.doc {
+                        fields.push(("documentation", markdown(doc)));
+                    }
+                    items.push(Json::object(fields));
+                }
+                _ => {}
+            }
+        }
+    }
+    matched
+}
+
+fn hover_external_symbol(document: &Document, symbol: &crate::symbols::Symbol, span: Span) -> Json {
+    let mut text = format!("```morrow\n{}\n```", symbol.detail);
+    if let Some(doc) = &symbol.doc {
+        text.push_str("\n\n");
+        text.push_str(doc);
+    }
+    Json::object(vec![
+        ("contents", markdown(&text)),
+        ("range", document.range(span)),
+    ])
+}
+
+fn module_function_snippet(symbol: &crate::symbols::Symbol) -> String {
+    format!("{}({})", symbol.name, function_params(&symbol.detail))
+}
+
+fn push_external_completion(symbol: &crate::symbols::Symbol, items: &mut Vec<Json>) {
+    match symbol.kind {
+        SymbolKind::Function => {
+            let snippet = module_function_snippet(symbol);
+            let mut fields = vec![
+                ("label", Json::text(symbol.name.clone())),
+                ("kind", Json::Int(3)),
+                ("detail", Json::text(symbol.detail.clone())),
+                ("insertText", Json::text(snippet)),
+                ("insertTextFormat", Json::Int(2)),
+                ("filterText", Json::text(symbol.name.clone())),
+            ];
+            if let Some(doc) = &symbol.doc {
+                fields.push(("documentation", markdown(doc)));
+            }
+            items.push(Json::object(fields));
+        }
+        SymbolKind::Type => {
+            let mut fields = vec![
+                ("label", Json::text(symbol.name.clone())),
+                ("kind", Json::Int(22)),
+                ("detail", Json::text(symbol.detail.clone())),
+                ("insertText", Json::text(symbol.name.clone())),
+                ("filterText", Json::text(symbol.name.clone())),
+            ];
+            if let Some(doc) = &symbol.doc {
+                fields.push(("documentation", markdown(doc)));
+            }
+            items.push(Json::object(fields));
+        }
+        SymbolKind::Enum => {
+            let mut fields = vec![
+                ("label", Json::text(symbol.name.clone())),
+                ("kind", Json::Int(13)),
+                ("detail", Json::text(symbol.detail.clone())),
+                ("insertText", Json::text(symbol.name.clone())),
+                ("filterText", Json::text(symbol.name.clone())),
+            ];
+            if let Some(doc) = &symbol.doc {
+                fields.push(("documentation", markdown(doc)));
+            }
+            items.push(Json::object(fields));
+        }
+        SymbolKind::Constant => {
+            let mut fields = vec![
+                ("label", Json::text(symbol.name.clone())),
+                ("kind", Json::Int(21)),
+                ("detail", Json::text(symbol.detail.clone())),
+                ("insertText", Json::text(symbol.name.clone())),
+                ("filterText", Json::text(symbol.name.clone())),
+            ];
+            if let Some(doc) = &symbol.doc {
+                fields.push(("documentation", markdown(doc)));
+            }
+            items.push(Json::object(fields));
+        }
+        SymbolKind::Method => {
+            let mut fields = vec![
+                ("label", Json::text(symbol.name.clone())),
+                ("kind", Json::Int(2)),
+                ("detail", Json::text(symbol.detail.clone())),
+            ];
+            if let Some(doc) = &symbol.doc {
+                fields.push(("documentation", markdown(doc)));
+            }
+            items.push(Json::object(fields));
+        }
+        SymbolKind::Field => {
+            let mut fields = vec![
+                ("label", Json::text(symbol.name.clone())),
+                ("kind", Json::Int(5)),
+                ("detail", Json::text(symbol.detail.clone())),
+            ];
+            if let Some(doc) = &symbol.doc {
+                fields.push(("documentation", markdown(doc)));
+            }
+            items.push(Json::object(fields));
+        }
+        SymbolKind::Variant => push_external_variant(symbol, items),
+        _ => {}
+    }
+}
+
+fn push_external_variant(symbol: &crate::symbols::Symbol, items: &mut Vec<Json>) {
+    let label = symbol.detail.clone();
+    let mut fields = vec![
+        ("label", Json::text(label.clone())),
+        ("kind", Json::Int(20)),
+        (
+            "detail",
+            Json::text(format!(
+                "{} variant",
+                symbol.container.clone().unwrap_or_default()
+            )),
+        ),
+        ("insertText", Json::text(symbol.name.clone())),
+        ("filterText", Json::text(label)),
+    ];
+    if let Some(doc) = &symbol.doc {
+        fields.push(("documentation", markdown(doc)));
+    }
+    items.push(Json::object(fields));
+}
+
+fn push_module_members(
+    document: &Document,
+    module_index: usize,
+    rest: &[String],
+    items: &mut Vec<Json>,
+) {
+    let Some(module) = document.modules.get(module_index) else {
+        return;
+    };
+    if rest.is_empty() {
+        for symbol in module.symbols.top_level() {
+            if !document.module_visible(module_index, symbol) {
+                continue;
+            }
+            push_external_completion(symbol, items);
+        }
+        return;
+    }
+    if rest.len() == 1 {
+        let container = &rest[0];
+        for symbol in &module.symbols.items {
+            if symbol.container.as_deref() != Some(container.as_str()) {
+                continue;
+            }
+            match symbol.kind {
+                SymbolKind::Variant => {
+                    let mut fields = vec![
+                        ("label", Json::text(symbol.name.clone())),
+                        ("kind", Json::Int(20)),
+                        ("detail", Json::text(format!("{container} variant"))),
+                        ("insertText", Json::text(symbol.name.clone())),
+                        ("filterText", Json::text(symbol.name.clone())),
+                    ];
+                    if let Some(doc) = &symbol.doc {
+                        fields.push(("documentation", markdown(doc)));
+                    }
+                    items.push(Json::object(fields));
+                }
+                SymbolKind::Field => {
+                    let mut fields = vec![
+                        ("label", Json::text(symbol.name.clone())),
+                        ("kind", Json::Int(5)),
+                        ("detail", Json::text(symbol.detail.clone())),
+                    ];
+                    if let Some(doc) = &symbol.doc {
+                        fields.push(("documentation", markdown(doc)));
+                    }
+                    items.push(Json::object(fields));
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 fn hover_markdown(signature: &str, doc: &str, span: Span, document: &Document) -> Json {
@@ -857,30 +1787,75 @@ pub fn signature_help(document: &Document, offset: usize) -> Json {
     }
 
     if let Some(dot) = dot_token {
-        if let Some(type_name) = document.receiver_type(dot) {
-            if let Some(function) = document
-                .symbols
-                .methods_for_type(&type_name)
-                .into_iter()
-                .find(|symbol| symbol.name == *name)
-            {
-                signatures.push(signature_json(
-                    &signature_label(function),
-                    &params_of_detail(&function.detail),
-                    None,
-                ));
-            } else if let Some(method) = builtins::builtin_method(&type_name, name) {
-                signatures.push(signature_json(
-                    method.signature,
-                    &params_of_detail(method.signature),
-                    Some(method.doc),
-                ));
-            } else if let Some(function) = builtins::path_function(&format!("{type_name}.{name}")) {
-                signatures.push(signature_json(
-                    function.signature,
-                    &params_of_detail(function.signature),
-                    Some(function.doc),
-                ));
+        if let Some((module_index, rest)) = document.qualified_before(dot) {
+            if rest.is_empty() {
+                if let Some(symbol) = document.module_symbol(module_index, name) {
+                    if symbol.kind == SymbolKind::Function {
+                        signatures.push(signature_json(
+                            &symbol.detail,
+                            &params_of_detail(&symbol.detail),
+                            symbol.doc.as_deref(),
+                        ));
+                    }
+                }
+            } else if rest.len() == 1 {
+                if let Some(symbol) = document.module_variant(module_index, &rest[0], name) {
+                    signatures.push(signature_json(
+                        &symbol.detail,
+                        &params_of_detail(&symbol.detail),
+                        symbol.doc.as_deref(),
+                    ));
+                }
+            }
+        }
+        if signatures.is_empty() {
+            if let Some(type_name) = document.receiver_type(dot) {
+                if let Some(function) = document
+                    .symbols
+                    .methods_for_type(&type_name)
+                    .into_iter()
+                    .find(|symbol| symbol.name == *name)
+                {
+                    signatures.push(signature_json(
+                        &signature_label(function),
+                        &params_of_detail(&function.detail),
+                        None,
+                    ));
+                } else if let Some(method) = builtins::builtin_method(&type_name, name) {
+                    signatures.push(signature_json(
+                        method.signature,
+                        &params_of_detail(method.signature),
+                        Some(method.doc),
+                    ));
+                } else if let Some(function) =
+                    builtins::path_function(&format!("{type_name}.{name}"))
+                {
+                    signatures.push(signature_json(
+                        function.signature,
+                        &params_of_detail(function.signature),
+                        Some(function.doc),
+                    ));
+                } else if let Some(symbol) =
+                    document
+                        .modules
+                        .iter()
+                        .enumerate()
+                        .find_map(|(index, module)| {
+                            module
+                                .symbols
+                                .methods_for_type(&type_name)
+                                .into_iter()
+                                .find(|symbol| {
+                                    symbol.name == *name && document.module_visible(index, symbol)
+                                })
+                        })
+                {
+                    signatures.push(signature_json(
+                        &symbol.detail,
+                        &params_of_detail(&symbol.detail),
+                        symbol.doc.as_deref(),
+                    ));
+                }
             }
         }
     } else if let Some(function) = document.function_decl(name) {
@@ -893,6 +1868,27 @@ pub fn signature_help(document: &Document, offset: usize) -> Json {
                 .map(|param| format!("{}: {}", param.name, type_text(&param.ty)))
                 .collect::<Vec<_>>(),
             None,
+        ));
+    } else if let Some(symbol) = document
+        .unqualified_indices()
+        .into_iter()
+        .find_map(|index| {
+            if !document.exposes_unqualified(index, name) {
+                return None;
+            }
+            document.modules.get(index).and_then(|module| {
+                module.symbols.items.iter().find(|symbol| {
+                    symbol.kind == SymbolKind::Function
+                        && symbol.name == *name
+                        && document.module_visible(index, symbol)
+                })
+            })
+        })
+    {
+        signatures.push(signature_json(
+            &symbol.detail,
+            &params_of_detail(&symbol.detail),
+            symbol.doc.as_deref(),
         ));
     } else if let Some(function) = builtins::predeclared(name) {
         signatures.push(signature_json(
@@ -1165,21 +2161,77 @@ pub fn definition(document: &Document, offset: usize) -> Json {
     while previous > 0 && document.source.as_bytes()[previous - 1].is_ascii_whitespace() {
         previous -= 1;
     }
-    let receiver = if previous > 0 && document.source.as_bytes()[previous - 1] == b'.' {
+    let after_dot = previous > 0 && document.source.as_bytes()[previous - 1] == b'.';
+    if after_dot {
+        let dot = previous - 1;
+        if let Some((module_index, rest)) = document.qualified_before(dot) {
+            if let Some(location) = document.qualified_module_definition(module_index, &rest, word)
+            {
+                return Json::Array(vec![location]);
+            }
+        }
+        if let Some(type_name) = document.receiver_type(dot) {
+            if let Some(symbol) = document.symbols.resolve(word, offset, Some(&type_name)) {
+                if matches!(symbol.kind, SymbolKind::Method | SymbolKind::Field) {
+                    return Json::Array(vec![location(document, symbol)]);
+                }
+            }
+            if let Some(location) = document.member_definition(&type_name, word) {
+                return Json::Array(vec![location]);
+            }
+        }
+    }
+    let receiver = if after_dot {
         document.receiver_type(previous - 1)
     } else {
         None
     };
-    let Some(symbol) = document.symbols.resolve(word, offset, receiver.as_deref()) else {
-        return Json::Null;
-    };
-    Json::Array(vec![location(document, symbol)])
+    if let Some(symbol) = document.symbols.resolve(word, offset, receiver.as_deref()) {
+        return Json::Array(vec![location(document, symbol)]);
+    }
+    if !after_dot {
+        if let Some(location) = document.unqualified_definition(word) {
+            return Json::Array(vec![location]);
+        }
+    }
+    Json::Null
 }
 
 fn location(document: &Document, symbol: &crate::symbols::Symbol) -> Json {
     Json::object(vec![
         ("uri", Json::text(document.uri.clone())),
         ("range", document.range(symbol.name_span)),
+    ])
+}
+
+fn external_file_location(
+    file: &crate::project::ExternalFile,
+    symbol: &crate::symbols::Symbol,
+) -> Json {
+    let index = LineIndex::new(&file.source);
+    let (start_line, start_character) = index.position(&file.source, symbol.name_span.start);
+    let (end_line, end_character) = index.position(&file.source, symbol.name_span.end);
+    Json::object(vec![
+        ("uri", Json::text(format!("file://{}", file.path.display()))),
+        (
+            "range",
+            Json::object(vec![
+                (
+                    "start",
+                    Json::object(vec![
+                        ("line", Json::Int(start_line as i64)),
+                        ("character", Json::Int(start_character as i64)),
+                    ]),
+                ),
+                (
+                    "end",
+                    Json::object(vec![
+                        ("line", Json::Int(end_line as i64)),
+                        ("character", Json::Int(end_character as i64)),
+                    ]),
+                ),
+            ]),
+        ),
     ])
 }
 
@@ -1209,7 +2261,7 @@ pub fn document_symbols(document: &Document) -> Json {
                 ]));
             }
             ItemKind::Struct(decl) => {
-                let children = decl
+                let mut children: Vec<Json> = decl
                     .fields
                     .iter()
                     .map(|field| {
@@ -1222,9 +2274,59 @@ pub fn document_symbols(document: &Document) -> Json {
                         ])
                     })
                     .collect();
+                for constructor in &decl.constructors {
+                    children.push(document_symbol_from_fn(
+                        document,
+                        constructor,
+                        9,
+                        Some(decl.name.clone()),
+                    ));
+                }
+                for method in &decl.methods {
+                    children.push(document_symbol_from_fn(
+                        document,
+                        method,
+                        6,
+                        Some(decl.name.clone()),
+                    ));
+                }
+                let detail = match &decl.kind {
+                    StructKind::Alias(inner) => {
+                        format!("alias {} = {}", decl.name, type_text(inner))
+                    }
+                    StructKind::Distinct(inner) => {
+                        format!("type {} = distinct {}", decl.name, type_text(inner))
+                    }
+                    StructKind::Product => {
+                        let fields = decl
+                            .fields
+                            .iter()
+                            .map(|field| format!("{}: {}", field.name, type_text(&field.ty)))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        if decl.is_class {
+                            let params = decl
+                                .auto_params
+                                .iter()
+                                .map(|param| format!("{}: {}", param.name, type_text(&param.ty)))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            format!("class {}({params}) {{ {fields} }}", decl.name)
+                        } else {
+                            let prefix = match &decl.repr {
+                                StructRepr::Struct => "@struct ".to_string(),
+                                StructRepr::CStruct(c_name) => {
+                                    format!("@cstruct(\"{c_name}\") ")
+                                }
+                                StructRepr::None => String::new(),
+                            };
+                            format!("{prefix}type {} = {{ {fields} }}", decl.name)
+                        }
+                    }
+                };
                 symbols.push(Json::object(vec![
                     ("name", Json::text(decl.name.clone())),
-                    ("detail", Json::text("type")),
+                    ("detail", Json::text(detail)),
                     ("kind", Json::Int(23)),
                     ("range", document.range(item.span)),
                     ("selectionRange", document.range(decl.name_span)),

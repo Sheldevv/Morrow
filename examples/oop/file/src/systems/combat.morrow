@@ -1,0 +1,8 @@
+import entities.{player, enemy}
+
+pub fn fight(player: view Player, enemy: view Enemy) -> Int {
+    if player.health > enemy.damage {
+        return player.health - enemy.damage
+    }
+    return 0
+}

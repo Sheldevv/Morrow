@@ -1,0 +1,11 @@
+package game.systems
+
+import game.entities.{Player, Enemy}
+
+pub fn resolve(player: view Player, enemy: view Enemy) -> Int {
+    let damage = clampDamage(enemy.damage)
+    if player.health > damage {
+        return player.health - damage
+    }
+    return 0
+}

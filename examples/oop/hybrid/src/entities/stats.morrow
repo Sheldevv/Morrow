@@ -1,0 +1,3 @@
+package game.entities
+
+pub(package) fn startingHealth() -> Int = 10

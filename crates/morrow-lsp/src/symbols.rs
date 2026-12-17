@@ -11,7 +11,7 @@ use morrow_diagnostics::Span;
 use morrow_semantics::Ty;
 use morrow_syntax::{
     Block, Expr, ExprKind, FnBody, FnDecl, Item, ItemKind, Pattern, PatternKind, Program, Stmt,
-    StmtKind, StructKind, TypeExpr, TypeKind, VariantFields, Visibility,
+    StmtKind, StructKind, StructRepr, TypeExpr, TypeKind, VariantFields, Visibility,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +44,7 @@ pub struct Symbol {
 
 impl Symbol {}
 
+#[derive(Clone, Debug)]
 pub struct Symbols {
     pub items: Vec<Symbol>,
     pub locals: Vec<Symbol>,
@@ -191,17 +192,38 @@ impl<'a> Collector<'a> {
                             .map(|field| format!("{}: {}", field.name, type_text(&field.ty)))
                             .collect::<Vec<_>>()
                             .join(", ");
-                        if decl.fields.is_empty() {
-                            format!("type {}", decl.name)
+                        if decl.is_class {
+                            let params = decl
+                                .auto_params
+                                .iter()
+                                .map(|param| format!("{}: {}", param.name, type_text(&param.ty)))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            if decl.fields.is_empty() {
+                                format!("class {}({params})", decl.name)
+                            } else {
+                                format!("class {}({params}) {{ {fields} }}", decl.name)
+                            }
                         } else {
-                            format!("type {} = {{ {fields} }}", decl.name)
+                            let prefix = match &decl.repr {
+                                StructRepr::Struct => "@struct ".to_string(),
+                                StructRepr::CStruct(c_name) => {
+                                    format!("@cstruct(\"{c_name}\") ")
+                                }
+                                StructRepr::None => String::new(),
+                            };
+                            if decl.fields.is_empty() {
+                                format!("{prefix}type {}", decl.name)
+                            } else {
+                                format!("{prefix}type {} = {{ {fields} }}", decl.name)
+                            }
                         }
                     }
                     StructKind::Distinct(inner) => {
                         format!("type {} = distinct {}", decl.name, type_text(inner))
                     }
                     StructKind::Alias(inner) => {
-                        format!("type {} = {}", decl.name, type_text(inner))
+                        format!("alias {} = {}", decl.name, type_text(inner))
                     }
                 };
                 self.items.push(Symbol {
@@ -694,6 +716,7 @@ fn inferred_expression_type(collector: &Collector<'_>, expr: &Expr) -> Option<Ty
             .rev()
             .find(|symbol| symbol.name == path[0] && symbol.name_span.start < expr.span.start)
             .and_then(|symbol| symbol.ty.clone()),
+        ExprKind::StructLit { path, .. } => path.last().cloned().map(Ty::Named),
         _ => None,
     }
 }

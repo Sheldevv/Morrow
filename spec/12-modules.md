@@ -14,19 +14,219 @@ Status: **normative**.
 The single-file case is a hard requirement: `morrow run hello.morrow` MUST work
 without a manifest, a directory, or a build step beyond compilation.
 
-## 12.2 Modules
+## 12.2 Modules, OOP modes and logical packages
 
-- File path is module path ([01 §1.9](01-syntax.md#19-modules-on-disk)).
-- Items are private by default; `pub`, `pub(package)` export.
-- `use` imports; `pub use` re-exports. Glob imports are not allowed
-  (`use foo.*` is an error): they make name resolution and refactoring
-  non-local, and the compiler cannot report an unused import precisely.
-- Cyclic imports **within a package** are legal. The compiler schedules the SCC;
-  no forward declarations are needed.
-- **M-1.** Cycles **between packages** are an error at resolution time, with the
-  cycle printed. Engineering reason: cross-package cycles make build order
-  non-monotone, break incremental caching, and are almost always a sign that a
-  third package is missing.
+Morrow keeps one module system. File paths, logical `package` declarations,
+dependencies and explicit imports all resolve through the same checker and
+module API; they are not competing mechanisms.
+
+### 12.2.1 Project OOP mode
+
+`morrow.toml` selects one organization mode:
+
+```toml
+[language]
+oop_mode = "hybrid"   # "project", "file" or "hybrid"; default is "hybrid"
+```
+
+| Mode | Project-wide discovery | Logical packages | Explicit imports | File globs |
+|---|---|---|---|---|
+| `project` | yes | yes | yes | yes |
+| `file` | no | no (`package` is `T014`) | yes; required for other files | yes (direct child files only) |
+| `hybrid` (default) | yes | yes | yes | yes |
+
+An unknown value is a manifest error that lists the three valid values. A
+project without `[language]` uses `hybrid`. Removing `[language]` or setting
+`oop_mode = "hybrid"` is the safe migration from explicit version-1 imports:
+existing imports keep working while project-wide discovery is added.
+
+- **Project OOP** discovers public and `pub(package)` OOP declarations
+  (`type`, `enum`, `extend` methods, functions and constants) project-wide.
+  Developers can add `package` declarations for logical organization and still
+  use explicit imports for clarity or for colliding names. This is close to
+  Kotlin, Java and Haxe organization, with Morrow's `type` + `extend` model in
+  place of `class` (Morrow has no `class` keyword or inheritance).
+- **File OOP** follows an explicit dependency model. Declarations in another
+  file are visible only after an explicit file import. The checker never adds
+  project-wide declarations. `import entities.player` makes the file's public
+  declarations available; braces and file globs shorten import lists without
+  changing the dependency boundary. A `package` declaration is rejected with
+  `T014`.
+- **Hybrid OOP** is the default. Project-wide discovery, logical packages,
+  explicit file imports, package imports, namespace aliases and globs all work
+  together. Explicit imports take precedence over discovery for the same name;
+  discovery never overrides a local declaration.
+
+All three modes keep the meaning of records (`type`), enums, `extend` methods,
+constructors, generics and visibility. Import style never changes type layout,
+method dispatch or copy semantics.
+
+### 12.2.2 Logical packages
+
+```morrow
+package game.entities
+
+pub type Player = { pub health: Int }
+pub type Enemy = { pub damage: Int }
+```
+
+- `package a.b.c` is a logical name, not a physical directory requirement.
+  Files in different directories can share a package, and one directory can
+  hold several packages.
+- A file has at most one `package` declaration. It must appear before items
+  (P0017), except that `@file:` attributes may precede it.
+- Packages are available in `project` and `hybrid` modes. They are a syntax
+  error in `file` mode (`T014`).
+- Files without an explicit package participate through their file module path
+  (for example `entities.player`).
+- Package identity is the dotted name. Package order is sorted by name so
+  diagnostics and resolution are deterministic.
+- Package membership spans files. A package API merges its files' exported
+  declarations and marks conflicting duplicate names ambiguous; an unqualified
+  use reports `T013` instead of picking one file.
+- Package names and declarations do not depend on capitalization. Capitalized
+  names are the convention for types and lowercase names for values or packages,
+  but resolution uses declaration identity, not spelling conventions.
+
+### 12.2.3 Import syntax
+
+`use` and `import` are synonyms. A brace group and `*` globs are accepted by
+the same parser and resolver.
+
+| Form | Meaning |
+|---|---|
+| `import entities.player` | imports the file module; its visible declarations are unqualified and the path's first segment names the module |
+| `import entities.player as p` | imports the file module as namespace alias `p` only; bare declarations are not exposed |
+| `import game.entities` | imports the logical package contents unqualified (the first segment names the package) |
+| `import game.entities as entities` | imports the package as namespace alias `entities`; use `entities.Player` |
+| `import game.entities.Player` | imports one selected declaration (`Player`) unqualified |
+| `import game.entities.*` | package glob: every visible declaration of that package |
+| `import entities.*` in a file-oriented project | file glob: every direct `.morrow` child file of `entities` (not subdirectories, not the importing file) |
+| `import entities.{player, enemy}` | multiple file modules in one statement |
+| `import game.entities.{Player, Enemy}` | multiple selected declarations in one statement |
+| `import game.{entities, systems}.*` | group glob: applies `*` to each group item |
+| `import game.{entities as ent, systems as sys}` | per-item namespace aliases |
+
+Rules:
+
+- Exact dependency, file and package paths resolve longest-prefix first.
+  Package paths take precedence over file paths in `project` and `hybrid`.
+- A trailing `*` on a dependency or package imports its contents; on a
+  directory path it imports direct `.morrow` child files. File glob candidates
+  are considered relative to the importing file's directory and then relative
+  to the source root, are sorted, and exclude the importing file. Only direct
+  children match, so unrelated nested files are not pulled in.
+- A single alias on a whole group (`import game.{...}.* as x`) is rejected
+  (`P0020`); alias each item instead. Selected declarations cannot be aliased
+  individually (import the package as a namespace to rename it).
+- `std` imports are accepted and ignored for compatibility. `crate` imports are
+  an error (`M010`); use file module paths or logical packages.
+- Missing paths, missing members and globs that match nothing report `T006`.
+- `import game.entities.Player` is the selected-declaration form. Bare
+  `import game.entities` imports the package contents unqualified; use
+  `as name` for a namespace. This matches existing Morrow `use` behavior and
+  avoids a hidden namespace that changes meaning when a wildcard is added.
+
+### 12.2.4 Visibility and access control
+
+- Private declarations are visible only in their defining file.
+- `pub` declarations are exported from their file, package and dependency API.
+- `pub(package)` declarations are exported in the package API for files in the
+  same logical package (or for two files with no explicit package), and are
+  hidden from other packages. An explicit import or qualified use from another
+  package reports `T012`.
+- External dependencies export `pub` declarations only.
+- Visibility also applies to package aliases, direct package paths, globs and
+  selected imports; an alias never bypasses visibility.
+- In `file` mode, files have no logical package context. `pub` is the boundary
+  between files; `pub(package)` in a project file exports to files that share
+  the same package identity when packages exist, otherwise it follows the
+  same-file package rule.
+
+### 12.2.5 Name resolution and ambiguity
+
+Resolution order is fixed and local declarations always win:
+
+1. local declarations in the current file;
+2. explicit imports (selected declarations, unqualified modules and packages);
+3. project-wide discovery in `project` and `hybrid` modes;
+4. imported packages/files reachable by an explicit namespace alias or
+   fully-qualified package path.
+
+Rules:
+
+- An explicit import suppresses project-wide discovery for that name.
+- Duplicate names inside one package API and names exposed by two different
+  discovered packages are recorded as ambiguous. An unqualified use reports
+  `T013` and lists the origins. A qualified name (`pkg.a.value()` or
+  `a.value()`) resolves the specific declaration.
+- Two explicit imports that expose the same name conflict and report `T013`.
+- Namespace aliases must be unique; conflicting aliases report `T013`.
+- Module-qualified types keep working for fields, methods, patterns and
+  constructors without exposing the bare type name; for example an alias
+  import requires `entities.Player { ... }`, not `Player { ... }`.
+- Resolution is deterministic: sorted module order, sorted candidates and
+  no dependence on file discovery order or capitalization.
+- `T006` reports unknown/missing modules or declarations; `T010` reports an
+  unknown type in a literal/pattern/annotation; `T011` reports an unknown
+  value or function.
+
+### 12.2.6 Circular dependencies
+
+- **M-1.** Explicit imports that form a cycle between distinct logical packages
+  (including default file packages) are an error (`M-1`) and the diagnostic
+  prints the cycle, for example `pkg.a -> pkg.b -> pkg.a`.
+- Cyclic imports within one logical package remain legal: its files are merged
+  into one package API, and cross-file references resolve without forward
+  declarations.
+- In `file` mode there are no logical packages; mutual file imports are allowed
+  and resolved by the shared module loader. They still add build-order
+  coupling and should be avoided in new code.
+- Project-wide discovery creates no implicit import edges, so packages can
+  reference each other through discovery without an import cycle. Adding an
+  explicit import edge that closes a package cycle triggers `M-1`.
+- Project source modules are built in three deterministic API-resolution passes,
+  which settles cross-file and cross-package type references while keeping
+  output independent of file order.
+
+### 12.2.7 Dependency tracking, incremental behavior and tooling
+
+- The loader discovers all project `.morrow` files under `src/` (or under the
+  project root when `src/` is absent), skips hidden directories and common
+  build/output directories (`target`, `dist`, `examples`, `tests`,
+  `node_modules`), and recomputes file and package APIs only from current
+  sources.
+- Each `morrow check`, `run`, `test` or `lsp` document analysis reads changed
+  project files again; there is no persistent build cache. Editing an imported
+  file is reflected on the next command. The language server compares manifest
+  and source stamps and reloads project modules, completions, diagnostics,
+  go-to-definition and package APIs when a source file changes.
+- `morrow check`, `run` and `test` load direct dependencies plus all project
+  sources. `morrow lsp` uses the same `morrow-semantics` project loader and
+  checker; it does not implement a second resolver. Completion, hover,
+  signature help and go-to-definition consume the checker's resolved imports,
+  visibility, package modules and project discovery.
+- Bytecode and native `morrow build` currently compile single-file programs.
+  Multi-file project sources, packages and library imports are rejected with an
+  explicit message; use `morrow run`, `morrow test` or `morrow check` for
+  multi-file projects. `morrow package` similarly packages a single library
+  source file today.
+- Transitive package dependencies are not loaded, and go-to-definition jumps to
+  project source files and project packages, not into external dependency
+  archives or C headers.
+
+### 12.2.8 Migration between modes
+
+| From → to | What changes |
+|---|---|
+| single file → `project` | add `package` declarations as needed; imports become optional |
+| `file` → `hybrid` | existing file imports keep working; imports can be removed gradually and packages added |
+| `project` → `file` | add explicit file imports for every cross-file name and remove `package` declarations (otherwise `T014`) |
+| any → `hybrid` | add `[language] oop_mode = "hybrid"` or remove `[language]`; review names that become ambiguous (`T013`) |
+
+To avoid surprises when enabling discovery, keep explicit imports for names
+that might collide, and use package namespace aliases or direct qualified package
+paths when two packages share a declaration name.
 
 ## 12.3 Packages
 
@@ -70,8 +270,9 @@ Rules:
 - **M-2.** Versions are semver. `1.2` means `^1.2`, `=1.2.3` pins, `~1.2` allows
   patch. Git dependencies are allowed for development and must record an exact
   commit in the lockfile; a registry version is always an immutable `.mpk`
-  artifact, never a moving git branch. The current client records `git` sources
-  but does not fetch them ([26 §26.4](26-ecosystem.md#264-dependencies)).
+  artifact, never a moving git branch. `morrow pkg install` pins git
+  dependencies to a commit; compiler import requires an installed or cached
+  dependency ([26 §26.4](26-ecosystem.md#264-dependencies)).
 - **M-3.** There are **no feature flags**. Optional functionality is a separate
   package or a trait the caller passes in. Reason: feature unification across a
   diamond dependency silently enables code the author did not test, which is the
@@ -110,8 +311,13 @@ and its integrity rules are in [26](26-ecosystem.md). Runtime dependencies are
 copied under `dependencies/`; development dependencies stay in the manifest.
 `morrow install` writes `morrow.lock` with a SHA-256 for each resolved package
 from a path, git or registry source. A hosted registry with accounts and
-packages is implemented, but compiler import of packages as described in §12.5
-is not implemented yet.
+packages is implemented. `morrow check`, `morrow run`, `morrow test` and
+`morrow lsp` import direct dependencies from path directories, installed
+`.mpk` packages or the registry (downloading and caching missing archives),
+including project `.morrow` sources, logical packages and flexible imports.
+Bytecode/native `morrow build` and transitive dependency loading are still
+limited; see [docs/modules.md](../docs/modules.md) and
+[docs/libraries.md](../docs/libraries.md).
 
 ### Workspaces
 

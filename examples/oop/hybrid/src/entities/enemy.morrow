@@ -1,0 +1,6 @@
+package game.entities
+
+pub type Enemy = {
+    pub name: Text,
+    pub damage: Int
+}

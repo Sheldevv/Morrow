@@ -31,6 +31,60 @@ pub fn parse_program(source: &str) -> ParseResult {
     }
 }
 
+fn is_builtin_type_name(name: &str) -> bool {
+    matches!(
+        name,
+        "Unit"
+            | "Never"
+            | "Int"
+            | "Integer"
+            | "Float"
+            | "Double"
+            | "Number"
+            | "Bool"
+            | "Boolean"
+            | "Char"
+            | "Text"
+            | "String"
+            | "Bytes"
+            | "Range"
+            | "Json"
+            | "JsonError"
+            | "List"
+            | "Map"
+            | "Option"
+            | "Result"
+    )
+}
+
+/// A method in `extend` or a class body may omit the receiver parameter. In
+/// that case `self` is an implicit read view of the target type.
+fn with_implicit_self(mut method: FnDecl, target: &TypeExpr) -> FnDecl {
+    if method
+        .params
+        .first()
+        .is_some_and(|param| param.name == "self")
+    {
+        return method;
+    }
+    let self_ty = TypeExpr {
+        kind: TypeKind::Read(Box::new(target.clone())),
+        span: target.span,
+    };
+    method.params.insert(
+        0,
+        Param {
+            name: "self".into(),
+            name_span: method.name_span,
+            ty: self_ty,
+            mode: ParamMode::Read,
+            default: None,
+            variadic: false,
+        },
+    );
+    method
+}
+
 struct Parser<'a> {
     source: &'a str,
     tokens: Vec<Token>,
@@ -45,6 +99,7 @@ impl<'a> Parser<'a> {
     fn parse_items(&mut self) -> Program {
         let start = self.span().start;
         let mut file_attributes = Vec::new();
+        let mut package: Option<PackageDecl> = None;
         let mut seen_item = false;
         let mut items = Vec::new();
         loop {
@@ -65,6 +120,19 @@ impl<'a> Parser<'a> {
                 }
                 continue;
             }
+            if self.at_kw("package") && self.package_decl_ahead() {
+                let declaration = self.parse_package_decl();
+                if seen_item || package.is_some() {
+                    self.error(
+                        "P0017",
+                        "a file can have only one `package` declaration, before any item",
+                        declaration.span,
+                    );
+                } else {
+                    package = Some(declaration);
+                }
+                continue;
+            }
             seen_item = true;
             let before = self.pos;
             let item = self.parse_item();
@@ -79,7 +147,45 @@ impl<'a> Parser<'a> {
         Program {
             file_attributes,
             default_leniency: LeniencyConfig::default(),
+            package,
             items,
+            span: Span::new(start, self.span().end),
+        }
+    }
+
+    fn package_decl_ahead(&self) -> bool {
+        matches!(self.peek_kind(1), TokenKind::Ident(_))
+    }
+
+    fn parse_package_decl(&mut self) -> PackageDecl {
+        let start = self.span().start;
+        self.bump(); // package
+        let mut path = Vec::new();
+        if let TokenKind::Ident(name) = self.kind().clone() {
+            path.push(name);
+            self.bump();
+        } else {
+            self.error(
+                "P0018",
+                "expected a package name after `package`",
+                Span::new(start, self.span().end),
+            );
+        }
+        while self.eat_punct(Punct::Dot) {
+            if let TokenKind::Ident(name) = self.kind().clone() {
+                path.push(name);
+                self.bump();
+            } else {
+                self.error(
+                    "P0018",
+                    "expected a package name segment after `.`",
+                    Span::new(start, self.span().end),
+                );
+                break;
+            }
+        }
+        PackageDecl {
+            path,
             span: Span::new(start, self.span().end),
         }
     }
@@ -238,6 +344,19 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Like `next_nonspace_is_kw`, but starts `offset` tokens after the
+    /// current token.
+    fn next_after_is_kw(&self, offset: usize, keyword: &str) -> bool {
+        let mut index = self.pos + offset;
+        while matches!(
+            self.tokens.get(index).map(|t| &t.kind),
+            Some(TokenKind::Newline)
+        ) {
+            index += 1;
+        }
+        matches!(self.tokens.get(index).map(|t| &t.kind), Some(TokenKind::Ident(name)) if name == keyword)
+    }
+
     fn next_nonspace_is_kw(&self, keyword: &str) -> bool {
         let mut index = self.pos;
         while matches!(
@@ -268,7 +387,37 @@ impl<'a> Parser<'a> {
             ItemKind::Constant(self.parse_const())
         } else if self.at_kw("type") {
             match self.parse_type_decl() {
-                Some(decl) => ItemKind::Struct(decl),
+                Some(mut decl) => {
+                    self.apply_type_repr_attributes(&attributes, &mut decl, None);
+                    ItemKind::Struct(decl)
+                }
+                None => return None,
+            }
+        } else if self.at_kw("alias") {
+            match self.parse_alias_decl() {
+                Some(mut decl) => {
+                    self.apply_type_repr_attributes(&attributes, &mut decl, None);
+                    ItemKind::Struct(decl)
+                }
+                None => return None,
+            }
+        } else if self.at_kw("class") || (self.at_kw("data") && self.next_after_is_kw(1, "class")) {
+            match self.parse_class_decl() {
+                Some(mut decl) => {
+                    self.apply_type_repr_attributes(&attributes, &mut decl, None);
+                    ItemKind::Struct(decl)
+                }
+                None => return None,
+            }
+        } else if self.at_kw("extern") && self.extern_c_type_ahead() {
+            self.bump(); // extern
+            self.bump(); // c or "C"
+            match self.parse_type_decl() {
+                Some(mut decl) => {
+                    let c_name = decl.name.clone();
+                    self.apply_type_repr_attributes(&attributes, &mut decl, Some(c_name));
+                    ItemKind::Struct(decl)
+                }
                 None => return None,
             }
         } else if self.at_kw("enum") {
@@ -277,7 +426,7 @@ impl<'a> Parser<'a> {
             ItemKind::Extend(self.parse_extend())
         } else if self.at_kw("trait") {
             ItemKind::Trait(self.parse_trait()?)
-        } else if self.at_kw("use") {
+        } else if self.at_kw("use") || self.at_kw("import") {
             ItemKind::Use(self.parse_use())
         } else if self.at_kw("extern") {
             self.skip_balanced_block();
@@ -318,12 +467,132 @@ impl<'a> Parser<'a> {
             self.recover_to_terminator();
             return None;
         };
+        if !matches!(kind, ItemKind::Struct(_))
+            && attributes
+                .iter()
+                .any(|attribute| attribute.is_type_repr_attribute())
+        {
+            for attribute in attributes
+                .iter()
+                .filter(|attribute| attribute.is_type_repr_attribute())
+            {
+                self.error(
+                    "P0025",
+                    format!(
+                        "`@{}` applies only to a `type`, `class` or `extern c type` declaration",
+                        attribute.name
+                    ),
+                    attribute.span,
+                );
+            }
+        }
         Some(Item {
             attributes,
             visibility,
             kind,
             span: Span::new(start, self.span().end),
         })
+    }
+
+    /// True at `extern` when the tokens ahead are `extern c type` or
+    /// `extern "C" type`.
+    fn extern_c_type_ahead(&self) -> bool {
+        let mut index = self.pos + 1;
+        while matches!(
+            self.tokens.get(index).map(|token| &token.kind),
+            Some(TokenKind::Newline)
+        ) {
+            index += 1;
+        }
+        let is_c = matches!(
+            self.tokens.get(index).map(|token| &token.kind),
+            Some(TokenKind::Ident(name)) if name == "c" || name == "C"
+        ) || matches!(
+            self.tokens.get(index).map(|token| &token.kind),
+            Some(TokenKind::Text(name)) if name == "C" || name == "c"
+        );
+        if !is_c {
+            return false;
+        }
+        index += 1;
+        while matches!(
+            self.tokens.get(index).map(|token| &token.kind),
+            Some(TokenKind::Newline)
+        ) {
+            index += 1;
+        }
+        matches!(
+            self.tokens.get(index).map(|token| &token.kind),
+            Some(TokenKind::Ident(name)) if name == "type"
+        )
+    }
+
+    /// Apply `@struct`, `@cstruct` and the `extern c type` modifier to a type
+    /// declaration. `@cstruct` implies `@struct`; combining `@struct` with
+    /// `@cstruct` or with `extern c type` is rejected as redundant.
+    fn apply_type_repr_attributes(
+        &mut self,
+        attributes: &[Attribute],
+        decl: &mut StructDecl,
+        extern_c: Option<String>,
+    ) {
+        let struct_attr = attributes.iter().find(|attribute| attribute.is("struct"));
+        let c_attr = attributes.iter().find(|attribute| attribute.is("cstruct"));
+        if (struct_attr.is_some() || c_attr.is_some() || extern_c.is_some())
+            && !matches!(decl.kind, StructKind::Product)
+        {
+            let span = struct_attr
+                .or(c_attr)
+                .map(|attribute| attribute.span)
+                .unwrap_or(decl.name_span);
+            self.error(
+                "P0025",
+                "`@struct`, `@cstruct` and `extern c type` apply only to product types",
+                span,
+            );
+            return;
+        }
+        if let Some(attribute) = struct_attr {
+            if !attribute.args.is_empty() {
+                self.error("P0025", "`@struct` takes no arguments", attribute.span);
+            }
+        }
+        if let Some(attribute) = c_attr {
+            if attribute.args.len() > 1 {
+                self.error(
+                    "P0025",
+                    "`@cstruct` takes at most one argument: the C type name",
+                    attribute.span,
+                );
+            }
+        }
+        if struct_attr.is_some() && (c_attr.is_some() || extern_c.is_some()) {
+            let span = c_attr.map(|attribute| attribute.span).unwrap_or_else(|| {
+                struct_attr
+                    .map(|attribute| attribute.span)
+                    .unwrap_or(decl.name_span)
+            });
+            self.error(
+                "P0025",
+                "`@cstruct` and `extern c type` already imply `@struct`; keep only one of them",
+                span,
+            );
+        }
+        if let Some(attribute) = c_attr {
+            let c_name = attribute
+                .args
+                .first()
+                .cloned()
+                .or_else(|| extern_c.clone())
+                .unwrap_or_else(|| decl.name.clone());
+            decl.repr = StructRepr::CStruct(c_name);
+        } else if extern_c.is_some() {
+            if struct_attr.is_none() {
+                decl.repr = StructRepr::CStruct(extern_c.unwrap_or_else(|| decl.name.clone()));
+            }
+        } else if struct_attr.is_some() {
+            decl.repr = StructRepr::Struct;
+        }
     }
 
     fn parse_attributes(&mut self) -> Vec<Attribute> {
@@ -612,6 +881,12 @@ impl<'a> Parser<'a> {
                 generics,
                 kind: StructKind::Distinct(ty),
                 fields: Vec::new(),
+                auto_params: Vec::new(),
+                constructors: Vec::new(),
+                init: None,
+                methods: Vec::new(),
+                repr: StructRepr::None,
+                is_class: false,
             });
         }
         if self.at_punct(Punct::LBrace) && self.braced_body_is_map_type() {
@@ -622,6 +897,12 @@ impl<'a> Parser<'a> {
                 generics,
                 kind: StructKind::Alias(ty),
                 fields: Vec::new(),
+                auto_params: Vec::new(),
+                constructors: Vec::new(),
+                init: None,
+                methods: Vec::new(),
+                repr: StructRepr::None,
+                is_class: false,
             });
         }
         if self.at_punct(Punct::LBrace) {
@@ -632,6 +913,12 @@ impl<'a> Parser<'a> {
                 generics,
                 kind: StructKind::Product,
                 fields,
+                auto_params: Vec::new(),
+                constructors: Vec::new(),
+                init: None,
+                methods: Vec::new(),
+                repr: StructRepr::None,
+                is_class: false,
             });
         }
         let ty = self.parse_type();
@@ -641,13 +928,219 @@ impl<'a> Parser<'a> {
             generics,
             kind: StructKind::Alias(ty),
             fields: Vec::new(),
+            auto_params: Vec::new(),
+            constructors: Vec::new(),
+            init: None,
+            methods: Vec::new(),
+            repr: StructRepr::None,
+            is_class: false,
         })
     }
 
-    /// A braced body after `type Name =` keeps its old product meaning when the
-    /// first entry is a lower-case field name. A type-looking first entry means
-    /// the body is the concise map type `{K: V}`. This keeps every existing
-    /// one-field record declaration valid while allowing `{Text: Int[]}`.
+    /// `alias Name = Type`: a transparent type alias. Braces in the body are
+    /// always a map type, so `alias UserMap = {Text: User}` is unambiguous.
+    fn parse_alias_decl(&mut self) -> Option<StructDecl> {
+        self.bump(); // alias
+        let (name, name_span) = self.expect_ident();
+        let generics = self.parse_generic_param_names();
+        if !self.expect_punct(Punct::Eq) {
+            return None;
+        }
+        let ty = self.parse_type();
+        Some(StructDecl {
+            name,
+            name_span,
+            generics,
+            kind: StructKind::Alias(ty),
+            fields: Vec::new(),
+            auto_params: Vec::new(),
+            constructors: Vec::new(),
+            init: None,
+            methods: Vec::new(),
+            repr: StructRepr::None,
+            is_class: false,
+        })
+    }
+
+    /// Parse `class Name[(...)] { fields, methods, constructors, init }`.
+    /// `data class` is accepted as the same value-semantics class.
+    fn parse_class_decl(&mut self) -> Option<StructDecl> {
+        let start = self.span().start;
+        if self.at_kw("data") {
+            self.bump();
+        }
+        if !self.expect_kw("class") {
+            return None;
+        }
+        let (name, name_span) = self.expect_ident();
+        let generics = self.parse_generic_param_names();
+        let auto_params = if self.at_punct(Punct::LParen) {
+            self.parse_param_list()
+        } else {
+            Vec::new()
+        };
+        let mut fields: Vec<Field> = auto_params
+            .iter()
+            .map(|param| Field {
+                name: param.name.clone(),
+                name_span: param.name_span,
+                ty: param.ty.clone(),
+                default: param.default.clone(),
+                public: true,
+            })
+            .collect();
+        let mut constructors = Vec::new();
+        let mut init = None;
+        let mut methods = Vec::new();
+        let has_body = self.at_punct(Punct::LBrace);
+        if !has_body && auto_params.is_empty() {
+            self.error(
+                "P0001",
+                format!("expected `{{`, found {}", self.describe()),
+                self.span(),
+            );
+            return None;
+        }
+        if has_body {
+            self.bump();
+        }
+        while has_body {
+            self.skip_newlines();
+            if self.at_punct(Punct::RBrace) || self.at_eof() {
+                break;
+            }
+            if self.at_punct(Punct::Comma) || self.at_punct(Punct::Semi) {
+                self.bump();
+                continue;
+            }
+            let attributes = self.parse_attributes();
+            let visibility = self.parse_visibility();
+            if self.at_kw("constructor") {
+                let ctor_start = self.span().start;
+                let (ctor_name, ctor_name_span) = self.expect_ident();
+                let params = self.parse_param_list();
+                let block = self.parse_block();
+                constructors.push(FnDecl {
+                    attributes: attributes.clone(),
+                    name: ctor_name,
+                    name_span: ctor_name_span,
+                    generics: Vec::new(),
+                    params,
+                    ret: None,
+                    throws: Vec::new(),
+                    body: FnBody::Block(block),
+                    is_pure: false,
+                    is_unsafe: false,
+                    is_comptime: false,
+                    requires: Vec::new(),
+                    ensures: Vec::new(),
+                    span: Span::new(ctor_start, self.span().end),
+                });
+            } else if self.at_kw("init") {
+                let init_start = self.span().start;
+                self.bump();
+                let block = self.parse_block();
+                if init.is_some() {
+                    self.error(
+                        "P0025",
+                        "a class has at most one `init` block",
+                        Span::new(init_start, block.span.end),
+                    );
+                } else {
+                    init = Some(block);
+                }
+            } else if self.at_kw("fn")
+                || (self.at_kw("unsafe") && self.next_nonspace_is_kw("fn"))
+                || (self.at_kw("comptime") && self.next_nonspace_is_kw("fn"))
+            {
+                let target = TypeExpr {
+                    kind: TypeKind::Path {
+                        path: vec![name.clone()],
+                        args: Vec::new(),
+                    },
+                    span: name_span,
+                };
+                let method = self.parse_fn(attributes);
+                methods.push(with_implicit_self(method, &target));
+            } else {
+                let (field_name, field_span) = self.expect_ident();
+                self.expect_punct(Punct::Colon);
+                let ty = self.parse_type();
+                let default = if self.eat_punct(Punct::Eq) {
+                    Some(self.parse_expr())
+                } else {
+                    None
+                };
+                fields.push(Field {
+                    name: field_name,
+                    name_span: field_span,
+                    ty,
+                    default,
+                    public: matches!(visibility, Visibility::Public | Visibility::Package),
+                });
+            }
+            let _ = visibility;
+            self.skip_newlines();
+            let _ = self.eat_punct(Punct::Comma);
+        }
+        if has_body {
+            self.expect_punct(Punct::RBrace);
+        }
+        Some(StructDecl {
+            name,
+            name_span,
+            generics,
+            kind: StructKind::Product,
+            fields,
+            auto_params,
+            constructors,
+            init,
+            methods,
+            repr: StructRepr::None,
+            is_class: true,
+        })
+    }
+
+    /// Parse a parenthesized parameter list with the same rules as `fn`.
+    fn parse_param_list(&mut self) -> Vec<Param> {
+        self.expect_punct(Punct::LParen);
+        self.nesting += 1;
+        let mut params = Vec::new();
+        self.skip_newlines();
+        while !self.at_punct(Punct::RParen) && !self.at_eof() {
+            let _ = self.parse_visibility();
+            let (param_name, param_name_span) = self.expect_ident();
+            self.expect_punct(Punct::Colon);
+            let ty = self.parse_type();
+            let mode = ParamMode::from_type(&ty);
+            let default = if self.eat_punct(Punct::Eq) {
+                Some(self.parse_expr())
+            } else {
+                None
+            };
+            params.push(Param {
+                name: param_name,
+                name_span: param_name_span,
+                ty,
+                mode,
+                default,
+                variadic: false,
+            });
+            self.skip_newlines();
+            if !self.eat_punct(Punct::Comma) {
+                break;
+            }
+            self.skip_newlines();
+        }
+        self.nesting = self.nesting.saturating_sub(1);
+        self.expect_punct(Punct::RParen);
+        params
+    }
+
+    /// A braced body after `type Name =` is the concise map type `{K: V}` when
+    /// its single entry starts with a known type name (a built-in type or a
+    /// type declared anywhere in this file). Nothing depends on capitalization.
+    /// `alias Name = {K: V}` is always a map type and does not use this rule.
     fn braced_body_is_map_type(&self) -> bool {
         if !self.at_punct(Punct::LBrace) {
             return false;
@@ -656,20 +1149,39 @@ impl<'a> Parser<'a> {
         while matches!(self.peek_kind(offset), TokenKind::Newline) {
             offset += 1;
         }
-        match self.peek_kind(offset) {
-            TokenKind::Punct(Punct::LBracket)
-            | TokenKind::Punct(Punct::LParen)
-            | TokenKind::Punct(Punct::Amp)
-            | TokenKind::Punct(Punct::LBrace) => true,
-            TokenKind::Ident(name) => {
-                matches!(name.as_str(), "view" | "mut" | "fn" | "dyn")
-                    || name
-                        .chars()
-                        .next()
-                        .is_some_and(|first| first.is_uppercase())
-            }
-            _ => false,
+        let TokenKind::Ident(name) = self.peek_kind(offset) else {
+            return false;
+        };
+        if !matches!(self.peek_kind(offset + 1), TokenKind::Punct(Punct::Colon)) {
+            return false;
         }
+        is_builtin_type_name(name) || self.declared_type_name(name)
+    }
+
+    fn declared_type_name(&self, name: &str) -> bool {
+        let mut index = 0;
+        while index + 1 < self.tokens.len() {
+            if let TokenKind::Ident(keyword) = &self.tokens[index].kind {
+                if matches!(keyword.as_str(), "type" | "class" | "enum" | "alias") {
+                    let mut next = index + 1;
+                    while matches!(
+                        self.tokens.get(next).map(|token| &token.kind),
+                        Some(TokenKind::Newline)
+                    ) {
+                        next += 1;
+                    }
+                    if let Some(TokenKind::Ident(found)) =
+                        self.tokens.get(next).map(|token| &token.kind)
+                    {
+                        if found == name {
+                            return true;
+                        }
+                    }
+                }
+            }
+            index += 1;
+        }
+        false
     }
 
     fn parse_fields(&mut self) -> Vec<Field> {
@@ -800,6 +1312,7 @@ impl<'a> Parser<'a> {
         let start = self.span().start;
         self.bump(); // extend
         let target = self.parse_type();
+        let decl_target = target.clone();
         let mut traits = Vec::new();
         if self.eat_punct(Punct::Colon) {
             loop {
@@ -826,9 +1339,12 @@ impl<'a> Parser<'a> {
             let attributes = self.parse_attributes();
             let _ = self.parse_visibility();
             if self.at_kw("unsafe") && self.next_nonspace_is_kw("fn") {
-                methods.push(self.parse_fn(attributes));
-            } else if self.at_kw("fn") {
-                methods.push(self.parse_fn(attributes));
+                let method = self.parse_fn(attributes);
+                methods.push(with_implicit_self(method, &decl_target));
+            } else if self.at_kw("fn") || (self.at_kw("comptime") && self.next_nonspace_is_kw("fn"))
+            {
+                let method = self.parse_fn(attributes);
+                methods.push(with_implicit_self(method, &decl_target));
             } else {
                 self.error("P0006", "expected a method in `extend`", self.span());
                 self.recover_to_terminator();
@@ -880,45 +1396,178 @@ impl<'a> Parser<'a> {
 
     fn parse_use(&mut self) -> UseDecl {
         let start = self.span().start;
-        self.bump(); // use
-        let mut path = Vec::new();
+        self.bump(); // use or import
+        let mut base = Vec::new();
         if let TokenKind::Ident(name) = self.kind().clone() {
-            path.push(name);
+            base.push(name);
             self.bump();
+        } else {
+            self.error(
+                "P0018",
+                "expected a module, package or declaration path after the import keyword",
+                Span::new(start, self.span().end),
+            );
         }
-        while self.eat_punct(Punct::Dot) {
-            if self.at_punct(Punct::LBrace) {
-                // Group import: `use std.{io, fs}`. Parsed and ignored.
-                let mut depth = 0;
-                while !self.at_eof() {
-                    if self.at_punct(Punct::LBrace) {
-                        depth += 1;
-                    } else if self.at_punct(Punct::RBrace) {
-                        depth -= 1;
-                        if depth == 0 {
+        let mut items: Vec<UseItem> = Vec::new();
+        let mut grouped = false;
+        let mut single_glob = false;
+        loop {
+            if !self.at_punct(Punct::Dot) {
+                break;
+            }
+            match self.peek_kind(1).clone() {
+                TokenKind::Punct(Punct::LBrace) => {
+                    self.bump(); // .
+                    self.bump(); // {
+                    grouped = true;
+                    let group_start = self.span().start;
+                    let mut entries: Vec<UseItem> = Vec::new();
+                    loop {
+                        self.skip_newlines();
+                        if self.at_punct(Punct::RBrace) || self.at_eof() {
+                            break;
+                        }
+                        let entry_start = self.span().start;
+                        let mut segments = Vec::new();
+                        if let TokenKind::Ident(name) = self.kind().clone() {
+                            segments.push(name);
                             self.bump();
+                            while self.at_punct(Punct::Dot) {
+                                match self.peek_kind(1).clone() {
+                                    TokenKind::Ident(name) => {
+                                        self.bump();
+                                        self.bump();
+                                        segments.push(name);
+                                    }
+                                    TokenKind::Punct(Punct::Star) => {
+                                        self.bump();
+                                        self.bump();
+                                        let mut path = base.clone();
+                                        path.extend(segments.drain(..));
+                                        entries.push(UseItem {
+                                            path,
+                                            glob: true,
+                                            alias: None,
+                                            span: Span::new(entry_start, self.span().end),
+                                        });
+                                        break;
+                                    }
+                                    _ => break,
+                                }
+                            }
+                        } else {
+                            self.error(
+                                "P0018",
+                                "expected a path inside import braces",
+                                Span::new(entry_start, self.span().end),
+                            );
+                            break;
+                        }
+                        let alias = if self.eat_kw("as") {
+                            Some(self.expect_ident().0)
+                        } else {
+                            None
+                        };
+                        if !segments.is_empty() {
+                            let mut path = base.clone();
+                            path.extend(segments);
+                            entries.push(UseItem {
+                                path,
+                                glob: false,
+                                alias,
+                                span: Span::new(entry_start, self.span().end),
+                            });
+                        }
+                        if !self.eat_punct(Punct::Comma) {
                             break;
                         }
                     }
-                    self.bump();
+                    self.skip_newlines();
+                    if self.at_punct(Punct::RBrace) {
+                        self.bump();
+                    } else {
+                        self.error(
+                            "P0019",
+                            "expected `}` to close the import group",
+                            Span::new(group_start, self.span().end),
+                        );
+                    }
+                    let mut group_glob = false;
+                    if self.at_punct(Punct::Dot)
+                        && matches!(self.peek_kind(1), TokenKind::Punct(Punct::Star))
+                    {
+                        self.bump();
+                        self.bump();
+                        group_glob = true;
+                    }
+                    for entry in &mut entries {
+                        if group_glob {
+                            entry.glob = true;
+                        }
+                    }
+                    if self.eat_kw("as") {
+                        let _ = self.expect_ident();
+                        self.error(
+                            "P0020",
+                            "an import group cannot have one namespace alias; alias individual items instead",
+                            Span::new(group_start, self.span().end),
+                        );
+                    }
+                    items.extend(entries);
+                    break;
                 }
-                break;
-            }
-            if let TokenKind::Ident(name) = self.kind().clone() {
-                path.push(name);
-                self.bump();
-            } else {
-                break;
+                TokenKind::Punct(Punct::Star) => {
+                    self.bump(); // .
+                    self.bump(); // *
+                    single_glob = true;
+                    break;
+                }
+                TokenKind::Ident(name) => {
+                    self.bump();
+                    self.bump();
+                    base.push(name);
+                }
+                _ => {
+                    self.error(
+                        "P0018",
+                        "expected an identifier, `{` or `*` after `.` in import",
+                        Span::new(start, self.span().end),
+                    );
+                    break;
+                }
             }
         }
-        let alias = if self.eat_kw("as") {
-            Some(self.expect_ident().0)
+        let mut alias = None;
+        if !grouped && !single_glob && self.eat_kw("as") {
+            alias = Some(self.expect_ident().0);
+        }
+        if grouped && self.eat_kw("as") {
+            let _ = self.expect_ident();
+            self.error(
+                "P0020",
+                "an import group cannot have one namespace alias; alias individual items instead",
+                Span::new(start, self.span().end),
+            );
+        }
+        if !grouped {
+            if !base.is_empty() || single_glob {
+                items.push(UseItem {
+                    path: base.clone(),
+                    glob: single_glob,
+                    alias: alias.clone(),
+                    span: Span::new(start, self.span().end),
+                });
+            }
+        }
+        let (legacy_path, legacy_alias) = if items.len() == 1 {
+            (items[0].path.clone(), items[0].alias.clone())
         } else {
-            None
+            (base, None)
         };
         UseDecl {
-            path,
-            alias,
+            path: legacy_path,
+            alias: legacy_alias,
+            items,
             span: Span::new(start, self.span().end),
         }
     }
@@ -1975,6 +2624,21 @@ impl<'a> Parser<'a> {
             }
             break;
         }
+        // `alias.Type { field: value }`: a lowercase module alias followed by
+        // a type name and a struct literal. Without this, `rl.Vector2 { ... }`
+        // would be read as a field access followed by an unexpected block.
+        if self.at_punct(Punct::LBrace) && self.looks_like_struct_literal() {
+            if let Some(path) = field_chain_path(&expr) {
+                if path.len() >= 2
+                    && !path[0].chars().next().is_some_and(char::is_uppercase)
+                    && path[0] != "std"
+                {
+                    let fields = self.parse_struct_literal_fields();
+                    let span = Span::new(expr.span.start, self.span().end);
+                    return Expr::new(ExprKind::StructLit { path, fields }, span);
+                }
+            }
+        }
         expr
     }
 
@@ -2835,9 +3499,13 @@ impl<'a> Parser<'a> {
                     kind: PatternKind::Wildcard,
                     span: Span::new(start, self.span().end),
                 }
-            } else if name.chars().next().is_some_and(char::is_uppercase) {
-                // Path pattern: `Type.Variant(...)`, `Type { .. }`, or a
-                // single-variant newtype pattern.
+            } else if name.chars().next().is_some_and(char::is_uppercase)
+                || (matches!(self.peek_kind(1), TokenKind::Punct(Punct::Dot))
+                    && matches!(self.peek_kind(2), TokenKind::Ident(_)))
+            {
+                // Path pattern: `Type.Variant(...)`, `Type { .. }`, a
+                // single-variant newtype pattern, or a qualified
+                // `module.Type.Variant` pattern.
                 self.bump();
                 let mut path = vec![name];
                 while self.at_punct(Punct::Dot) && matches!(self.peek_kind(1), TokenKind::Ident(_))
@@ -3280,6 +3948,19 @@ fn decode_simple_text(raw: &str) -> String {
     out
 }
 
+/// Recover the dotted path from a `Path` or nested `Field` expression.
+fn field_chain_path(expr: &Expr) -> Option<Vec<String>> {
+    match &expr.kind {
+        ExprKind::Path(segments) => Some(segments.clone()),
+        ExprKind::Field { base, name } => {
+            let mut segments = field_chain_path(base)?;
+            segments.push(name.clone());
+            Some(segments)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3424,5 +4105,78 @@ fn types(a: Int[], b: Int[3], c: Int[][4], d: Int?[], e: Int[]?, f: {Text: Int[]
     fn rejects_two_statements_on_one_line() {
         let result = parse("fn main() { let a = 1 let b = 2 }");
         assert!(result.diagnostics.iter().any(|d| d.code == "P0003"));
+    }
+
+    #[test]
+    fn parses_aliases_classes_and_struct_attributes() {
+        let source = r#"
+alias String = Text
+type Point = { x: Int, y: Int }
+class Counter {
+    value: Int = 0
+    constructor(start: Int) { self.value = start }
+    fn get() -> Int { self.value }
+}
+class Rect(width: Float, height: Float) {
+    init { }
+}
+data class Tag(label: Text)
+@struct
+type Packed = { a: Int, b: Float }
+@cstruct("Vector2")
+extern c type CVector = { x: Float, y: Float }
+"#;
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let structs: Vec<&StructDecl> = result
+            .program
+            .items
+            .iter()
+            .filter_map(|item| match &item.kind {
+                ItemKind::Struct(decl) => Some(decl),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(structs.len(), 7);
+        assert!(matches!(structs[0].kind, StructKind::Alias(_)));
+        assert!(structs[2].is_class && structs[2].constructors.len() == 1);
+        assert!(structs[3].is_class && structs[3].init.is_some());
+        assert!(structs[3].auto_params.len() == 2);
+        assert!(structs[4].is_class);
+        assert_eq!(structs[5].repr, StructRepr::Struct);
+        assert_eq!(structs[6].repr, StructRepr::CStruct("Vector2".into()));
+    }
+
+    #[test]
+    fn braced_type_bodies_use_declared_names_not_capitalization() {
+        let source = r#"
+type Pair = { Name: Int, Count: Int }
+type index = {Text: Int[]}
+type Key = Text
+type Dict = {Key: Int}
+alias lower = {Text: Int}
+"#;
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let declarations: Vec<&StructDecl> = result
+            .program
+            .items
+            .iter()
+            .filter_map(|item| match &item.kind {
+                ItemKind::Struct(decl) => Some(decl),
+                _ => None,
+            })
+            .collect();
+        assert!(matches!(declarations[0].kind, StructKind::Product));
+        assert!(matches!(declarations[1].kind, StructKind::Alias(_)));
+        assert!(matches!(declarations[2].kind, StructKind::Alias(_)));
+        assert!(matches!(declarations[3].kind, StructKind::Alias(_)));
+        assert!(matches!(declarations[4].kind, StructKind::Alias(_)));
+    }
+
+    #[test]
+    fn reports_redundant_struct_repr_attributes() {
+        let result = parse("@struct\n@cstruct(\"X\")\ntype Bad = { a: Int }\n");
+        assert!(result.diagnostics.iter().any(|d| d.code == "P0025"));
     }
 }

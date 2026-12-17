@@ -1,0 +1,8 @@
+package game
+
+fn main() {
+    let player = Player { name: "Ada", health: 10 }
+    let enemy = Enemy { name: "Slime", damage: 3 }
+    print(player.label())
+    print(fight(player, enemy))
+}

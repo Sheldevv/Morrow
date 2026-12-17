@@ -22,40 +22,78 @@ and checksums:
 | VS Code | `morrow-vscode-<version>.vsix` | Install with `code --install-extension` or **Extensions: Install from VSIX...** |
 | Zed | `morrow-zed-<version>.tar.gz` (+ `morrow-zed-<version>.json`) | Packaged extension archive from the official `zed-extension` CLI, for the Zed extension registry |
 
-Both extensions are versioned with the toolchain (`0.5.1` for this release).
+Both extensions are versioned with the toolchain (`0.5.2` for this release).
 They still need the `morrow` CLI on `PATH` for the language server and
 commands. The Zed archive contains the compiled extension, grammar and
 language files; local development uses the source directory below.
 
 ## What the language server does
 
-`morrow lsp` speaks JSON-RPC over stdin and stdout. It checks one file at a
-time, because the compiler itself compiles one file today.
+`morrow lsp` speaks JSON-RPC over stdin and stdout. It checks the open file
+with project sources, logical packages and direct dependency modules from
+`morrow.toml` loaded, using the project's `[language] oop_mode`.
 
 | Feature | Behaviour |
 |---|---|
-| Diagnostics | Lexer, parser and checker errors and warnings, published as you type |
-| Completion | Locals, functions, types, constants, enum variants, keywords, snippets, and after `.` the fields and methods of the receiver type |
-| Hover | Signatures, doc comments, local types, built-in methods and types |
-| Signature help | Function and method parameters, with the active parameter |
-| Go to definition | Declarations in the current file |
+| Diagnostics | Lexer, parser and checker errors and warnings, including package visibility, ambiguity (`T013`) and package cycles (`M-1`), published as you type |
+| Completion | Locals, functions, types, constants, enum variants, keywords, snippets; project-wide declarations in `project`/`hybrid`; explicit file/package imports, selected declarations, aliases and globs; after `.` the fields and methods of the receiver type or package/alias members (`entities.`, `rl.Key.`) |
+| Hover | Signatures, doc comments, local, package and imported types, constants and functions, built-in methods and types |
+| Signature help | Function and method parameters (including C header parameters), with the active parameter |
+| Go to definition | Declarations in the current file and project files/package members reached through imports, project discovery or qualified paths; external dependency sources have no local file yet |
 | Document symbols | Functions, types, fields, enums, variants, constants, `extend` methods |
 | Inlay hints | Inferred `let`/`var` types and parameter names at call sites |
 | Semantic tokens | Keywords, declared and built-in types, functions, methods, variables, parameters, fields, variants, strings, numbers, comments, operators, attributes |
 
 Settings and commands are editor-specific. The server has no configuration
-today.
+today; it reads the nearest `morrow.toml` and the same registry settings as the
+CLI (`MORROW_REGISTRY`, `MORROW_TOKEN`, shared config).
+
+### Project dependencies
+
+When the server starts it finds `morrow.toml` from the workspace root (or from
+the first opened file), reads `[language] oop_mode` and the direct dependencies,
+loads project `.morrow` sources under `src/`, and loads each dependency module.
+Project files are grouped into logical packages in `project` and `hybrid` modes,
+or exposed as file modules in `file` mode, using the same shared loader as the
+CLI. The server also watches project source stamps, so a saved change to a
+package member refreshes completion, diagnostics and go-to-definition.
+
+- A path dependency directory uses its `src/lib.morrow`, generated `.mh` header
+  and C headers under `headers/`.
+- An `.mpk` package is read from `.morrow/packages/<name>.mpk`, the shared
+  cache, or downloaded from the configured registry and cached in
+  `.morrow/packages` and the shared cache. Git dependencies must already be in
+  the cache.
+- A `.mh` header supplies public functions, types, enums, constants and docs.
+  A C header supplies typedef structs and unions, enums, `#define` constants,
+  function prototypes, parameters and attached comments. C function bodies are
+  not translated.
+
+The server re-reads `morrow.toml` when its modified time or size changes and
+also handles `workspace/didChangeWatchedFiles`. A change reloads the modules,
+rechecks every open document and publishes new diagnostics. `use raylib`
+exposes the public API without a prefix; `use raylib as rl` exposes
+`rl.InitWindow(...)`, `rl.LIGHTGRAY`, and `rl.Vector2 { ... }` through the alias
+only. `import` is accepted as a synonym for `use`. Package imports, selected
+declarations, brace groups, per-item aliases and `*` globs resolve through the
+shared checker; the language server does not implement its own import rules.
 
 ### What it does not do
 
 - **Rename, references, code actions and formatting.** The compiler has no
   formatter yet; rename and rename across files are not implemented.
-- **More than one file.** Imports are accepted and ignored by the compiler, so
-  navigation and completion stop at the file boundary.
+- **References, rename and workspace symbols.** Rename and references are not
+  implemented, and there is no workspace symbol search. Go-to-definition
+  covers project source files and project package members, not external
+  dependency archives or C headers.
+- **Bytecode or native builds.** `morrow build` rejects library imports and
+  multi-file project builds; `morrow run`, `morrow test` and `morrow lsp`
+  support multi-file projects.
+- **C function bodies.** C headers provide declarations and docs only; calling
+  a C function in the interpreter panics with an explicit message.
 - **Completion in broken files.** Diagnostics still arrive, and completion falls
   back to literals and known local types, but a file that does not parse gets no
   checker-derived types.
-- **Full project indexing.** There is no workspace symbol search.
 - **DAP and REPL.** There is no debug adapter and no REPL.
 
 ## VS Code
@@ -76,8 +114,8 @@ and keeps the TextMate highlighting when the binary is missing.
 
 ```bash
 cd editors/vscode
-npx @vscode/vsce@4.1.1 package --out ../../dist/morrow-vscode-0.5.1.vsix
-code --install-extension ../../dist/morrow-vscode-0.5.1.vsix
+npx @vscode/vsce@4.1.1 package --out ../../dist/morrow-vscode-0.5.2.vsix
+code --install-extension ../../dist/morrow-vscode-0.5.2.vsix
 ```
 
 You can also install `morrow-vscode-<version>.vsix` directly from a GitHub
@@ -87,13 +125,21 @@ Release.
 
 - TextMate grammar with keywords, types, functions, methods, fields, variants,
   attributes, lifetimes, numbers with suffixes, interpolation and format
-  specifications, doc comments and nested block comments.
+  specifications, doc comments and nested block comments. Inside `/** ... */`
+  blocks, JSDoc-style tags (`@param`, `@returns`, and others), `{Type}`
+  annotations, parameter names and bold text get their own scopes, like
+  JavaScript doc comments.
 - Language configuration for comments, brackets, auto-closing pairs and
   indentation.
 - Snippets for `fn`, `main`, `let`, `var`, `if let`, `match`, `for`, `type`,
   `enum`, `extend`, `test`, `throws`, doc comments and more.
 - Providers for everything in the server table above, plus a Problems entry for
-  every diagnostic.
+  every diagnostic. Completion, hover and diagnostics include project
+  dependencies loaded from `morrow.toml`.
+- `morrow.toml` and `.morrow` project source watchers send
+  `workspace/didChangeWatchedFiles` to the server, so manifest, dependency and
+  package/source changes refresh open files. The TextMate grammar highlights
+  `package`, `import`/`use`, grouped imports and globs.
 - Run button in the title bar, status bar item, context menu and command
   palette.
 
@@ -223,6 +269,16 @@ Semantic tokens are off by default in Zed. To combine them with the grammar:
   "semantic_tokens": "combined"
 }
 ```
+
+### Highlighting limits
+
+Zed colors a whole `/** ... */` doc block as documentation. The tree-sitter
+grammar emits the block as one `doc_block_comment` token, so inner JSDoc tags,
+`{Type}` annotations and parameter names are not separately highlighted in Zed
+yet. VS Code highlights them. Completion, hover, signatures and diagnostics for
+imported libraries, project packages and `import` syntax work through
+`morrow lsp`. Go-to-definition jumps to project files and package members;
+Zed follows the same shared project loader and mode rules.
 
 ## Check the editor work
 

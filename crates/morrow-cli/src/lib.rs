@@ -7,44 +7,107 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use morrow_diagnostics::{has_errors, render_all, Diagnostic};
-use morrow_interpreter::{run, run_tests, RunResult, TestOutcome};
-use morrow_semantics::{check, Ty};
+use morrow_interpreter::{run, run_tests, RunResult, RuntimeModule, TestOutcome};
+use morrow_semantics::{CheckConfig, ModuleApi, ResolvedImports, Ty};
 use morrow_syntax::{parse_program, LeniencyConfig, Program};
+
+pub struct RelatedFileDiagnostics {
+    pub path: String,
+    pub source: String,
+    pub diagnostics: Vec<Diagnostic>,
+}
 
 pub struct Analysis {
     pub program: Program,
     pub types: HashMap<usize, Ty>,
     pub conversions: HashMap<(usize, usize), Ty>,
     pub diagnostics: Vec<Diagnostic>,
+    pub resolved_imports: ResolvedImports,
+    pub related: Vec<RelatedFileDiagnostics>,
 }
 
 impl Analysis {
     pub fn has_errors(&self) -> bool {
         has_errors(&self.diagnostics)
+            || self
+                .related
+                .iter()
+                .any(|file| has_errors(&file.diagnostics))
     }
 
     pub fn render(&self, path: &str, source: &str) -> String {
-        render_all(path, source, &self.diagnostics)
+        let mut output = render_all(path, source, &self.diagnostics);
+        for file in &self.related {
+            if !file.diagnostics.is_empty() {
+                output.push_str(&render_all(&file.path, &file.source, &file.diagnostics));
+            }
+        }
+        output
     }
 }
 
 pub fn analyze(source: &str) -> Analysis {
-    analyze_with_options(source, true, LeniencyConfig::default())
+    analyze_with_options(
+        source,
+        true,
+        LeniencyConfig::default(),
+        &[],
+        CheckConfig::default(),
+    )
 }
 
 /// Analyze a library module: no `main` is required, but all public and private
 /// declarations are checked exactly like an executable.
 pub fn analyze_library(source: &str) -> Analysis {
-    analyze_with_options(source, false, LeniencyConfig::default())
+    analyze_with_options(
+        source,
+        false,
+        LeniencyConfig::default(),
+        &[],
+        CheckConfig::default(),
+    )
 }
 
 /// Analyze with the project's `[syntax]` leniency configuration as the base
 /// default. File, declaration, block and statement attributes override it.
 pub fn analyze_with_leniency(source: &str, require_main: bool, config: LeniencyConfig) -> Analysis {
-    analyze_with_options(source, require_main, config)
+    analyze_with_modules(source, require_main, config, &[])
 }
 
-fn analyze_with_options(source: &str, require_main: bool, config: LeniencyConfig) -> Analysis {
+/// Analyze a program with imported library modules available to `use`.
+pub fn analyze_with_modules(
+    source: &str,
+    require_main: bool,
+    config: LeniencyConfig,
+    modules: &[ModuleApi],
+) -> Analysis {
+    analyze_with_options(
+        source,
+        require_main,
+        config,
+        modules,
+        CheckConfig::default(),
+    )
+}
+
+/// Analyze a file with project OOP mode, logical package context and modules.
+pub fn analyze_with_check_config(
+    source: &str,
+    require_main: bool,
+    config: LeniencyConfig,
+    modules: &[ModuleApi],
+    check_config: CheckConfig,
+) -> Analysis {
+    analyze_with_options(source, require_main, config, modules, check_config)
+}
+
+fn analyze_with_options(
+    source: &str,
+    require_main: bool,
+    config: LeniencyConfig,
+    modules: &[ModuleApi],
+    check_config: CheckConfig,
+) -> Analysis {
     let mut parsed = parse_program(source);
     parsed.program.default_leniency = config;
     let mut diagnostics = parsed.diagnostics;
@@ -54,11 +117,12 @@ fn analyze_with_options(source: &str, require_main: bool, config: LeniencyConfig
             diagnostics: Vec::new(),
             types: HashMap::new(),
             conversions: HashMap::new(),
+            resolved_imports: ResolvedImports::default(),
         }
     } else if require_main {
-        check(&parsed.program)
+        morrow_semantics::check_with_config(&parsed.program, modules, check_config)
     } else {
-        morrow_semantics::check_library(&parsed.program)
+        morrow_semantics::check_library_with_config(&parsed.program, modules, check_config)
     };
     diagnostics.extend(checked.diagnostics);
     Analysis {
@@ -66,6 +130,8 @@ fn analyze_with_options(source: &str, require_main: bool, config: LeniencyConfig
         types: checked.types,
         conversions: checked.conversions,
         diagnostics,
+        resolved_imports: checked.resolved_imports,
+        related: Vec::new(),
     }
 }
 
@@ -92,6 +158,27 @@ pub fn execute_tests_with_conversions(
     conversions: &HashMap<(usize, usize), Ty>,
 ) -> Vec<TestOutcome> {
     morrow_interpreter::run_tests_with_conversions(program, types, conversions)
+}
+
+/// Run a checked program with imported library modules available to `use`.
+pub fn execute_with_modules(
+    program: &Program,
+    types: &HashMap<usize, Ty>,
+    conversions: &HashMap<(usize, usize), Ty>,
+    modules: Vec<RuntimeModule>,
+    args: Vec<String>,
+) -> RunResult {
+    morrow_interpreter::run_with_modules(program, types, conversions, modules, args)
+}
+
+/// Run `@test` functions with imported library modules available to `use`.
+pub fn execute_tests_with_modules(
+    program: &Program,
+    types: &HashMap<usize, Ty>,
+    conversions: &HashMap<(usize, usize), Ty>,
+    modules: Vec<RuntimeModule>,
+) -> Vec<TestOutcome> {
+    morrow_interpreter::run_tests_with_modules(program, types, conversions, modules)
 }
 
 pub fn read_source(path: &str) -> Result<String, String> {

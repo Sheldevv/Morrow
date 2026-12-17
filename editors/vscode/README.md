@@ -9,8 +9,14 @@ inlay hints and semantic highlighting come from the Morrow language server
 
 - Syntax highlighting for functions, types, enums, attributes, string
   interpolation and format specifications, doc comments, lifetimes and numbers.
-- Completion for local names, keywords, types, functions and methods.
-- Hover types and documentation, signature help, go to definition.
+  Inside `/** ... */` blocks, JSDoc-style tags (`@param`, `@returns` and
+  others), `{Type}` annotations, parameter names and bold text are highlighted
+  separately, like JavaScript doc comments.
+- Completion for local names, keywords, types, functions and methods, plus
+  imported library functions, constants, types, fields, methods and enum
+  variants after `use`.
+- Hover types and documentation, signature help (including C header
+  parameter names and docs), go to definition for the current file.
 - Type inlay hints and parameter name hints.
 - Outline and breadcrumbs for declarations.
 - Errors and warnings in the Problems panel, refreshed as you type.
@@ -22,7 +28,11 @@ inlay hints and semantic highlighting come from the Morrow language server
 
 The `morrow` executable must be on your `PATH`, or set `morrow.path` to its full
 path. The extension starts `morrow lsp`; if the executable is missing it shows
-one warning and leaves the commands available.
+one warning and leaves the commands available. The server reads the nearest
+`morrow.toml` at startup, loads its dependencies and project source modules,
+and follows `[language] oop_mode` (`project`, `file` or `hybrid`). The extension
+watches `morrow.toml` files and project `.morrow` sources, then forwards changes
+to the server.
 
 ## Run the extension from source
 
@@ -38,7 +48,7 @@ Every Morrow release publishes `morrow-vscode-<version>.vsix`. Download it and
 install it with:
 
 ```bash
-code --install-extension morrow-vscode-0.5.1.vsix
+code --install-extension morrow-vscode-0.5.2.vsix
 ```
 
 Or open **Extensions: Install from VSIX...** in VS Code.
@@ -46,8 +56,8 @@ Or open **Extensions: Install from VSIX...** in VS Code.
 ## Package the extension
 
 ```bash
-npx @vscode/vsce@4.1.1 package --out ../../dist/morrow-vscode-0.5.1.vsix
-code --install-extension ../../dist/morrow-vscode-0.5.1.vsix
+npx @vscode/vsce@4.1.1 package --out ../../dist/morrow-vscode-0.5.2.vsix
+code --install-extension ../../dist/morrow-vscode-0.5.2.vsix
 ```
 
 ## Settings
@@ -79,7 +89,19 @@ folder. The extension also registers a `morrow` task type with `run`, `build`,
 - Semantic highlighting needs the server to return semantic tokens. If a
   server does not advertise the feature, the TextMate grammar still highlights
   the file.
-- The language server checks one file at a time, as the compiler does today.
+- The language server checks the open file with project `.morrow` source
+  files, logical packages, direct dependency modules from `morrow.toml`, and
+  the configured `[language] oop_mode`. Go-to-definition follows project files
+  and packages; it does not jump into dependency library sources, and
+  transitive dependencies are not loaded. Bytecode and native `morrow build`
+  reject library imports and multi-file project builds; use `morrow run`,
+  `morrow test` or `morrow check`.
+- C header declarations complete, hover and signature-help with docs and
+  parameters, but calling a C function in the interpreter panics until native
+  FFI exists.
+- The `morrow.toml` and `.morrow` source watchers refresh the server on file
+  changes. If a watcher does not fire, the server still compares project stamps
+  on its next request.
 
 ## Validation
 

@@ -11,28 +11,36 @@
  *
  * Contextual words: `map` starts a map literal only before `{`; `test`,
  * `layout` and other attribute names are not keywords. `is` is NOT in v0.2;
- * write `match`. `shape` is NOT in v0.2; a named product is `type`.
+ * write `match`. `shape` is NOT in v0.2; a named product is `type`, `class` or
+ * `data class`. `@struct` and `@cstruct` are attributes, not keywords, and
+ * `extern c type` is the C-layout form of a product declaration.
  *
  * Legacy v0.1 spellings are accepted and marked "legacy": `&T` for `view T`,
  * `..<` for `..`, and `catch (e)` with a binding. New code uses the new form.
  *)
 
-program        = { file_attribute } { item } EOF ;
+program        = { file_attribute } [ package_decl ] { item } EOF ;
+
+package_decl   = "package" path ;
 
 item           = { attribute } visibility? item_kind ;
 
 visibility     = "pub" [ "(" "package" ")" ] ;
 attribute      = "@" path [ "(" [ attr_args ] ")" ] ;
 file_attribute = "@" ident ":" path [ "(" [ attr_args ] ")" ] ;
+(* `@struct`, `@cstruct`, `@derives`, `@leniency(...)` and other names use the
+ * same attribute form. `@struct` and `@cstruct` apply only to product type
+ * declarations; other invalid targets report P0025. *)
 (* `@file:name(...)` is valid only before the first item; other qualifiers
  * are rejected with P0016. *)
 attr_args      = attr_arg { "," attr_arg } ;
 attr_arg       = ident | STRING ;
 path           = ident { "." ident } ;
 
-item_kind      = use_decl | const_decl | type_decl | enum_decl
+item_kind      = use_decl | const_decl | type_decl | alias_decl
+               | class_decl | enum_decl
                | trait_decl | extend_decl | fn_decl | extern_decl
-               | region_decl ;
+               | extern_c_type_decl | region_decl ;
 
 (* `trait`, `extern` and top-level `region` are recognized by the parser only
  * to report P0102, P0100 and P0103. They are not accepted v0.2 items. `static`
@@ -44,9 +52,13 @@ item_kind      = use_decl | const_decl | type_decl | enum_decl
 
 (* ---------- modules ---------- *)
 
-use_decl       = "use" use_path [ "as" ident ] ;
-use_path       = path [ "." "{" ident [ "as" ident ]
-                       { "," ident [ "as" ident ] } "}" ] ;
+(* `use` and `import` are synonyms. A file has at most one `package`
+ * declaration, before every item (P0017 otherwise). Import groups expand
+ * per-item aliases; a single alias on the whole group is P0020. *)
+use_decl       = ( "use" | "import" ) use_path [ "as" ident ] ;
+use_path       = path [ "." "*"
+                    | "." "{" use_item { "," use_item } [ "," ] "}" [ "." "*" ] ] ;
+use_item       = path [ "." "*" ] [ "as" ident ] ;
 
 (* ---------- constants ---------- *)
 
@@ -55,18 +67,35 @@ const_decl     = "const" ident [ ":" type ] "=" expr ;
 (* ---------- types ---------- *)
 
 type_decl      = "type" ident [ "<" generic_params ">" ] "=" type_body ;
+alias_decl     = "alias" ident [ "<" generic_params ">" ] "=" type ;
 type_body      = record_type                          (* nominal product type *)
                | "distinct" type                       (* newtype           *)
                | type                                  (* alias             *) ;
 
-(* After `type Name =`, a braced body whose first entry is a lower-case field
- * name keeps the product meaning. A type-looking first entry selects the
- * concise map type; `type Index = {Text: Int[]}` is an alias. In every other
- * type position, braces always start a map type. *)
-
+(* After `type Name =`, a braced body is a record when the first entry's name
+ * is not a known type name. It is the concise map type when its first entry
+ * begins with a known type name: a built-in type, or a type, class, enum or
+ * alias declared in the file. Capitalisation is never consulted.
+ * `type Index = {Text: Int[]}` is a map alias; `type Pair = { Name: Int,
+ * Count: Int }` is a record. `alias Name = {K: V}` is always a map type.
+ * In every other type position, braces always start a map type. *)
 
 record_type    = "{" [ field { ","? field } [ ","? ] ] "}" ;
 field          = { attribute } visibility? ident ":" type [ "=" expr ] ;
+
+(* `class`, `data class` and `type` share one nominal product model.
+ * Header parameters become public fields and the automatic constructor's
+ * parameters. `init` runs once after fields and header parameters are set.
+ * A `constructor` body must assign every field without a default. Constructor
+ * delegation (`this(...)`) is not part of this grammar. A method in a class or
+ * extend body may omit its receiver parameter; the parser supplies
+ * `self: view Target`. Mutation needs an explicit `mut` receiver. *)
+class_decl     = [ "data" ] "class" ident [ "<" generic_params ">" ]
+                 [ "(" [ params ] ")" ] [ class_body ] ;
+class_body     = "{" { class_member } "}" ;
+class_member   = field | constructor_decl | init_block | fn_decl ;
+constructor_decl = "constructor" "(" [ params ] ")" block ;
+init_block     = "init" block ;
 
 enum_decl      = "enum" ident [ "<" generic_params ">" ]
                  "{" { variant } "}" ;
@@ -84,7 +113,8 @@ trait_kind     = fn_decl
                | "type" ident [ ":" bounds ]
                | "const" ident ":" type [ "=" expr ] ;
 
-extend_decl    = "extend" type [ ":" type { "," type } ] "{" { fn_decl } "}" ;
+extend_decl    = "extend" type [ ":" type { "," type } ] "{" { method_decl } "}" ;
+method_decl    = fn_decl ;   (* receiver may be omitted: implicit read `self` *)
 
 (* ---------- functions and generics ---------- *)
 
@@ -119,6 +149,12 @@ extern_decl    = "extern" STRING "{" { extern_item } "}" ;
 extern_item    = { attribute } ( extern_fn | type_decl | opaque_decl ) ;
 extern_fn      = "fn" ident "(" [ params ] ")" [ "->" type ] ;
 opaque_decl    = "type" ident ;
+
+(* `extern c type` and `@cstruct` state C layout intent and imply `@struct`.
+ * `@struct` is redundant with either and reports P0025. Fields are limited to
+ * Int, Float, Bool, Char and nested @cstruct types (T016). Calling C is not
+ * implemented; no padding or ABI offsets are emitted yet. *)
+extern_c_type_decl = "extern" "c" "type" ident "=" type_body ;
 
 (* ---------- regions ---------- *)
 

@@ -1,9 +1,84 @@
 # Changelog
 
-## Unreleased
+## 0.5.2 — 17 December 2026
 
 ### Added
 
+- **Language feature expansion**: `Number` is a first-class numeric type that
+  keeps an `Int` or `Float` runtime representation and interoperates with
+  `Int`/`Float`/`Double` in strict mode; narrowing requires `as Int` or
+  `as Float`. `alias Name = Type` and `type Name = Type` declare transparent
+  aliases with chains, cycle diagnostics (`T015`), built-in `String`, `Integer`,
+  `Boolean` and `Double`, and a `Decimal` diagnostic (`T017`). `class`,
+  `data class`, `type` records and `extend` share one product model with
+  automatic constructor headers, custom `constructor` bodies, `init` blocks,
+  implicit read-only `self` methods, `T034` definite-assignment checks and no
+  inheritance. `@struct`, `@cstruct("CName")` and `extern c type Name = { ... }`
+  mark the same product model with layout intent (`P0025`, `T016`) and
+  value-copy rules. Concise map/record disambiguation after `type Name =` now
+  uses known type names, never capitalization. Interpreter, bytecode VM, fused
+  executables, WebAssembly, LSP builtins/symbols, VS Code and tree-sitter
+  grammars, grammars/specs, examples and tests are updated. Limits: native
+  direct builds refuse `Number` and product types with `N001`; FFI calls and
+  emitted C layouts are not implemented; constructor delegation and custom
+  conversion hooks/`override` are unresolved and not implemented. New guide
+  [docs/types-and-classes.md](docs/types-and-classes.md), new example
+  `examples/language-expansion.morrow`, and 10 CLI tests in
+  `crates/morrow-cli/tests/language_expansion.rs`.
+- **Configurable OOP organization, packages and glob imports**: `[language]
+  oop_mode` selects `project`, `file` or `hybrid` (default `hybrid`). Project
+  mode discovers exported declarations project-wide and supports logical
+  `package` declarations; file mode requires explicit file imports and rejects
+  `package` with `T014`; hybrid combines both. `use` and `import` share one
+  resolver and support package imports, file imports, selected declarations
+  (`import game.entities.Player`), namespace aliases (`import game.entities as
+  entities`), brace groups (`import entities.{player, enemy}`), per-item group
+  aliases, package contents and file globs (direct child `.morrow` files only,
+  sorted, excluding the importing file). Visibility covers `pub`,
+  `pub(package)` and private declarations with `T012`; ambiguous unqualified
+  names report `T013`; cross-package import cycles report `M-1` and print the
+  cycle while same-package and file-mode cycles remain legal. CLI `check`,
+  `run`, `test` and `lsp` use the shared three-pass project loader; the LSP
+  supports project-wide and package completion, visibility/cycle diagnostics,
+  and go-to-definition into project files and package members. `morrow build`
+  rejects multi-file project sources with an explicit message. There is no
+  persistent build cache; each command re-reads project sources. New guide
+  [docs/modules.md](docs/modules.md), updated `spec/12-modules.md`,
+  `spec/01-syntax.md`, `spec/05-objects.md`, grammar, VS Code and tree-sitter
+  syntax, examples and tests (9 CLI tests in `oop_packages.rs`, LSP tests).
+- **Library imports with `use`**: `morrow check`, `morrow run`, `morrow test`
+  and `morrow lsp` read `morrow.toml` and load direct dependencies from path
+  directories, `.mpk` project and shared caches, or the registry (downloading
+  and caching missing packages in `.morrow/packages`). `use raylib` exposes the
+  library's public functions, types, enums, constants, variant paths and public
+  `extend` methods without a prefix; `use raylib as rl` exposes them through
+  `rl.InitWindow(...)`, `rl.Vector2 { ... }`, `rl.LIGHTGRAY` and similar paths
+  only. The loader builds the module API from Morrow source, `.mh` headers or C
+  header declarations (typedef structs/unions, enums, `#define` constants,
+  function prototypes, parameters and attached comments) and keeps docs for
+  hover and signature help. Limits: bytecode and native `morrow build` reject
+  library imports with an explicit message, calling a C function in the
+  interpreter panics with an explicit message until native FFI exists,
+  transitive dependencies are not loaded, and external dependency definitions
+  do not jump to source files (project files and package members do).
+- **Project-aware language server**: `morrow-lsp` loads `morrow.toml` at startup,
+  watches its modified time and size, handles `workspace/didChangeWatchedFiles`,
+  reloads dependencies, rechecks open documents and republishes diagnostics.
+  Completion covers module prefixes and aliases (`rl.`, `rl.Key.`), receiver
+  fields and public `extend` methods, and unprefixed names from `use NAME`;
+  hover and signature help show library docs and parameter names from `.mh`
+  and C headers. The VS Code extension watches `morrow.toml` and forwards
+  `workspace/didChangeWatchedFiles`.
+- **Editor doc-block highlighting**: the VS Code TextMate grammar highlights
+  JSDoc-style tags, `{Type}` annotations, parameter names and bold text inside
+  `/** ... */` doc comments. Zed colors the whole doc block as documentation;
+  inner tag highlighting is not implemented there because the tree-sitter
+  grammar emits the block as one token.
+- **Official library updates**: `libraries/raylib/src/lib.morrow` now marks its
+  `Vector2` and `Rectangle` extensions `pub`; the generated `headers/raylib.mh`,
+  `docs/raylib.md`, README and `dist/packages/raylib-0.1.0.mpk` were regenerated.
+  Documentation and website data cover `use` imports, dependency loading in the
+  language server, editor changes and the remaining limits.
 - New specification chapter **[27 — Configurable leniency](spec/27-leniency.md)**
   covering the design, five profiles, independent rule switches, scope and
   precedence, project `[syntax]` configuration, cast and dynamic `Json`

@@ -1,0 +1,8 @@
+[package]
+name = "oop-file-demo"
+version = "0.1.0"
+kind = "application"
+description = "File-oriented OOP: explicit file imports and a file glob."
+
+[language]
+oop_mode = "file"

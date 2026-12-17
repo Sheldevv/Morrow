@@ -14,7 +14,7 @@ const { MessageDecoder, encodeMessage } = require('./framing');
 
 const LANGUAGE_ID = 'morrow';
 const CLIENT_NAME = 'morrow-vscode';
-const CLIENT_VERSION = '0.5.1';
+const CLIENT_VERSION = '0.5.2';
 const DIAGNOSTIC_SOURCE = 'morrow';
 const REQUEST_TIMEOUT_MS = 30000;
 
@@ -63,6 +63,17 @@ class MorrowController {
     this.diagnostics = vscode.languages.createDiagnosticCollection('morrow');
     this.subscriptions = [];
     this.restarting = false;
+    // The language server does not advertise dynamic watched-file
+    // registration, so the client watches `morrow.toml` and project source
+    // files, then forwards changes. Project source changes refresh package and
+    // project-wide declaration modules.
+    this.manifestWatcher = vscode.workspace.createFileSystemWatcher('**/morrow.toml');
+    this.sourceWatcher = vscode.workspace.createFileSystemWatcher('**/*.morrow');
+    const notifyProjectChange = (type) => (uri) => {
+      this.client?.notify('workspace/didChangeWatchedFiles', {
+        changes: [{ uri: uri.toString(), type }]
+      });
+    };
 
     this.runItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
     this.runItem.text = '$(play) Run Morrow';
@@ -105,6 +116,14 @@ class MorrowController {
           this.client?.didSave(document);
         }
       }),
+      this.manifestWatcher,
+      this.manifestWatcher.onDidCreate(notifyProjectChange(1)),
+      this.manifestWatcher.onDidChange(notifyProjectChange(2)),
+      this.manifestWatcher.onDidDelete(notifyProjectChange(3)),
+      this.sourceWatcher,
+      this.sourceWatcher.onDidCreate(notifyProjectChange(1)),
+      this.sourceWatcher.onDidChange(notifyProjectChange(2)),
+      this.sourceWatcher.onDidDelete(notifyProjectChange(3)),
       vscode.workspace.onDidChangeConfiguration((event) => {
         if (!event.affectsConfiguration('morrow')) {
           return;
