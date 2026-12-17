@@ -40,7 +40,7 @@ with project sources, logical packages and direct dependency modules from
 | Hover | Signatures, doc comments, local, package and imported types, constants and functions, built-in methods and types |
 | Signature help | Function and method parameters (including C header parameters), with the active parameter |
 | Go to definition | Declarations in the current file and project files/package members reached through imports, project discovery or qualified paths; external dependency sources have no local file yet |
-| Document symbols | Functions, types, fields, enums, variants, constants, `extend` methods |
+| Document symbols | Functions, types, classes, aliases, constructors, methods, fields, enums, variants, constants, `extend` methods |
 | Inlay hints | Inferred `let`/`var` types and parameter names at call sites |
 | Semantic tokens | Keywords, declared and built-in types, functions, methods, variables, parameters, fields, variants, strings, numbers, comments, operators, attributes |
 
@@ -190,7 +190,7 @@ needs Rust and downloads its own wasi-sdk.
 ```toml
 [grammars.morrow]
 repository = "https://github.com/Sheldevv/Morrow"
-rev = "3c36bfaf9cc4338ed8c5ce010d8313621a029b99"
+rev = "e932e9473c056c9dc17304d90f72c2d1d7443ad6"
 path = "editors/tree-sitter-morrow"
 ```
 

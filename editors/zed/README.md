@@ -46,7 +46,7 @@ a folder there, delete it and install again.
 ```toml
 [grammars.morrow]
 repository = "https://github.com/Sheldevv/Morrow"
-rev = "3c36bfaf9cc4338ed8c5ce010d8313621a029b99"
+rev = "e932e9473c056c9dc17304d90f72c2d1d7443ad6"
 path = "editors/tree-sitter-morrow"
 ```
 
