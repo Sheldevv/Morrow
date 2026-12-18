@@ -411,12 +411,20 @@ jobs:
           work="$RUNNER_TEMP/zed-extension"
           rm -rf "$work"
           mkdir -p "$work/src" "$work/out" "$work/scratch" dist
-          curl -fsSL "https://zed-extension-cli.nyc3.digitaloceanspaces.com/${ZED_EXTENSION_CLI_SHA}/x86_64-unknown-linux-gnu/zed-extension" -o "$work/zed-extension"
+          for attempt in 1 2 3 4 5; do
+            if curl -fsSL --retry 3 --retry-delay 2 "https://zed-extension-cli.nyc3.digitaloceanspaces.com/${ZED_EXTENSION_CLI_SHA}/x86_64-unknown-linux-gnu/zed-extension" -o "$work/zed-extension"; then break; fi
+            if [ "$attempt" = 5 ]; then exit 1; fi
+            sleep 3
+          done
           chmod +x "$work/zed-extension"
           cp -R editors/zed/. "$work/src/"
           rm -rf "$work/src/target" "$work/src/grammars"
           rustup target add --toolchain 1.100.1 wasm32-wasip1 wasm32-wasip2
-          "$work/zed-extension" --source-dir "$work/src" --output-dir "$work/out" --scratch-dir "$work/scratch"
+          for attempt in 1 2 3; do
+            if "$work/zed-extension" --source-dir "$work/src" --output-dir "$work/out" --scratch-dir "$work/scratch"; then break; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 5
+          done
           cp "$work/out/archive.tar.gz" "dist/morrow-zed-${VERSION}.tar.gz"
           cp "$work/out/manifest.json" "dist/morrow-zed-${VERSION}.json"
       - uses: actions/upload-artifact@v4
