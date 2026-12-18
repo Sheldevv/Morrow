@@ -631,7 +631,10 @@ struct AbiReturn {
     flt1: u64,
 }
 
-#[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
+#[cfg(all(
+    target_arch = "x86_64",
+    not(any(target_os = "windows", target_os = "macos"))
+))]
 core::arch::global_asm!(
     r#"
 .text
@@ -665,6 +668,69 @@ morrow_ffi_call_sysv:
     inc r10
     jmp .Lvmf_copy_sysv
 .Lvmf_args_sysv:
+    mov rdi, [r13 + 0]
+    mov rsi, [r13 + 8]
+    mov rdx, [r13 + 16]
+    mov rcx, [r13 + 24]
+    mov r8,  [r13 + 32]
+    mov r9,  [r13 + 40]
+    movsd xmm0, [r14 + 0]
+    movsd xmm1, [r14 + 8]
+    movsd xmm2, [r14 + 16]
+    movsd xmm3, [r14 + 24]
+    movsd xmm4, [r14 + 32]
+    movsd xmm5, [r14 + 40]
+    movsd xmm6, [r14 + 48]
+    movsd xmm7, [r14 + 56]
+    call r12
+    mov [rbx + 0], rax
+    mov [rbx + 8], rdx
+    movsd [rbx + 16], xmm0
+    movsd [rbx + 24], xmm1
+    lea rsp, [rbp - 40]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+"#
+);
+
+#[cfg(all(target_arch = "x86_64", target_os = "macos"))]
+core::arch::global_asm!(
+    r#"
+.text
+.globl _morrow_ffi_call_sysv
+_morrow_ffi_call_sysv:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rdi
+    mov r13, rsi
+    mov r14, rdx
+    mov r15, rcx
+    mov rbx, r9
+    mov rax, r8
+    shl rax, 3
+    add rax, 15
+    and rax, -16
+    add rax, 8
+    sub rsp, rax
+    xor r10, r10
+Lvmf_copy_sysv:
+    cmp r10, r8
+    jae Lvmf_args_sysv
+    mov r11, [r15 + r10*8]
+    mov [rsp + r10*8], r11
+    inc r10
+    jmp Lvmf_copy_sysv
+Lvmf_args_sysv:
     mov rdi, [r13 + 0]
     mov rsi, [r13 + 8]
     mov rdx, [r13 + 16]
@@ -752,7 +818,7 @@ morrow_ffi_call_win64:
 "#
 );
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", not(target_os = "macos")))]
 core::arch::global_asm!(
     r#"
 .text
@@ -783,6 +849,68 @@ morrow_ffi_call_aarch64:
     add x10, x10, #1
     b .Lvmf_copy_arm
 .Lvmf_args_arm:
+    ldr x0, [x20, #0]
+    ldr x1, [x20, #8]
+    ldr x2, [x20, #16]
+    ldr x3, [x20, #24]
+    ldr x4, [x20, #32]
+    ldr x5, [x20, #40]
+    ldr x6, [x20, #48]
+    ldr x7, [x20, #56]
+    ldr d0, [x21, #0]
+    ldr d1, [x21, #8]
+    ldr d2, [x21, #16]
+    ldr d3, [x21, #24]
+    ldr d4, [x21, #32]
+    ldr d5, [x21, #40]
+    ldr d6, [x21, #48]
+    ldr d7, [x21, #56]
+    blr x19
+    str x0, [x24, #0]
+    str x1, [x24, #8]
+    str d0, [x24, #16]
+    str d1, [x24, #24]
+    add sp, sp, x25
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+"#
+);
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+core::arch::global_asm!(
+    r#"
+.text
+.global _morrow_ffi_call_aarch64
+_morrow_ffi_call_aarch64:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x23, x4
+    mov x24, x5
+    lsl x25, x23, #3
+    add x25, x25, #15
+    and x25, x25, #-16
+    sub sp, sp, x25
+    mov x10, #0
+Lvmf_copy_arm:
+    cmp x10, x23
+    b.hs Lvmf_args_arm
+    ldr x11, [x22, x10, lsl #3]
+    str x11, [sp, x10, lsl #3]
+    add x10, x10, #1
+    b Lvmf_copy_arm
+Lvmf_args_arm:
     ldr x0, [x20, #0]
     ldr x1, [x20, #8]
     ldr x2, [x20, #16]
