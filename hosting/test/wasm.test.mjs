@@ -142,7 +142,7 @@ test('native engine generates C and reports native diagnostics', () => {
   assert.match(generated.c_source, /int main\(/);
   assert.match(generated.c_source, /native/);
 
-  const refused = runtime.run('fn main() {\n    let xs = [1, 2]\n    print(xs.len())\n}\n', { engine: 'native' });
+  const refused = runtime.run('fn main() {\n    let scores = map { "Ada": 42 }\n    print(scores.len())\n}\n', { engine: 'native' });
   assert.equal(refused.ok, false);
   assert.equal(refused.mode, 'native');
   assert.match(refused.diagnostics, /error\[N001\]/);
