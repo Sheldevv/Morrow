@@ -136,11 +136,11 @@ fn strip_copy(raw: &[u8]) -> Option<Vec<u8>> {
 fn fake_runtime_bytes(side_effect: Option<&Path>) -> Vec<u8> {
     match side_effect {
         Some(path) => format!(
-            "#!/bin/sh\nprintf ran > '{}'\nexit 97\n# MORROW-FUSE-IDLE\n",
+            "#!/bin/sh\nprintf ran > '{}'\nexit 97\n# MORROW-FUSE-IDLE\n# MORROW-VMFUSE-1\0\n",
             path.display()
         )
         .into_bytes(),
-        None => b"MORROW-FUSE-IDLE\0fake-runtime".to_vec(),
+        None => b"MORROW-FUSE-IDLE\0MORROW-VMFUSE-1\0fake-runtime".to_vec(),
     }
 }
 
@@ -2104,5 +2104,672 @@ fn c_library_cross_targets_select_target_packaged_libraries_and_cross_compilers(
         log_text.ends_with("x86_64-windows-gnu:PACKAGED-windows-x86_64-mingw\n"),
         "{log_text}"
     );
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[cfg(all(unix, target_os = "linux"))]
+#[test]
+fn vm_fused_c_library_builds_without_compiler_and_runs_standalone_with_assets() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !c_compiler_available() {
+        return;
+    }
+    let base = temp_dir("c-vm");
+    let home = base.join("home");
+    let library = base.join("testvmlib");
+    write(
+        &library.join("morrow.toml"),
+        "[package]\nname = \"testvmlib\"\nversion = \"1.0.0\"\nkind = \"native-library\"\n",
+    );
+    write(
+        &library.join("headers/testvmlib.h"),
+        "#ifndef TESTVMLIB_H\n#define TESTVMLIB_H\n#include <stdint.h>\n#include <stddef.h>\nint64_t add_values(int64_t a, int64_t b);\nint square(int x);\ndouble scale(double x, float f);\nconst char *greet(const char *name);\nint64_t sum_list(const int64_t *values, size_t count);\nint64_t file_size(const char *path);\nint64_t many_args(int64_t a, int64_t b, double c, int64_t d, int64_t e, int64_t f, int64_t g, int64_t h, int64_t i, double j, int64_t k);\n#endif\n",
+    );
+    let c_source = base.join("testvmlib.c");
+    write(
+        &c_source,
+        r#"#include "testvmlib.h"
+#include <stdio.h>
+#include <string.h>
+int64_t add_values(int64_t a, int64_t b) { return a + b; }
+int square(int x) { return x * x; }
+double scale(double x, float f) { return x + (double)f; }
+const char *greet(const char *name) {
+    static char buffer[256];
+    snprintf(buffer, sizeof(buffer), "hello %s", name);
+    return buffer;
+}
+int64_t sum_list(const int64_t *values, size_t count) {
+    int64_t total = 0;
+    for (size_t index = 0; index < count; index += 1) total += values[index];
+    return total;
+}
+int64_t file_size(const char *path) {
+    FILE *file = fopen(path, "rb");
+    if (!file) return -1;
+    fseek(file, 0, SEEK_END);
+    long size = ftell(file);
+    fclose(file);
+    return (int64_t)size;
+}
+int64_t many_args(int64_t a, int64_t b, double c, int64_t d, int64_t e, int64_t f, int64_t g, int64_t h, int64_t i, double j, int64_t k) {
+    return a + b + d + e + f + g + h + i + k + (int64_t)(c + j);
+}
+"#,
+    );
+    let native_dir = library.join("native/linux-x86_64");
+    std::fs::create_dir_all(&native_dir).unwrap();
+    let compiled = Command::new("cc")
+        .args(["-shared", "-fPIC", "-I"])
+        .arg(library.join("headers"))
+        .arg("-o")
+        .arg(native_dir.join("libtestvmlib.so"))
+        .arg(&c_source)
+        .output()
+        .expect("compile shared library fixture");
+    assert!(
+        compiled.status.success(),
+        "shared fixture compile failed: {}",
+        stderr(&compiled)
+    );
+    let project = base.join("app");
+    write(
+        &project.join("morrow.toml"),
+        &format!(
+            "[package]\nname = \"CApp\"\nversion = \"0.1.0\"\nkind = \"application\"\n\n[dependencies]\ntestvmlib = {{ path = \"{}\" }}\n",
+            library.display().to_string().replace('\\', "/")
+        ),
+    );
+    write(
+        &project.join("src/main.morrow"),
+        r#"use testvmlib
+
+fn main(assets: Assets) throws IOError {
+    print(add_values(20, 22))
+    print(square(7))
+    print(scale(1.5, 2.25) > 3.7)
+    print(greet("VM"))
+    print(sum_list([1, 2, 3, 4], 4))
+    print(many_args(1, 2, 0.5, 3, 4, 5, 6, 7, 8, 0.25, 9))
+    print(file_size("note.txt") > 0)
+    let text = assets.readText("note.txt")?
+    print(text.trim())
+}
+"#,
+    );
+    write(&base.join("note.txt"), "embedded asset works\n");
+
+    let trap = base.join("cc-trap.sh");
+    write(
+        &trap,
+        format!(
+            "#!/bin/sh\nprintf invoked > '{}'\nexit 99\n",
+            base.join("COMPILER_INVOKED").display()
+        ),
+    );
+    let mut permissions = std::fs::metadata(&trap).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&trap, permissions).unwrap();
+    let trap_text = trap.display().to_string();
+    let trap_path = format!("{}:/usr/bin:/bin", base.display());
+
+    let side_effect = base.join("FOREIGN_EXECUTED");
+    let archives = default_archives(Some(&side_effect));
+    let server = MockReleaseServer::start(&release_tag(), archives, MockOptions::default());
+    let sanitized = morrow_with_env(
+        &project,
+        &home,
+        Some(&server),
+        &[
+            "build",
+            "--fused-vm",
+            "--target",
+            host_target().id,
+            "--asset",
+            base.join("note.txt").to_str().unwrap(),
+            "src/main.morrow",
+        ],
+        &[
+            ("CC", trap_text.as_str()),
+            ("MORROW_CC_X86_64_LINUX_GNU", trap_text.as_str()),
+            ("MORROW_CC_X86_64_LINUX_MUSL", trap_text.as_str()),
+            ("MORROW_CC_AARCH64_LINUX_GNU", trap_text.as_str()),
+            ("MORROW_CC_X86_64_WINDOWS_GNU", trap_text.as_str()),
+            ("MORROW_CC_AARCH64_MACOS", trap_text.as_str()),
+            ("MORROW_CC_X86_64_MACOS", trap_text.as_str()),
+            ("PATH", trap_path.as_str()),
+        ],
+    );
+    let text = ok(&sanitized, "VM-fused C-library build");
+    assert!(text.contains("built VM-fused executable for"), "{text}");
+    assert!(text.contains("prebuilt MorrowVM runtime"), "{text}");
+    assert!(text.contains("embedded MPK payload"), "{text}");
+    assert!(text.contains("no native compiler was used"), "{text}");
+    assert!(!base.join("COMPILER_INVOKED").exists());
+    assert_no_side_effect(&side_effect);
+
+    let built = output_name(&project.join("dist"), host_target(), "CApp");
+    assert!(built.is_file(), "missing {}", built.display());
+    let bytes = std::fs::read(&built).unwrap();
+    let payload = morrow_bytecode::embedded_payload(&bytes).expect("embedded MPK payload");
+    let module = morrow_bytecode::decode(payload).expect("decode payload");
+    assert!(
+        module
+            .assets
+            .iter()
+            .any(|asset| asset.name == "__morrow_native/manifest.json"),
+        "native manifest asset missing"
+    );
+    assert!(
+        module
+            .assets
+            .iter()
+            .any(|asset| asset.name == "__morrow_native/lib/libtestvmlib.so"),
+        "native library asset missing"
+    );
+    assert!(module.assets.iter().any(|asset| asset.name == "note.txt"));
+
+    // Move the executable away from the project and delete the project: the
+    // executable must still find its embedded MPK, native library and asset.
+    let moved_dir = base.join("moved");
+    std::fs::create_dir_all(&moved_dir).unwrap();
+    let moved = moved_dir.join("CApp");
+    std::fs::copy(&built, &moved).unwrap();
+    std::fs::remove_dir_all(&project).unwrap();
+    let child_tmp = base.join("child-tmp");
+    std::fs::create_dir_all(&child_tmp).unwrap();
+    let run = Command::new(&moved)
+        .env("TMPDIR", &child_tmp)
+        .output()
+        .expect("run moved VM-fused app");
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(
+        stdout(&run),
+        "42\n49\ntrue\nhello VM\n10\n45\ntrue\nembedded asset works\n"
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(&child_tmp).unwrap().flatten().collect();
+    assert!(
+        leftovers.is_empty(),
+        "temporary extraction dir was not cleaned: {leftovers:?}"
+    );
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn vm_fused_pure_app_all_targets_assets_release_cache_and_no_compiler() {
+    let base = temp_dir("vm-pure");
+    let home = base.join("home");
+    let project = base.join("app");
+    write(
+        &project.join("morrow.toml"),
+        "[package]\nname = \"VmPure\"\nversion = \"0.1.0\"\nkind = \"application\"\n",
+    );
+    write(
+        &project.join("src/main.morrow"),
+        r#"fn main(assets: Assets) throws IOError {
+    let text = assets.readText("greeting.txt")?
+    print(text.trim())
+    print("vm fusion ok")
+}
+"#,
+    );
+    write(&base.join("greeting.txt"), "hello vm fusion\n");
+    let trap = base.join("compiler-trap.sh");
+    write(
+        &trap,
+        format!(
+            "#!/bin/sh\nprintf invoked > '{}'\nexit 99\n",
+            base.join("COMPILER_INVOKED").display()
+        ),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = std::fs::metadata(&trap).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&trap, permissions).unwrap();
+    }
+    let trap_text = trap.display().to_string();
+    let trap_path = format!("{}:/usr/bin:/bin", base.display());
+    let side_effect = base.join("FOREIGN_EXECUTED");
+    let archives = default_archives(Some(&side_effect));
+    let server = MockReleaseServer::start(&release_tag(), archives, MockOptions::default());
+    let out = base.join("out");
+    let build = morrow_with_env(
+        &project,
+        &home,
+        Some(&server),
+        &[
+            "build",
+            "--fused-vm",
+            "--release",
+            "--target",
+            "all",
+            "--asset",
+            base.join("greeting.txt").to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "src/main.morrow",
+        ],
+        &[
+            ("CC", trap_text.as_str()),
+            ("MORROW_CC_X86_64_LINUX_GNU", trap_text.as_str()),
+            ("PATH", trap_path.as_str()),
+        ],
+    );
+    let text = ok(&build, "pure VM-fused all-target build");
+    for target in runtime::runtime_targets() {
+        assert!(
+            text.contains(&format!("built VM-fused executable for {}", target.id)),
+            "{text}"
+        );
+        let output_path = output_name(&out, target, "VmPure");
+        assert!(output_path.is_file(), "missing {}", output_path.display());
+        let bytes = std::fs::read(&output_path).unwrap();
+        let payload = morrow_bytecode::embedded_payload(&bytes).expect("embedded MPK payload");
+        let module = morrow_bytecode::decode(payload).expect("decode payload");
+        assert_eq!(module.source_name, "src/main.morrow");
+        assert!(module
+            .assets
+            .iter()
+            .any(|asset| asset.name == "greeting.txt"));
+        assert!(
+            !bytes
+                .windows(b"MORROW-FUSE-IDLE".len())
+                .any(|window| window == b"MORROW-FUSE-IDLE"),
+            "fused runtime copy must have its marker rewritten"
+        );
+    }
+    assert!(text.contains("prebuilt MorrowVM runtime"), "{text}");
+    assert!(text.contains("embedded MPK payload"), "{text}");
+    assert!(text.contains("no native compiler was used"), "{text}");
+    assert!(!base.join("COMPILER_INVOKED").exists());
+    assert_no_side_effect(&side_effect);
+
+    let host_built = output_name(&out, host_target(), "VmPure");
+    let moved_dir = base.join("moved");
+    std::fs::create_dir_all(&moved_dir).unwrap();
+    let moved = moved_dir.join("VmPure");
+    std::fs::copy(&host_built, &moved).unwrap();
+    std::fs::remove_dir_all(&project).unwrap();
+    let run = Command::new(&moved).output().expect("run moved pure app");
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "hello vm fusion\nvm fusion ok\n");
+
+    // Offline rebuild from the runtime cache succeeds without the server.
+    let project = base.join("app2");
+    write(
+        &project.join("morrow.toml"),
+        "[package]\nname = \"VmPure\"\nversion = \"0.1.0\"\nkind = \"application\"\n",
+    );
+    write(
+        &project.join("src/main.morrow"),
+        "fn main() {\n    print(\"offline vm fusion\")\n}\n",
+    );
+    let offline = morrow_with_env(
+        &project,
+        &home,
+        None,
+        &[
+            "build",
+            "--fused-vm",
+            "--offline",
+            "--target",
+            host_target().id,
+            "-o",
+            base.join("offline").to_str().unwrap(),
+            "src/main.morrow",
+        ],
+        &[("CC", trap_text.as_str()), ("PATH", trap_path.as_str())],
+    );
+    ok(&offline, "offline cached VM-fused build");
+    let run = Command::new(base.join("offline")).output().unwrap();
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "offline vm fusion\n");
+
+    // Offline with an empty cache fails clearly.
+    let empty_home = base.join("empty-home");
+    let missing = morrow_with_env(
+        &project,
+        &empty_home,
+        None,
+        &[
+            "build",
+            "--fused-vm",
+            "--offline",
+            "--target",
+            host_target().id,
+            "-o",
+            base.join("missing-offline").to_str().unwrap(),
+            "src/main.morrow",
+        ],
+        &[("CC", trap_text.as_str()), ("PATH", trap_path.as_str())],
+    );
+    assert_eq!(missing.status.code(), Some(1));
+    let message = stderr(&missing);
+    assert!(message.contains("offline build"), "{message}");
+    assert!(
+        message.contains("no valid cached MorrowVM runtime"),
+        "{message}"
+    );
+    assert!(!base.join("missing-offline").exists());
+
+    // --no-download makes no release requests for a missing runtime.
+    server.requests.lock().unwrap().clear();
+    let no_download = morrow_with_env(
+        &project,
+        &empty_home,
+        Some(&server),
+        &[
+            "build",
+            "--fused-vm",
+            "--no-download",
+            "--target",
+            host_target().id,
+            "-o",
+            base.join("missing-no-download").to_str().unwrap(),
+            "src/main.morrow",
+        ],
+        &[("CC", trap_text.as_str()), ("PATH", trap_path.as_str())],
+    );
+    assert_eq!(no_download.status.code(), Some(1));
+    assert!(
+        stderr(&no_download).contains("automatic downloads are disabled"),
+        "{}",
+        stderr(&no_download)
+    );
+    assert!(server.requests().is_empty(), "{:?}", server.requests());
+    assert!(!base.join("missing-no-download").exists());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn vm_fused_rejects_runtime_without_vm_fusion_marker_and_missing_shared_library() {
+    let base = temp_dir("vm-errors");
+    let home = base.join("home");
+    let project = base.join("app");
+    write(
+        &project.join("main.morrow"),
+        "fn main() {\n    print(\"hello\")\n}\n",
+    );
+    // Runtime with only the old fused-host marker: --fused accepts this shape,
+    // but --fused-vm must reject it as too old.
+    let host = host_target();
+    let root = format!("morrowvm-{}-{}", host.platform, host.arch);
+    let executable = format!("{root}/{}", host.executable);
+    let mut bytes = b"\x7fELF\x02\x01\x01\0".to_vec();
+    bytes.extend_from_slice(b"MORROW-FUSE-IDLE\0old-runtime");
+    let mut archives = HashMap::new();
+    archives.insert(
+        host.archive.to_string(),
+        tar_gz(&[(&executable, &bytes, 0o755)]),
+    );
+    let server = MockReleaseServer::start(&release_tag(), archives, MockOptions::default());
+    let rejected = morrow(
+        &project,
+        &home,
+        Some(&server),
+        &[
+            "build",
+            "--fused-vm",
+            "--target",
+            host.id,
+            "main.morrow",
+            "-o",
+            base.join("old-runtime").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(rejected.status.code(), Some(1));
+    let message = stderr(&rejected);
+    assert!(
+        message.contains("VM-fusion marker") && message.contains("v0.6.1"),
+        "{message}"
+    );
+    assert!(!base.join("old-runtime").exists());
+
+    // C library with only a static archive: --fused-vm reports the missing
+    // shared library instead of falling back to native compilation.
+    #[cfg(all(unix, target_os = "linux"))]
+    {
+        let library = base.join("staticlib");
+        write(
+            &library.join("morrow.toml"),
+            "[package]\nname = \"staticlib\"\nversion = \"1.0.0\"\nkind = \"native-library\"\n",
+        );
+        write(
+            &library.join("headers/staticlib.h"),
+            "int static_value(void);\n",
+        );
+        write(
+            &library.join("native/linux-x86_64/libstaticlib.a"),
+            b"!<arch>\nfake static archive",
+        );
+        let app = base.join("static-app");
+        write(
+            &app.join("morrow.toml"),
+            &format!(
+                "[package]\nname = \"StaticApp\"\nversion = \"0.1.0\"\nkind = \"application\"\n\n[dependencies]\nstaticlib = {{ path = \"{}\" }}\n",
+                library.display().to_string().replace('\\', "/")
+            ),
+        );
+        write(
+            &app.join("src/main.morrow"),
+            "use staticlib\n\nfn main() {\n    print(static_value())\n}\n",
+        );
+        let static_result = morrow(
+            &app,
+            &home,
+            Some(&server),
+            &[
+                "build",
+                "--fused-vm",
+                "--target",
+                host.id,
+                "src/main.morrow",
+            ],
+        );
+        assert_eq!(static_result.status.code(), Some(1));
+        let message = stderr(&static_result);
+        assert!(message.contains("no prebuilt shared library"), "{message}");
+        assert!(message.contains("linux-x86_64"), "{message}");
+        assert!(message.contains("native/linux-x86_64/"), "{message}");
+        assert!(!output_name(&app.join("dist"), host, "StaticApp").exists());
+    }
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[cfg(all(unix, target_os = "linux"))]
+#[test]
+fn vm_fused_c_library_assembles_all_targets_with_target_shared_libraries() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !c_compiler_available() {
+        return;
+    }
+    let base = temp_dir("c-vm-cross");
+    let home = base.join("home");
+    let library = base.join("vmlib");
+    write(
+        &library.join("morrow.toml"),
+        "[package]\nname = \"vmlib\"\nversion = \"1.0.0\"\nkind = \"native-library\"\n",
+    );
+    write(
+        &library.join("headers/vmlib.h"),
+        "int lib_value(void);\nconst char *lib_version(void);\n",
+    );
+    let c_source = base.join("vmlib.c");
+    write(
+        &c_source,
+        "#include \"vmlib.h\"\nint lib_value(void) { return 42; }\nconst char *lib_version(void) { return \"vmlib 1\"; }\n",
+    );
+    let native = library.join("native");
+    for dir in [
+        "linux-x86_64",
+        "linux-aarch64",
+        "macos-x86_64",
+        "macos-aarch64",
+        "windows-x86_64",
+    ] {
+        std::fs::create_dir_all(native.join(dir)).unwrap();
+    }
+    let compiled = Command::new("cc")
+        .args(["-shared", "-fPIC", "-I"])
+        .arg(library.join("headers"))
+        .arg("-o")
+        .arg(native.join("linux-x86_64/libvmlib.so"))
+        .arg(&c_source)
+        .output()
+        .expect("compile host shared library fixture");
+    assert!(
+        compiled.status.success(),
+        "shared fixture compile failed: {}",
+        stderr(&compiled)
+    );
+    let linux_arm = b"LINUX-AARCH64-LIBVMLIB".to_vec();
+    let mac_x86 = b"MACOS-X86_64-LIBVMLIB".to_vec();
+    let mac_arm = b"MACOS-AARCH64-LIBVMLIB".to_vec();
+    let windows = b"WINDOWS-X86_64-VMLIB".to_vec();
+    write(&native.join("linux-aarch64/libvmlib.so"), &linux_arm);
+    write(&native.join("macos-x86_64/libvmlib.dylib"), &mac_x86);
+    write(&native.join("macos-aarch64/libvmlib.dylib"), &mac_arm);
+    write(&native.join("windows-x86_64/vmlib.dll"), &windows);
+
+    let project = base.join("app");
+    write(
+        &project.join("morrow.toml"),
+        &format!(
+            "[package]\nname = \"VmCLib\"\nversion = \"0.1.0\"\nkind = \"application\"\n\n[dependencies]\nvmlib = {{ path = \"{}\" }}\n",
+            library.display().to_string().replace('\\', "/")
+        ),
+    );
+    write(
+        &project.join("src/main.morrow"),
+        "use vmlib\n\nfn main() {\n    print(lib_value())\n    print(lib_version())\n}\n",
+    );
+    let trap = base.join("compiler-trap.sh");
+    write(
+        &trap,
+        format!(
+            "#!/bin/sh\nprintf invoked > '{}'\nexit 99\n",
+            base.join("COMPILER_INVOKED").display()
+        ),
+    );
+    let mut permissions = std::fs::metadata(&trap).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&trap, permissions).unwrap();
+    let trap_text = trap.display().to_string();
+    let trap_path = format!("{}:/usr/bin:/bin", base.display());
+    let side_effect = base.join("FOREIGN_EXECUTED");
+    let archives = default_archives(Some(&side_effect));
+    let server = MockReleaseServer::start(&release_tag(), archives, MockOptions::default());
+    let out = base.join("out");
+    let build = morrow_with_env(
+        &project,
+        &home,
+        Some(&server),
+        &[
+            "build",
+            "--fused-vm",
+            "--target",
+            "all",
+            "-o",
+            out.to_str().unwrap(),
+            "src/main.morrow",
+        ],
+        &[
+            ("CC", trap_text.as_str()),
+            ("MORROW_CC_X86_64_LINUX_GNU", trap_text.as_str()),
+            ("MORROW_CC_AARCH64_LINUX_GNU", trap_text.as_str()),
+            ("MORROW_CC_X86_64_WINDOWS_GNU", trap_text.as_str()),
+            ("MORROW_CC_X86_64_MACOS", trap_text.as_str()),
+            ("MORROW_CC_AARCH64_MACOS", trap_text.as_str()),
+            ("PATH", trap_path.as_str()),
+        ],
+    );
+    let text = ok(&build, "C-library VM-fused all-target build");
+    for target in runtime::runtime_targets() {
+        assert!(
+            text.contains(&format!("built VM-fused executable for {}", target.id)),
+            "{text}"
+        );
+        let output_path = output_name(&out, target, "VmCLib");
+        assert!(output_path.is_file(), "missing {}", output_path.display());
+        let bytes = std::fs::read(&output_path).unwrap();
+        let payload = morrow_bytecode::embedded_payload(&bytes).expect("embedded MPK payload");
+        let module = morrow_bytecode::decode(payload).expect("decode payload");
+        let (file, expected): (&str, &[u8]) = match target.id {
+            "linux-aarch64" => ("libvmlib.so", linux_arm.as_slice()),
+            "macos-x86_64" => ("libvmlib.dylib", mac_x86.as_slice()),
+            "macos-aarch64" => ("libvmlib.dylib", mac_arm.as_slice()),
+            "windows-x86_64" => ("vmlib.dll", windows.as_slice()),
+            _ => {
+                // The host target file is a real ELF shared library.
+                let asset = module
+                    .assets
+                    .iter()
+                    .find(|asset| asset.name == "__morrow_native/lib/libvmlib.so")
+                    .expect("host library asset");
+                assert!(asset.bytes.starts_with(b"\x7fELF"), "host .so is not ELF");
+                assert!(module
+                    .assets
+                    .iter()
+                    .any(|asset| asset.name == "__morrow_native/manifest.json"));
+                continue;
+            }
+        };
+        let asset_name = format!("__morrow_native/lib/{file}");
+        let asset = module
+            .assets
+            .iter()
+            .find(|asset| asset.name == asset_name)
+            .unwrap_or_else(|| panic!("missing {} in {}", asset_name, target.id));
+        assert_eq!(
+            asset.bytes, expected,
+            "wrong library bytes for {}",
+            target.id
+        );
+    }
+    assert!(text.contains("no native compiler was used"), "{text}");
+    assert!(!base.join("COMPILER_INVOKED").exists());
+    assert_no_side_effect(&side_effect);
+
+    let host_built = output_name(&out, host_target(), "VmCLib");
+    let moved = base.join("moved");
+    std::fs::copy(&host_built, &moved).unwrap();
+    let run = Command::new(&moved)
+        .output()
+        .expect("run host C VM-fused app");
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "42\nvmlib 1\n");
+
+    // Missing packaged native libraries for one target produce a clear error
+    // and never fall back to native compilation.
+    std::fs::remove_dir_all(native.join("windows-x86_64")).unwrap();
+    let missing = morrow_with_env(
+        &project,
+        &home,
+        Some(&server),
+        &[
+            "build",
+            "--fused-vm",
+            "--target",
+            "windows-x86_64",
+            "-o",
+            base.join("missing-windows").to_str().unwrap(),
+            "src/main.morrow",
+        ],
+        &[("CC", trap_text.as_str()), ("PATH", trap_path.as_str())],
+    );
+    assert_eq!(missing.status.code(), Some(1));
+    let message = stderr(&missing);
+    assert!(
+        message.contains("no native libraries for target `windows-x86_64`"),
+        "{message}"
+    );
+    assert!(message.contains("native/windows-x86_64"), "{message}");
+    assert!(!base.join("missing-windows").exists());
+    assert!(!base.join("COMPILER_INVOKED").exists());
+    assert_no_side_effect(&side_effect);
     let _ = std::fs::remove_dir_all(base);
 }

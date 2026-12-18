@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and update (for example v0.6.0)"
+        description: "Release tag to build and update (for example v0.6.1)"
         required: true
         type: string
 
@@ -164,6 +164,8 @@ jobs:
           runtime = open(sys.argv[1], "rb").read()
           if b"MORROW-FUSE-IDLE" not in runtime:
               raise SystemExit("morrowvm is missing the fused-host marker")
+          if b"MORROW-VMFUSE-1\0" not in runtime:
+              raise SystemExit("morrowvm is missing the VM-fusion marker")
           fused = open(sys.argv[2], "rb").read()
           if b"MORROW-FUSE-HOST" not in fused or b"MORROW-FUSE-IDLE" in fused:
               raise SystemExit("fused executable did not rewrite the host marker")
@@ -202,6 +204,7 @@ jobs:
           if (-not (Select-String -Path (Join-Path $smoke "fused.txt") -Pattern "smoke ok" -Quiet)) { throw "fused smoke test failed" }
           $runtimeText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $bin "morrowvm.exe")))
           if (-not $runtimeText.Contains("MORROW-FUSE-IDLE")) { throw "morrowvm.exe is missing the fused-host marker" }
+          if (-not $runtimeText.Contains("MORROW-VMFUSE-1")) { throw "morrowvm.exe is missing the VM-fusion marker" }
           $fusedText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $smoke "fused.exe")))
           if (-not $fusedText.Contains("MORROW-FUSE-HOST")) { throw "fused executable did not rewrite the host marker" }
       - name: Package release archives (Unix)
@@ -267,6 +270,71 @@ jobs:
             "$bin/morrow" build --fused --offline --target linux-x86_64 "$work/main.morrow" -o "$work/fused-offline"
           "$work/fused-offline" > "$work/offline.txt"
           grep -q "prebuilt runtime smoke ok" "$work/offline.txt"
+      - name: Smoke test true VM-fused builds (Linux x86_64)
+        if: runner.os != 'Windows' && matrix.platform == 'linux' && matrix.arch == 'x86_64'
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          bin="${{ matrix.binary_dir }}"
+          work="$RUNNER_TEMP/vm-fusion-smoke"
+          rm -rf "$work"
+          mkdir -p "$work/app/src" "$work/trap" "$work/home" "$work/run"
+          cat > "$work/app/src/main.morrow" <<'MORROW'
+          fn main() {
+              print("vm-fused runtime smoke ok")
+          }
+          MORROW
+          export MORROW_HOME="$work/home" MORROW_RUNTIME_TAG="$TAG" MORROW_RUNTIME_METADATA="$RUNNER_TEMP/runtime-smoke/metadata.json"
+          # First build downloads and caches the real prebuilt v0.6.1 runtime.
+          "$bin/morrow" build --fused-vm --target linux-x86_64 "$work/app/src/main.morrow" -o "$work/run/pure-app" > "$work/pure-build.txt"
+          grep -q "prebuilt MorrowVM runtime + embedded MPK payload" "$work/pure-build.txt"
+          grep -q "no native compiler was used" "$work/pure-build.txt"
+          python3 - "$work/run/pure-app" <<'PY'
+          import sys
+          data = open(sys.argv[1], "rb").read()
+          if b"MORROW-VMFUSE-1\0" not in data or b"MORROW-FUSE-HOST" not in data:
+              raise SystemExit("VM-fused executable is missing runtime markers")
+          if b"MORROW-FUSED-1\0\0" not in data:
+              raise SystemExit("VM-fused executable is missing its embedded MPK footer")
+          PY
+          # Move it away and remove the source project before running.
+          mv "$work/run/pure-app" "$work/run/moved-app"
+          rm -rf "$work/app"
+          "$work/run/moved-app" > "$work/run/pure.txt"
+          grep -q "vm-fused runtime smoke ok" "$work/run/pure.txt"
+          # Offline rebuild uses only the cached runtime and downloads nothing.
+          mkdir -p "$work/app/src"
+          printf 'fn main() {\n    print("vm-fused runtime smoke ok")\n}\n' > "$work/app/src/main.morrow"
+          "$bin/morrow" build --fused-vm --offline --target linux-x86_64 "$work/app/src/main.morrow" -o "$work/run/offline-app"
+          "$work/run/offline-app" > "$work/run/offline.txt"
+          grep -q "vm-fused runtime smoke ok" "$work/run/offline.txt"
+          # Build a real shared C library, then a C-library app through --fused-vm.
+          cp -R examples/c-library "$work/morrowmath"
+          (cd "$work/morrowmath" && ./build.sh)
+          shared="$(find "$work/morrowmath/native/linux-x86_64" -maxdepth 1 -name 'libmorrowmath.so*' | head -1)"
+          [ -n "$shared" ]
+          mkdir -p "$work/c-app/src"
+          printf '[package]\nname = "capp"\nversion = "0.1.0"\nkind = "application"\n\n[dependencies]\nmorrowmath = { path = "%s" }\n' "$work/morrowmath" > "$work/c-app/morrow.toml"
+          cat > "$work/c-app/src/main.morrow" <<'MORROW'
+          use morrowmath
+
+          fn main() {
+              print(morrow_mul(6, 7))
+          }
+          MORROW
+          for tool in cc gcc clang c++ g++ x86_64-w64-mingw32-gcc aarch64-linux-gnu-gcc clang-cl cl; do
+            printf '#!/bin/sh\necho "compiler %s must not run" >&2\nexit 99\n' "$tool" > "$work/trap/$tool"
+            chmod +x "$work/trap/$tool"
+          done
+          PATH="$work/trap:$PATH" "$bin/morrow" build --fused-vm --target linux-x86_64 "$work/c-app/src/main.morrow" -o "$work/run/c-app" > "$work/c-build.txt"
+          grep -q "prebuilt MorrowVM runtime + embedded MPK payload" "$work/c-build.txt"
+          grep -q "no native compiler was used" "$work/c-build.txt"
+          mv "$work/run/c-app" "$work/run/moved-c-app"
+          rm -rf "$work/c-app" "$work/morrowmath"
+          "$work/run/moved-c-app" > "$work/run/c.txt"
+          grep -q '^42$' "$work/run/c.txt"
       - name: Package release archives (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

@@ -98,23 +98,25 @@ globs. Three project modes are selected with `[language] oop_mode = "project" |
 "file" | "hybrid"` (default `hybrid`). See [docs/modules.md](docs/modules.md)
 and [docs/libraries.md](docs/libraries.md). Native, bytecode and fused
 `morrow build` include multi-file project sources; native builds link C
-libraries, fused builds for C-library programs use the native standalone
-executable, and bytecode builds reject C-library imports. Calling a C function
-in the interpreter panics with an explicit message.
+libraries, `--fused` C-library builds use the native standalone executable,
+`--fused-vm` builds embed target shared libraries and call them through the
+runtime FFI, and bytecode builds reject C-library imports. Calling a C function
+in the interpreter outside a VM-fused payload panics with an explicit message.
 
 Not implemented yet: copy-on-write storage, regions, traits, user generic
 functions, concurrency, GC, general FFI, lazy iterators, a fixed-width bytecode
 lowering, and native code for aggregates. Multi-file source modules and
 pure-Morrow dependency modules build in native, bytecode and fused modes;
-packaged C libraries build natively and are refused by bytecode and VM-fused
-builds. The native backend covers the scalar core and refuses the rest with
-`N001`; the fused model runs the full language.
+packaged C libraries build natively and can be packaged into `--fused-vm`
+executables when each target has a shared library under `native/<platform>/`.
+The native backend covers the scalar core and refuses the rest with `N001`; the
+fused model runs the full language.
 [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) is the exact matrix.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md), [spec/25](spec/25-execution-models.md),
 [spec/26](spec/26-ecosystem.md) and [DECISIONS.md](DECISIONS.md).
 
-## Four ways to run one program
+## Five ways to run one program
 
 ```bash
 # 1. Interpret the source.
@@ -137,13 +139,18 @@ morrow build --fused app.morrow --assets assets -o app
 morrow build --fused --target linux-x86_64 app.morrow -o app-linux
 morrow build --fused --target linux-x86_64 --target windows-x86_64 app.morrow -o dist
 morrow build --fused --target all app.morrow -o dist
+
+# 6. Distinct VM-fused model: prebuilt MorrowVM runtime + embedded MPK payload.
+#    No local C compiler, cross-compiler or SDK is used; C libraries use
+#    packaged target shared libraries and the runtime FFI.
+morrow build --fused-vm --target linux-x86_64 app.morrow -o app-linux
+morrow build --fused-vm --target all app.morrow -o dist
 ```
 
-All four models share the lexer, parser, checker, diagnostics and runtime. The
-interpreter is the semantic reference. `examples/models.morrow` runs through all
-four and is checked for identical output in the test suite. The native tier
-covers a documented core and refuses unsupported constructs with a clear error;
-the fused tier runs the whole language.
+The interpreter is the semantic reference. `examples/models.morrow` runs through
+the shared models and is checked for identical output in the test suite. The
+native tier covers a documented core and refuses unsupported constructs with a
+clear error; the fused tiers run the whole language.
 
 The bytecode container is versioned (`MBC1`), checksummed and validated before
 execution. A fused executable is the VM host plus that same image and its
@@ -155,7 +162,20 @@ five supported targets from GitHub release metadata, verifies its SHA-256,
 caches it, and appends the same image. Multi-target output is written to
 `dist/<target>/<app>[.exe]` (or `<output-root>/<target>/...` with `-o DIR`), and
 a failure for one target does not stop the others. Foreign runtimes are never
-executed or stripped during packaging. Do not run `strip` or `upx` on a
+executed or stripped during packaging.
+
+`--fused-vm` is the distinct compiler-independent VM-fusion mode. It always
+uses a prebuilt target runtime (requiring the v0.6.1 `MORROW-VMFUSE-1` marker)
+plus the embedded MPK payload, reports both explicitly, and never invokes any C
+compiler, cross-compiler or SDK. For a C-library application, each dependency's
+matching `native/<platform>/` shared library and a C ABI manifest are embedded
+as reserved MPK assets; the runtime extracts them to a private temporary
+directory, loads them with the platform dynamic loader and calls the declared C
+functions through its FFI layer. Static-only or missing target libraries fail
+before packaging with guidance; there is no silent fallback to native
+compilation. C ABI support covers scalar integers, floats, booleans, chars,
+strings, text lists, integer arrays and pointers; structs by value, callbacks
+and variadic calls are reported as unsupported for the VM FFI. Do not run `strip` or `upx` on a
 finished fused program: they rewrite the file from its sections, delete the
 payload, and the program then reports the missing payload and exits 1. See
 [spec/25-execution-models.md](spec/25-execution-models.md) for the format,
@@ -234,8 +254,9 @@ hover; C function bodies are not translated.
 
 The interpreter, checker, test runner and language server load modules. Native,
 bytecode and fused `morrow build` include multi-file project sources. Native
-builds link C libraries, fused builds for C-library programs use the native
-standalone executable, and bytecode builds reject C-library imports.
+builds link C libraries, `--fused` C-library builds use the native standalone
+executable, `--fused-vm` builds embed packaged target shared libraries and use
+the runtime FFI, and bytecode builds reject C-library imports.
 
 Plugins are separate executables with `plugin.toml`, an API version and declared
 permissions. The CLI checks both before starting one, and installation never
@@ -249,7 +270,7 @@ and toolchain pages, accounts and a dashboard, and a downloads page that reads
 GitHub Releases directly. CI and release automation are in
 `.github/workflows/`; the first published release was
 [v0.5.0](https://github.com/Sheldevv/Morrow/releases/tag/v0.5.0), and the latest
-is [v0.6.0](https://github.com/Sheldevv/Morrow/releases/tag/v0.6.0). Releases
+is [v0.6.1](https://github.com/Sheldevv/Morrow/releases/tag/v0.6.1). Releases
 include CLI and VM archives for five targets (also used as prebuilt runtimes by
 multi-target fused builds), the VS Code `.vsix` and the Zed extension package.
 See [docs/ci-cd.md](docs/ci-cd.md).

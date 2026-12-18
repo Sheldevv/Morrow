@@ -14,6 +14,7 @@ use morrow_diagnostics::Span;
 use morrow_semantics::Ty;
 use morrow_syntax::*;
 
+pub mod ffi;
 mod host_fs;
 mod host_io;
 
@@ -192,6 +193,7 @@ struct Interpreter<'a> {
     stderr: String,
     args: Vec<String>,
     assets: Vec<(String, Vec<u8>)>,
+    ffi: Option<ffi::FfiRuntime>,
     input: InputSource,
     live_output: bool,
     steps: u64,
@@ -260,7 +262,7 @@ pub fn run_with_modules_and_assets(
     args: Vec<String>,
     assets: Vec<(String, Vec<u8>)>,
 ) -> RunResult {
-    let mut interpreter = Interpreter::new(
+    run_prepared(
         program,
         types,
         conversions,
@@ -269,7 +271,44 @@ pub fn run_with_modules_and_assets(
         assets,
         None,
         cfg!(not(target_arch = "wasm32")),
+    )
+}
+
+fn run_prepared(
+    program: &Program,
+    types: &HashMap<usize, Ty>,
+    conversions: &HashMap<(usize, usize), Ty>,
+    modules: Vec<RuntimeModule>,
+    args: Vec<String>,
+    assets: Vec<(String, Vec<u8>)>,
+    stdin: Option<String>,
+    live_output: bool,
+) -> RunResult {
+    let native = match ffi::prepare(&assets) {
+        Ok(native) => native,
+        Err(message) => {
+            return RunResult {
+                stdout: String::new(),
+                stderr: format!("error: {message}\n"),
+                exit_code: 1,
+            }
+        }
+    };
+    let assets: Vec<(String, Vec<u8>)> = assets
+        .into_iter()
+        .filter(|(name, _)| !ffi::is_reserved_asset(name))
+        .collect();
+    let mut interpreter = Interpreter::new(
+        program,
+        types,
+        conversions,
+        modules,
+        args,
+        assets,
+        stdin,
+        live_output,
     );
+    interpreter.ffi = native;
     interpreter.run_main()
 }
 
@@ -294,7 +333,7 @@ pub fn run_with_stdin_and_conversions(
     assets: Vec<(String, Vec<u8>)>,
     stdin: String,
 ) -> RunResult {
-    let mut interpreter = Interpreter::new(
+    run_prepared(
         program,
         types,
         conversions,
@@ -303,8 +342,7 @@ pub fn run_with_stdin_and_conversions(
         assets,
         Some(stdin),
         false,
-    );
-    interpreter.run_main()
+    )
 }
 
 /// Run a checked program with imported library modules and a fixed standard
@@ -318,7 +356,7 @@ pub fn run_with_modules_stdin_and_conversions(
     assets: Vec<(String, Vec<u8>)>,
     stdin: String,
 ) -> RunResult {
-    let mut interpreter = Interpreter::new(
+    run_prepared(
         program,
         types,
         conversions,
@@ -327,8 +365,7 @@ pub fn run_with_modules_stdin_and_conversions(
         assets,
         Some(stdin),
         false,
-    );
-    interpreter.run_main()
+    )
 }
 
 /// Run every function marked `@test`. Each test gets a fresh interpreter, so
@@ -385,6 +422,48 @@ pub fn run_tests_with_modules(
         });
     }
     outcomes
+}
+
+fn is_external_c_stub(function: &FnDecl) -> bool {
+    let expr = match &function.body {
+        FnBody::Block(block) => {
+            if block.statements.len() == 1 && block.tail.is_none() {
+                match &block.statements[0].kind {
+                    StmtKind::Expr(expr) => expr,
+                    _ => return false,
+                }
+            } else if block.statements.is_empty() {
+                match block.tail.as_deref() {
+                    Some(expr) => expr,
+                    None => return false,
+                }
+            } else {
+                return false;
+            }
+        }
+        FnBody::Expr(expr) => expr,
+    };
+    let ExprKind::Call { callee, args } = &expr.kind else {
+        return false;
+    };
+    let ExprKind::Path(path) = &callee.kind else {
+        return false;
+    };
+    if path.len() != 1 || path[0] != "panic" || args.len() != 1 {
+        return false;
+    }
+    let ExprKind::Text(parts) = &args[0].value.kind else {
+        return false;
+    };
+    let text: String = parts
+        .iter()
+        .filter_map(|part| match part {
+            TextPart::Literal(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    text.starts_with("external C function `")
+        && text.ends_with("cannot run in the Morrow interpreter yet")
 }
 
 impl<'a> Interpreter<'a> {
@@ -511,6 +590,7 @@ impl<'a> Interpreter<'a> {
             stderr: String::new(),
             args,
             assets,
+            ffi: None,
             input: InputSource::new(stdin),
             live_output,
             steps: 0,
@@ -3248,6 +3328,17 @@ impl<'a> Interpreter<'a> {
         values: Vec<Value>,
         write_backs: Vec<Option<(String, Vec<Accessor>)>>,
     ) -> Eval {
+        if is_external_c_stub(function) {
+            if let Some(runtime) = self.ffi.as_mut() {
+                if runtime.has_function(&function.name) {
+                    return runtime.call(&function.name, &values).map_err(Signal::Panic);
+                }
+                return Err(Signal::Panic(format!(
+                    "VM-fused C interop has no ABI descriptor for function `{}`; rebuild the application with the current Morrow compiler",
+                    function.name
+                )));
+            }
+        }
         if self.depth > DEPTH_LIMIT {
             return Err(Signal::Panic("call depth limit reached".into()));
         }

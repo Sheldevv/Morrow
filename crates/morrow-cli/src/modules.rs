@@ -10,10 +10,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use morrow_interpreter::ffi::{FfiFunction, FfiType};
 use morrow_interpreter::RuntimeModule;
 use morrow_package::{
-    cache_stem, import_name, surface_from_directory, surface_from_package, DependencySpec,
-    PackageId, PackageManifest, PackageReader, PackageSurface, ProjectType,
+    c_abi_functions, cache_stem, import_name, surface_from_directory, surface_from_package,
+    CAbiType, DependencySpec, PackageId, PackageManifest, PackageReader, PackageSurface,
+    ProjectType,
 };
 use morrow_semantics::{ModuleApi, ProjectSources, Ty};
 use morrow_syntax::{parse_program, ItemKind, OopMode, Program};
@@ -36,6 +38,8 @@ pub struct NativeDependency {
     pub library: Option<morrow_native::NativeLibrary>,
     /// Packaged native libraries keyed by `native/<platform>/` directory name.
     pub platforms: BTreeMap<String, morrow_native::NativeLibrary>,
+    /// Prebuilt loadable shared libraries keyed by `native/<platform>/`.
+    pub shared: BTreeMap<String, Vec<(String, Vec<u8>)>>,
 }
 
 impl LoadedModules {
@@ -140,6 +144,100 @@ impl LoadedModules {
         Ok((modules, libraries))
     }
 
+    /// Prebuilt shared libraries and C ABI descriptors for a VM-fused target.
+    /// Returns `Ok(None)` for pure-Morrow applications.
+    pub fn vm_fused_native_for_target(
+        &self,
+        target_id: &str,
+    ) -> Result<Option<(Vec<(String, Vec<u8>)>, Vec<FfiFunction>)>, String> {
+        let platform_dirs = runtime_platform_dirs(target_id).ok_or_else(|| {
+            format!("`{target_id}` has no MorrowVM runtime target mapping for packaged C libraries")
+        })?;
+        let dependencies: Vec<&NativeDependency> = self
+            .native
+            .iter()
+            .filter(|dep| dep.library.is_some())
+            .collect();
+        if dependencies.is_empty() {
+            return Ok(None);
+        }
+        let platform = if target_id.starts_with("windows") {
+            "windows"
+        } else {
+            "unix"
+        };
+        let mut libraries: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut functions: BTreeMap<String, FfiFunction> = BTreeMap::new();
+        for dep in dependencies {
+            let name = dep
+                .names
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "native library".to_string());
+            let checked = platform_dirs
+                .iter()
+                .map(|dir| format!("native/{dir}/"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let selected: Vec<(String, Vec<u8>)> = if dep.platforms.is_empty() {
+                Vec::new()
+            } else {
+                platform_dirs
+                    .iter()
+                    .find_map(|dir| dep.shared.get(dir))
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            if selected.is_empty() {
+                let has_target_dir = platform_dirs
+                    .iter()
+                    .any(|dir| dep.platforms.contains_key(dir));
+                if has_target_dir {
+                    return Err(format!(
+                        "packaged C library `{name}` has no prebuilt shared library for target `{target_id}` (checked {checked}); VM-fused builds load a .so/.dylib/.dll at runtime. Package the target shared library under native/<platform>/ or use the existing native build mode"
+                    ));
+                }
+                return Err(format!(
+                    "packaged C library `{name}` has no native libraries for target `{target_id}` (checked {checked}); add the target shared library under native/<platform>/ or use a different build mode"
+                ));
+            }
+            for (file, bytes) in selected {
+                if let Some((_, existing)) =
+                    libraries.iter().find(|(existing, _)| existing == &file)
+                {
+                    if existing != &bytes {
+                        return Err(format!(
+                            "two packaged C libraries provide different files named `{file}`; rename one so the VM-fused bundle has unique library file names"
+                        ));
+                    }
+                    continue;
+                }
+                libraries.push((file, bytes));
+            }
+            let headers: Vec<String> = dep
+                .library
+                .as_ref()
+                .map(|library| {
+                    library
+                        .headers
+                        .iter()
+                        .filter_map(|(_, bytes)| String::from_utf8(bytes.clone()).ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            for function in c_abi_functions(&headers, platform) {
+                functions
+                    .entry(function.name.clone())
+                    .or_insert(FfiFunction {
+                        name: function.name,
+                        params: function.params.iter().map(map_c_abi_type).collect(),
+                        ret: map_c_abi_type(&function.ret),
+                    });
+            }
+        }
+        Ok(Some((libraries, functions.into_values().collect())))
+    }
+
     /// Imported modules in the form the bytecode image embeds.
     pub fn bytecode_modules(&self) -> Vec<morrow_bytecode::BytecodeModule> {
         self.runtime
@@ -162,10 +260,52 @@ struct RuntimeSource {
     conversions: HashMap<(usize, usize), Ty>,
 }
 
-type NativeCollection = (
-    Option<morrow_native::NativeLibrary>,
-    BTreeMap<String, morrow_native::NativeLibrary>,
-);
+#[derive(Default)]
+struct NativeCollection {
+    host: Option<morrow_native::NativeLibrary>,
+    platforms: BTreeMap<String, morrow_native::NativeLibrary>,
+    shared: BTreeMap<String, Vec<(String, Vec<u8>)>>,
+}
+
+fn runtime_platform_dirs(target_id: &str) -> Option<Vec<String>> {
+    let target = crate::runtime::resolve_runtime_target(target_id)?;
+    let architecture = match target.arch {
+        "x86" | "i686" => "x86",
+        other => other,
+    };
+    match target.platform {
+        "windows" => Some(vec![
+            format!("windows-{architecture}-mingw"),
+            format!("windows-{architecture}"),
+        ]),
+        "macos" => Some(vec![format!("macos-{architecture}")]),
+        other => Some(vec![format!("{other}-{architecture}")]),
+    }
+}
+
+fn map_c_abi_type(ty: &CAbiType) -> FfiType {
+    match ty {
+        CAbiType::Void => FfiType::Void,
+        CAbiType::Int(8, true) => FfiType::I8,
+        CAbiType::Int(8, false) => FfiType::U8,
+        CAbiType::Int(16, true) => FfiType::I16,
+        CAbiType::Int(16, false) => FfiType::U16,
+        CAbiType::Int(32, true) => FfiType::I32,
+        CAbiType::Int(32, false) => FfiType::U32,
+        CAbiType::Int(_, true) => FfiType::I64,
+        CAbiType::Int(_, false) => FfiType::U64,
+        CAbiType::Float(32) => FfiType::F32,
+        CAbiType::Float(_) => FfiType::F64,
+        CAbiType::Bool => FfiType::Bool,
+        CAbiType::Char => FfiType::Char,
+        CAbiType::Text => FfiType::Text,
+        CAbiType::TextList => FfiType::TextList,
+        CAbiType::IntList(bits, _) if *bits <= 32 => FfiType::IntList32,
+        CAbiType::IntList(_, _) => FfiType::IntList64,
+        CAbiType::Pointer => FfiType::Pointer,
+        CAbiType::Unsupported => FfiType::Unsupported,
+    }
+}
 
 enum Dependency {
     Directory {
@@ -217,21 +357,36 @@ pub fn load_project_modules(path: &str, source: &str) -> LoadedModules {
                 continue;
             }
         };
-        let (surface, canonical, bytecode, native, native_platforms) = match dependency {
-            Dependency::Directory { surface, native } => {
-                let (library, platforms) = native.unwrap_or_default();
-                (surface, None, None, library, platforms)
-            }
-            Dependency::Package {
-                surface,
-                canonical,
-                bytecode,
-                native,
-            } => {
-                let (library, platforms) = native.unwrap_or_default();
-                (surface, canonical, bytecode, library, platforms)
-            }
-        };
+        let (surface, canonical, bytecode, native, native_platforms, native_shared) =
+            match dependency {
+                Dependency::Directory { surface, native } => {
+                    let collection = native.unwrap_or_default();
+                    (
+                        surface,
+                        None,
+                        None,
+                        collection.host,
+                        collection.platforms,
+                        collection.shared,
+                    )
+                }
+                Dependency::Package {
+                    surface,
+                    canonical,
+                    bytecode,
+                    native,
+                } => {
+                    let collection = native.unwrap_or_default();
+                    (
+                        surface,
+                        canonical,
+                        bytecode,
+                        collection.host,
+                        collection.platforms,
+                        collection.shared,
+                    )
+                }
+            };
         let primary = surface.name.clone();
         if primary.is_empty() {
             continue;
@@ -291,6 +446,7 @@ pub fn load_project_modules(path: &str, source: &str) -> LoadedModules {
             names: names.clone(),
             library: native,
             platforms: native_platforms,
+            shared: native_shared,
         });
         loaded.runtime.push(RuntimeModule {
             names,
@@ -490,6 +646,7 @@ struct PlatformBundle {
     libraries: Vec<(String, Vec<u8>)>,
     dynamic: bool,
     fallback: Option<(Vec<(String, Vec<u8>)>, bool)>,
+    shared: Vec<(String, Vec<u8>)>,
 }
 
 fn build_native_library(
@@ -526,11 +683,20 @@ fn finish_native_collection(
         .and_then(|platform| platform_libs.get(&platform).cloned())
         .unwrap_or_default();
     let library = build_native_library(headers.clone(), host_bundle);
+    let shared = platform_libs
+        .iter()
+        .filter(|(_, bundle)| !bundle.shared.is_empty())
+        .map(|(platform, bundle)| (platform.clone(), bundle.shared.clone()))
+        .collect();
     let platforms = platform_libs
         .into_iter()
         .map(|(platform, bundle)| (platform, build_native_library(headers.clone(), bundle)))
         .collect();
-    Some((Some(library), platforms))
+    Some(NativeCollection {
+        host: Some(library),
+        platforms,
+        shared,
+    })
 }
 
 fn is_dynamic_library_name(name: &str) -> bool {
@@ -552,16 +718,39 @@ fn pick_library<'a>(candidates: &'a [(String, String)]) -> Option<(&'a str, &'a 
         .map(|(name, path)| (name.as_str(), path.as_str(), true))
 }
 
+fn is_shared_library_file(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    if lower.ends_with(".a") || lower.ends_with(".lib") || lower.contains(".dll.a") {
+        return false;
+    }
+    lower.ends_with(".dll") || lower.ends_with(".dylib") || lower.contains(".so")
+}
+
 fn platform_bundle_from_candidates(
     candidates: &[(String, String)],
     mut read: impl FnMut(&str) -> Option<Vec<u8>>,
 ) -> Option<PlatformBundle> {
+    let mut shared = Vec::new();
+    for (name, path) in candidates {
+        if !is_shared_library_file(name) {
+            continue;
+        }
+        if let Some(bytes) = read(path) {
+            if !shared
+                .iter()
+                .any(|(existing, _): &(String, Vec<u8>)| existing == name)
+            {
+                shared.push((name.clone(), bytes));
+            }
+        }
+    }
     let (name, path, is_dynamic) = pick_library(candidates)?;
     let bytes = read(path)?;
     let mut bundle = PlatformBundle {
         libraries: vec![(name.to_string(), bytes)],
         dynamic: is_dynamic,
         fallback: None,
+        shared,
     };
     if !is_dynamic {
         if let Some((fallback_name, fallback_path)) = candidates

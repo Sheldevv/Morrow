@@ -22,6 +22,17 @@ const FUSED_HOST_MARK: [u8; 16] = *b"MORROW-FUSE-HOST";
 // can then report that instead of printing the VM usage text.
 static mut FUSED_HOST_BINDING: [u8; 16] = FUSED_HOST_IDLE;
 
+// Marker read by `morrow build --fused-vm` before a runtime is used to package
+// a VM-fused application. Keep the bytes in the binary.
+const FUSED_VM_RUNTIME_MARKER: [u8; 16] = *b"MORROW-VMFUSE-1\0";
+static mut FUSED_VM_MARKER_BINDING: [u8; 16] = FUSED_VM_RUNTIME_MARKER;
+
+fn vm_fusion_marker_present() -> bool {
+    let pointer = std::ptr::addr_of!(FUSED_VM_MARKER_BINDING) as *const [u8; 16];
+    let marker = unsafe { std::ptr::read_volatile(pointer) };
+    marker == FUSED_VM_RUNTIME_MARKER
+}
+
 fn fused_host_marked() -> bool {
     let pointer = std::ptr::addr_of!(FUSED_HOST_BINDING) as *const [u8; 16];
     let marker = unsafe { std::ptr::read_volatile(pointer) };
@@ -58,6 +69,10 @@ fn fused_payload_from_current_executable() -> Option<Vec<u8>> {
 }
 
 fn main() -> ExitCode {
+    if !vm_fusion_marker_present() {
+        eprintln!("morrowvm: internal error: VM-fusion marker was removed from this runtime");
+        return ExitCode::from(1);
+    }
     #[cfg(unix)]
     unsafe {
         // Rust ignores SIGPIPE; restore the default so `morrowvm app.mbc | head`

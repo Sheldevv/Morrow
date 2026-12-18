@@ -1,6 +1,6 @@
 # Morrow implementation status
 
-Version 0.6.0 — 18 December 2026.
+Version 0.6.1 — 18 December 2026.
 
 This file is the honest account of what the repository does. The specification
 in `spec/` describes the language; this implementation is the reference
@@ -8,16 +8,17 @@ toolchain. A feature is listed as **implemented** only when its syntax, type
 checking and runtime behaviour work and a test or a current example executes it.
 Parsing alone is not support.
 
-## Four execution models
+## Five execution models
 
 | Model | Command | Status | Evidence |
 |---|---|---|---|
 | Interpreter | `morrow run FILE [ARGS...]` | Implemented for the current language | 57 current programs; `cargo test --workspace` |
 | Bytecode + VM | `morrow build --bytecode` then `morrow vm IMAGE\|PKG [ARGS...]` | Implemented; format `MBC1`, version 1.0; packages are verified and run from `bytecode/main.mbc` | Every runnable manifest program produces the same exact output as the interpreter (`bytecode_vm_matches_the_interpreter_for_every_manifest_program`); `package_command_builds_*` runs an archive through the VM |
 | Native compiler | `morrow build FILE` | Implemented for a documented core; the rest is refused | `hello`, `fizzbuzz`, `functions`, `models` compare exactly with the interpreter; direct tests in `morrow-native` |
-| Fused VM + image | `morrow build --fused FILE` (legacy host) and `morrow build --fused --target NAME...` / `--target all` (prebuilt MorrowVM runtimes) | Implemented, with embedded assets, program arguments, multi-target output, checksum-verified runtime download/cache, offline and no-download modes, safe extraction and per-target reporting | `all_four_execution_models_print_the_same_output`, `fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`, `fused_executable_embeds_assets`; `fused_targets.rs` (15 tests); `fused_runtime.rs` (4 tests); runtime unit tests (8) |
+| Fused VM + image | `morrow build --fused FILE` (legacy host) and `morrow build --fused --target NAME...` / `--target all` (prebuilt MorrowVM runtimes) | Implemented, with embedded assets, program arguments, multi-target output, checksum-verified runtime download/cache, offline and no-download modes, safe extraction and per-target reporting | `all_four_execution_models_print_the_same_output`, `fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`, `fused_executable_embeds_assets`; `fused_targets.rs` (19 tests); `fused_runtime.rs` (4 tests); runtime unit tests (8) |
+| True VM-fused + MPK | `morrow build --fused-vm [--target NAME...\|all] [FILE]` | Implemented for pure-Morrow and packaged C-library applications with target shared libraries; prebuilt v0.6.1 MorrowVM runtime + embedded MPK, no local compiler, release/offline/assets/cache/runtime-tag; host target executed in tests, foreign targets assembled and structurally validated | `vm_fused_c_library_builds_without_compiler_and_runs_standalone_with_assets`, `vm_fused_pure_app_all_targets_assets_release_cache_and_no_compiler`, `vm_fused_c_library_assembles_all_targets_with_target_shared_libraries`, `vm_fused_rejects_runtime_without_vm_fusion_marker_and_missing_shared_library` in `fused_targets.rs` |
 
-The four models share the lexer, parser, checker, diagnostics and runtime.
+The five models share the lexer, parser, checker, diagnostics and runtime.
 There is no second front end and no second error model.
 
 ## Ecosystem (v0.5)
@@ -186,6 +187,31 @@ directories; host libraries are never linked into a foreign build. A packaged
 shared library is a link fallback after a static archive fails, and missing
 cross compilers are reported by the native backend.
 
+`morrow build --fused-vm` is the distinct true VM-fused mode. It always obtains
+a prebuilt target `morrowvm` runtime (requiring the v0.6.1 `MORROW-VMFUSE-1`
+marker in addition to v0.6.0's `MORROW-FUSE-IDLE`), embeds the MPK payload and
+reports "prebuilt MorrowVM runtime + embedded MPK payload ... no native
+compiler was used". It supports the host runtime target by default, repeated
+`--target` values, `--target all`, `--release`, assets, offline/no-download and
+`--runtime-tag`, and rejects `--cc`/`--emit-c`. Pure-Morrow builds invoke no
+compiler. For C-library applications, each dependency's target shared library
+(`.so`/`.dylib`/`.dll`) under `native/<platform>/` and a JSON C ABI manifest
+derived from the headers are embedded as reserved `__morrow_native/` assets. At
+runtime the VM extracts libraries and user assets to a private 0700 temporary
+directory, loads libraries with `dlopen`/`LoadLibrary`, resolves symbols and
+calls them through ABI trampolines (x86_64 SysV, Windows x64, AArch64), rewrites
+relative embedded asset paths passed as `Text`/`char *` arguments to extracted
+copies, then unloads libraries and removes the directory on exit. Supported
+signatures cover standard-width signed/unsigned integers, floats/doubles,
+bool, chars, C strings and returns, `char **`, integer arrays/pointers, `void *`
+and enums as 32-bit integers; structs by value, callbacks, variadics, non-char
+pointer returns, mutable array write-back and ownership transfer are rejected at
+call time. Static-only packages fail with `packaged C library ... has no
+prebuilt shared library for target ...`, missing target directories fail with
+`... has no native libraries for target ...`, and missing runtime markers fail
+with guidance to use a v0.6.1 runtime/tag. Neither error falls back to native
+compilation. C-library `--fused` keeps the native path described above.
+
 The host is stripped of debug information before the payload is appended, so
 the output is smaller than the compiler binary; the build message reports the
 total size and payload size for legacy host fusion and the runtime plus MPK
@@ -207,10 +233,20 @@ measured in megabytes, not kilobytes; macOS code signing must happen after the
 payload is appended; appended data is ignored by ELF, PE and Mach-O loaders but
 is not a hardened anti-tamper format. Integrity is a checksum, not a signature.
 Only the five published runtime targets are supported; runtime releases older
-than v0.6.0 lack the fused-host marker. Cross-building C-library applications
-needs target packaged libraries and a matching C compiler; foreign targets are
+than v0.6.0 lack the fused-host marker and `--fused-vm` requires v0.6.1 or newer
+with `MORROW-VMFUSE-1`. Cross-building native C-library applications needs
+target packaged libraries and a matching C compiler; foreign targets are
 validated by format/payload inspection and fake-compiler selection tests, not
-executed in the test environment.
+executed in the test environment. `--fused-vm` foreign targets are assembled
+with real/fake runtimes and target shared-library bytes and verified
+structurally; only the host Linux x86_64 C-library executable is actually
+executed locally (the release workflow smoke-tests the real Linux x86_64
+runtime, and CI may execute other hosts where runners exist). ABI trampolines
+for Windows x64 and AArch64 are compiled by cross-target CI/unit compilation,
+not executed in this Linux x86_64 environment. VM FFI does not support structs
+by value, callbacks, variadics, non-char pointer returns, mutable array
+write-back or ownership transfer, and packaged shared libraries still depend on
+system libraries present on the target machine.
 
 ## Language features
 
@@ -260,7 +296,7 @@ New code should use the new spellings.
 | Variadic parameters | Parsed; explicit error (`T092`). |
 | Multi-dimensional indexing | `m[0, 1]` reports `P0010`; write `m[0][1]`. |
 | Array-to-`List` conversion | No implicit conversion; an array stays an array. |
-| `extern` / FFI | Parsed as a block and rejected with `P0100`; no foreign calls run. `native-library` packages can be built, published and downloaded. Their `.mh` and C headers are read for docs, types, constants and function signatures in imports and the language server; calling a C function in the interpreter panics with an explicit message until native FFI exists. |
+| `extern` / FFI | Parsed as a block and rejected with `P0100` in Morrow source. `native-library` packages can be built, published and downloaded; their `.mh` and C headers are read for docs, types, constants and function signatures in imports and the language server. In `--fused-vm` builds, declared C functions in packaged libraries are called through the runtime FFI for supported signatures (scalars, floats, bool, chars, C strings/returns, `char **`, integer arrays/pointers, `void *`, enums as i32) using embedded target shared libraries; unsupported signatures (structs by value, callbacks, variadics, non-char pointer returns) report an explicit call-time error. Outside a VM-fused payload, calling a C function in the interpreter panics with an explicit message, and native/bytecode behavior is unchanged. |
 | `static` | Reserved and rejected with `P0101`. |
 | Full borrow checker | Views are parameter modes plus direct-root alias checks (`M030`). No lifetimes, no view-returning functions. |
 | Copy-on-write | The interpreter and VM copy eagerly; the semantic model is value semantics. The native tier allocates text for the process lifetime. |
@@ -273,7 +309,7 @@ New code should use the new spellings.
 | Hosted registry and website | Implemented on FreeBuff Sites: the Worker in `hosting/` serves the static website and `/api/v1` with D1 and R2. Limits: FreeBuff free-tier quotas, one hosted region, no email delivery or malware scanning, and preview data is test data. |
 | Playground limits | The playground runs the interpreter and bytecode VM in WebAssembly and generates native C, but it cannot compile or run a native executable in the browser because there is no host C compiler. It uses an in-memory `Fs`, empty `Args`, one embedded asset and a fixed `Clock` value. It runs in one Web Worker under the shared 50 million step limit and cannot open multi-file projects or packages. |
 | Provenance, transparency logs and vulnerability scanning | Not implemented. Ed25519 package signatures, archive hashes, immutable versions and publisher metadata are implemented. |
-| DAP/REPL, header import, FFI | Header import is implemented for `morrow.toml` dependencies in `morrow check`/`run`/`test` and `morrow lsp`; `doc --from-header` renders a header outside a compiler. FFI is not implemented. The LSP covers the open file, project sources/packages under the selected OOP mode and direct dependency modules; go-to-definition covers project files and packages, not external dependency archives. Rename and references are not implemented; there is no debug adapter or REPL. |
+| DAP/REPL, header import, FFI | Header import is implemented for `morrow.toml` dependencies in `morrow check`/`run`/`test` and `morrow lsp`; `doc --from-header` renders a header outside a compiler. Runtime FFI exists for packaged C libraries in `--fused-vm` as described above (not arbitrary `extern` blocks). The LSP covers the open file, project sources/packages under the selected OOP mode and direct dependency modules; go-to-definition covers project files and packages, not external dependency archives. Rename and references are not implemented; there is no debug adapter or REPL. |
 | `morrow fmt`, `lint`, `repl` | Not implemented; the CLI says so. |
 | Transitive dependency install | `morrow pkg install` resolves direct dependencies only; transitive packages are recorded in metadata and shown on the website but not installed automatically. |
 | Registry toolchain linker/assembler use | Declared and displayed in `toolchain.toml` and package pages; the built-in native backend does not call linker or assembler components. |
@@ -322,7 +358,7 @@ New code should use the new spellings.
   `morrow-lsp` suite covers project loading from C headers and native Morrow
   path dependencies, registry download and offline cache use, alias and
   unprefixed completion, hover, signature help and manifest-change reloads.
-- `tools/check_release.py --tag v0.6.0`, `tools/build_website.py --check`,
+- `tools/check_release.py --tag v0.6.1`, `tools/build_website.py --check`,
   `tools/check_spec.py` and `tools/check_examples.py --historical` pass.
   `hosting/test/wasm.test.mjs` runs the examples through the interpreter and
   bytecode VM, checks their output parity and checks native C generation.

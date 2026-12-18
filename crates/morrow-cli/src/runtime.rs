@@ -22,6 +22,9 @@ use serde_json::Value;
 pub const DEFAULT_RELEASE_API_BASE: &str = "https://api.github.com";
 pub const RELEASE_API_BASE_ENV: &str = "MORROW_RELEASE_API_BASE";
 pub const RUNTIME_TAG_ENV: &str = "MORROW_RUNTIME_TAG";
+/// Marker in `morrowvm` binaries that support VM-fused payloads (C libraries and
+/// embedded native-library manifests).
+pub const FUSED_VM_RUNTIME_MARKER: &[u8] = b"MORROW-VMFUSE-1\0";
 pub const RUNTIME_METADATA_ENV: &str = "MORROW_RUNTIME_METADATA";
 pub const OFFLINE_ENV: &str = "MORROW_OFFLINE";
 pub const NO_DOWNLOAD_ENV: &str = "MORROW_NO_DOWNLOAD";
@@ -216,7 +219,7 @@ pub fn native_target_for_runtime(id: &str) -> Option<&'static str> {
 /// Human-readable table for `morrow target list`.
 pub fn describe_runtime_targets() -> String {
     let mut out =
-        String::from("\nMorrowVM runtime targets (for `morrow build --fused --target NAME`):\n");
+        String::from("\nMorrowVM runtime targets (for `morrow build --fused --target NAME` and `--fused-vm --target NAME`):\n");
     for target in RUNTIME_TARGETS {
         out.push_str(&format!(
             "  {:<18} {} / {}  {}\n",
@@ -235,7 +238,7 @@ pub fn describe_runtime_targets() -> String {
 pub struct RuntimeOptions {
     /// Runtime cache root, normally `<cache_root>/runtimes`.
     pub cache_root: PathBuf,
-    /// Release tag used in metadata URLs and the cache layout, e.g. `v0.6.0`.
+    /// Release tag used in metadata URLs and the cache layout, e.g. `v0.6.1`.
     pub release_tag: String,
     /// GitHub API base URL.
     pub release_api_base: String,
@@ -601,7 +604,7 @@ impl RuntimeManager {
             || tag.contains('\0')
         {
             return Err(format!(
-                "invalid runtime release tag `{}`; use a tag such as `v0.6.0`",
+                "invalid runtime release tag `{}`; use a tag such as `v0.6.1`",
                 self.options.release_tag
             ));
         }

@@ -488,7 +488,7 @@ fn latestRelease(response: Response) -> Release throws ApiError {
 fn main() {
     let good: Response = {
         status: 200,
-        body: "\{ \"tag\": \"v0.6.0\", \"publishedAt\": \"2026-12-18\" \}"
+        body: "\{ \"tag\": \"v0.6.1\", \"publishedAt\": \"2026-12-18\" \}"
     }
     let release = latestRelease(good) catch (e) {
         print("error: {e.message()}")

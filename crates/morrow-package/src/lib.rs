@@ -41,8 +41,8 @@ pub use signature::{
     verify_package_signature, PackageSignature, KEY_FILE_HEADER, SIGNATURE_FORMAT,
 };
 pub use surface::{
-    c_headers_source, import_name, mh_source, surface_from_directory, surface_from_package,
-    PackageSurface,
+    c_abi_functions, c_headers_source, import_name, mh_source, surface_from_directory,
+    surface_from_package, CAbiFunction, CAbiType, PackageSurface,
 };
 
 #[cfg(test)]

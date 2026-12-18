@@ -13,9 +13,10 @@ use std::process::ExitCode;
 use morrow_cli::{
     analyze_with_check_config, bytecode_image_with_modules, collect_assets, collect_native_assets,
     current_executable_has_fused_footer, current_fused_payload, execute_tests_with_modules,
-    execute_with_modules, fuse_current_executable, fuse_runtime_executable, fused_host_marked,
-    human_size, project_template_for, read_source, resolve_main_path, runtime, write_executable,
-    Analysis, RelatedFileDiagnostics, HELLO_TEMPLATE, LIBRARY_TEMPLATE,
+    execute_with_modules, fuse_current_executable, fuse_runtime_executable,
+    fuse_runtime_executable_vm, fused_host_marked, human_size, project_template_for, read_source,
+    resolve_main_path, runtime, write_executable, Analysis, RelatedFileDiagnostics, HELLO_TEMPLATE,
+    LIBRARY_TEMPLATE,
 };
 use morrow_semantics::CheckConfig;
 mod ecosystem;
@@ -154,6 +155,11 @@ fn print_help() {
            build --fused --target NAME... [FILE]\n\
                             fuse with a prebuilt MorrowVM runtime; repeat\n\
                             --target or use `--target all` for all five targets\n\
+           build --fused-vm --target NAME... [FILE]\n\
+                            VM-fused build: prebuilt MorrowVM runtime +\n\
+                            embedded MPK payload, never invokes a C compiler;\n\
+                            pure Morrow or packaged shared C libraries; repeat\n\
+                            --target or use `--target all` (default: host)\n\
            vm FILE|PKG [ARGS...]  run a bytecode image or package through the VM\n\
            lsp             run the language server on stdin/stdout\n\
            target list      list native targets, MorrowVM runtime targets and compilers\n\
@@ -183,17 +189,18 @@ fn print_help() {
            -o, --output PATH   output path\n\
            --release           -O2 (same as -O2)\n\
            -O0 -O1 -O2 -O3 -Os -Oz   optimisation level (default -O0)\n\
-           --target NAME       native target; with --fused repeatable MorrowVM target\n\
+           --target NAME       native target; with --fused or --fused-vm repeatable\n\
+                               MorrowVM target\n\
                                (linux-x86_64, linux-aarch64, macos-x86_64,\n\
                                macos-aarch64, windows-x86_64, or all)\n\
-           --runtime-tag TAG   MorrowVM release tag to download (default v0.6.0)\n\
+           --runtime-tag TAG   MorrowVM release tag to download (default v0.6.1)\n\
            --offline           use only cached MorrowVM runtimes\n\
            --no-download       never download missing MorrowVM runtimes\n\
            --toolchain NAME    build or run with an installed toolchain\n\
            --cc PATH           C compiler for the built-in native backend\n\
            --emit-c PATH       keep the generated C source\n\
-           --asset PATH        embed one asset (repeatable; native/fused/bytecode)\n\
-           --assets DIR        embed a directory tree (repeatable; native/fused/bytecode)\n\n\
+           --asset PATH        embed one asset (repeatable; native/fused/fused-vm/bytecode)\n\
+           --assets DIR        embed a directory tree (repeatable; native/fused/fused-vm/bytecode)\n\n\
          Package options:\n\
            --registry URL|DIR  local registry directory or http(s) registry URL\n\
            --offline           install only from caches\n\
@@ -823,6 +830,32 @@ enum BuildMode {
     Native,
     Bytecode,
     Fused,
+    FusedVm,
+}
+
+fn selected_vm_fused_targets(
+    names: &[String],
+) -> Result<Vec<&'static runtime::RuntimeTarget>, String> {
+    if names.is_empty() || (names.len() == 1 && names[0] == "host") {
+        let Some(id) = runtime::host_runtime_target_id() else {
+            return Err(format!(
+                "this host ({}/{}) has no published MorrowVM runtime target; pass --target with one of: {} (or all)",
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                runtime::runtime_target_ids().join(", ")
+            ));
+        };
+        return runtime::resolve_runtime_target(id)
+            .map(|target| vec![target])
+            .ok_or_else(|| format!("host runtime target `{id}` is not published"));
+    }
+    if names.iter().any(|name| name == "host") {
+        return Err(
+            "`host` cannot be combined with other --fused-vm targets; use runtime target names or `--target all`"
+                .to_string(),
+        );
+    }
+    runtime::expand_runtime_targets(names)
 }
 
 fn runtime_app_name(path: &Path, project_root: Option<&Path>) -> String {
@@ -932,6 +965,13 @@ fn command_build(arguments: &[String]) -> ExitCode {
                 mode = BuildMode::Fused;
                 mode_explicit = true;
             }
+            "--fused-vm" => {
+                if mode_explicit && mode != BuildMode::FusedVm {
+                    return usage("morrow build: choose only one build mode");
+                }
+                mode = BuildMode::FusedVm;
+                mode_explicit = true;
+            }
             "--native" => {
                 if mode_explicit && mode != BuildMode::Native {
                     return usage("morrow build: choose only one build mode");
@@ -962,7 +1002,7 @@ fn command_build(arguments: &[String]) -> ExitCode {
             "--runtime-tag" => {
                 index += 1;
                 let Some(value) = arguments.get(index) else {
-                    return usage("morrow build: --runtime-tag needs a release tag such as v0.6.0");
+                    return usage("morrow build: --runtime-tag needs a release tag such as v0.6.1");
                 };
                 runtime_tag = Some(value.clone());
             }
@@ -1027,6 +1067,12 @@ fn command_build(arguments: &[String]) -> ExitCode {
         return usage(
             "morrow build: native builds accept one --target; use `morrow build --fused --target NAME` for multiple MorrowVM targets",
         );
+    }
+    if mode == BuildMode::FusedVm {
+        if let Err(error) = selected_vm_fused_targets(&target_names) {
+            eprintln!("morrow build: {error}");
+            return ExitCode::from(2);
+        }
     }
     if mode == BuildMode::Fused
         && target_names.len() > 1
@@ -1268,6 +1314,148 @@ fn command_build(arguments: &[String]) -> ExitCode {
                 ExitCode::from(1)
             }
         };
+    }
+
+    if mode == BuildMode::FusedVm {
+        if cc.is_some() || emit_c.is_some() {
+            eprintln!(
+                "morrow build: --cc and --emit-c apply to native builds only; --fused-vm never invokes a C compiler"
+            );
+            return ExitCode::from(2);
+        }
+        let selected = match selected_vm_fused_targets(&target_names) {
+            Ok(targets) => targets,
+            Err(error) => {
+                eprintln!("morrow build: {error}");
+                return ExitCode::from(2);
+            }
+        };
+        let cache_root = registry::cache_root().join("runtimes");
+        let options = runtime::RuntimeOptions::from_env(
+            cache_root,
+            offline,
+            no_download,
+            runtime_tag.as_deref(),
+        );
+        let mut manager = runtime::RuntimeManager::new(options);
+        let app_name = runtime_app_name(Path::new(&path), project.as_deref());
+        let multiple = selected.len() > 1;
+        let mut failures = 0usize;
+        for target in &selected {
+            let output_path = fused_target_output_path(&output, target, multiple, &app_name);
+            let result = (|| -> Result<(usize, usize, Option<usize>), String> {
+                let mut assets = collect_assets(&asset_files, &asset_directories)?;
+                let mut bundled_libraries = None;
+                if uses_native_library {
+                    let native = loaded_modules
+                        .vm_fused_native_for_target(target.id)?
+                        .ok_or_else(|| {
+                            format!(
+                                "this application imports a C library, but no packaged native-library dependency was found for target `{}`",
+                                target.id
+                            )
+                        })?;
+                    let (libraries, functions) = native;
+                    if libraries.is_empty() {
+                        return Err(format!(
+                            "packaged C libraries provided no loadable shared library for target `{}`",
+                            target.id
+                        ));
+                    }
+                    let mut manifest = morrow_interpreter::ffi::FfiManifest {
+                        version: morrow_interpreter::ffi::FFI_MANIFEST_VERSION,
+                        libraries: Vec::new(),
+                        functions,
+                    };
+                    for (file, bytes) in libraries {
+                        let asset_name =
+                            format!("{}{}", morrow_interpreter::ffi::NATIVE_LIBRARY_PREFIX, file);
+                        if assets.iter().any(|asset| asset.name == asset_name) {
+                            return Err(format!(
+                                "an application asset collides with the reserved native-library path `{asset_name}`; rename the asset"
+                            ));
+                        }
+                        if manifest.libraries.contains(&asset_name) {
+                            continue;
+                        }
+                        manifest.libraries.push(asset_name.clone());
+                        assets.push(morrow_bytecode::Asset {
+                            name: asset_name,
+                            bytes,
+                        });
+                    }
+                    bundled_libraries = Some(manifest.libraries.len());
+                    if assets
+                        .iter()
+                        .any(|asset| asset.name == morrow_interpreter::ffi::NATIVE_MANIFEST_ASSET)
+                    {
+                        return Err(format!(
+                            "an application asset collides with the reserved FFI manifest path `{}`",
+                            morrow_interpreter::ffi::NATIVE_MANIFEST_ASSET
+                        ));
+                    }
+                    let manifest_bytes = serde_json::to_vec(&manifest)
+                        .map_err(|error| format!("cannot encode FFI manifest: {error}"))?;
+                    assets.push(morrow_bytecode::Asset {
+                        name: morrow_interpreter::ffi::NATIVE_MANIFEST_ASSET.to_string(),
+                        bytes: manifest_bytes,
+                    });
+                }
+                let payload = bytecode_image_with_modules(
+                    &path,
+                    source.len(),
+                    &analysis.program,
+                    &analysis.types,
+                    &analysis.conversions,
+                    assets,
+                    loaded_modules.bytecode_modules(),
+                )?;
+                let runtime_path = manager.executable_for(target)?;
+                let bytes = fuse_runtime_executable_vm(&runtime_path, target.id, &payload)?;
+                if let Some(parent) = output_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent).map_err(|error| {
+                            format!("cannot create `{}`: {error}", parent.display())
+                        })?;
+                    }
+                }
+                write_executable(&output_path, &bytes)?;
+                Ok((bytes.len(), payload.len(), bundled_libraries))
+            })();
+            match result {
+                Ok((total_size, payload_size, bundled_libraries)) => {
+                    let libraries = match bundled_libraries {
+                        Some(count) => format!(
+                            ", {count} bundled native librar{}",
+                            if count == 1 { "y" } else { "ies" }
+                        ),
+                        None => String::new(),
+                    };
+                    println!(
+                        "built VM-fused executable for {} `{}` ({} total, prebuilt MorrowVM runtime + embedded MPK payload {}{}, format {}.{}); no native compiler was used",
+                        target.id,
+                        output_path.display(),
+                        human_size(total_size),
+                        human_size(payload_size),
+                        libraries,
+                        morrow_bytecode::FORMAT_MAJOR,
+                        morrow_bytecode::FORMAT_MINOR
+                    );
+                }
+                Err(error) => {
+                    eprintln!("morrow build: target {}: {error}", target.id);
+                    failures += 1;
+                }
+            }
+        }
+        if failures > 0 {
+            eprintln!(
+                "morrow build: {failures} of {} targets failed",
+                selected.len()
+            );
+            return ExitCode::from(1);
+        }
+        return ExitCode::SUCCESS;
     }
 
     if cc.is_some() || emit_c.is_some() {

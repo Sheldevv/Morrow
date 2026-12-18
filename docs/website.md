@@ -9,7 +9,7 @@ search, package pages, accounts, downloads and the playground.
 
 ## Sections
 
-- **Home** (`#/`): introduction, language characteristics, the four execution
+- **Home** (`#/`): introduction, language characteristics, the five execution
   models, documentation and package search boxes, featured packages from the
   registry, latest GitHub Release summary, and community links.
 - **Learn** (`#/learn`): beginner lessons from `learn/*.md`, with their own

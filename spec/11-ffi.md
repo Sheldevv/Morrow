@@ -316,3 +316,18 @@ raylib.mpk
 - **X-11.** A compiler must not silently link a platform directory for a
   different architecture. The target name is part of the path and the package
   metadata.
+- **X-12.** In `--fused-vm` mode a packaged C library is loaded at runtime from
+  its target's prebuilt shared library in `native/<platform>/`, embedded with a
+  C ABI manifest derived from the headers. Missing or static-only target
+  libraries are errors, not reasons to invoke a native compiler. The runtime
+  extracts the library and user assets into a private temporary directory,
+  loads and calls the library with target ABI conventions, resolves asset paths
+  passed to C functions to extracted copies, and removes the directory on exit.
+- **X-13.** Runtime FFI supports scalar integers of standard widths and
+  signedness, `float`/`double`, `_Bool`, `char`, C strings as input and return,
+  `char **`, integer arrays/pointers, `void *` and enum values as 32-bit
+  integers. Structs by value, callbacks, variadic functions, non-`char` pointer
+  returns, mutable array write-back and ownership transfer are reported as
+  unsupported at call time. ABI dispatch covers x86_64 System V, Windows x64
+  and AArch64. Existing native `--fused`, native and bytecode behavior is
+  unchanged.

@@ -22,7 +22,7 @@ and checksums:
 | VS Code | `morrow-vscode-<version>.vsix` | Install with `code --install-extension` or **Extensions: Install from VSIX...** |
 | Zed | `morrow-zed-<version>.tar.gz` (+ `morrow-zed-<version>.json`) | Packaged extension archive from the official `zed-extension` CLI, for the Zed extension registry |
 
-Both extensions are versioned with the toolchain (`0.6.0` for this release).
+Both extensions are versioned with the toolchain (`0.6.1` for this release).
 They still need the `morrow` CLI on `PATH` for the language server and
 commands. The Zed archive contains the compiled extension, grammar and
 language files; local development uses the source directory below.
@@ -117,8 +117,8 @@ and keeps the TextMate highlighting when the binary is missing.
 
 ```bash
 cd editors/vscode
-npx @vscode/vsce@4.1.1 package --out ../../dist/morrow-vscode-0.6.0.vsix
-code --install-extension ../../dist/morrow-vscode-0.6.0.vsix
+npx @vscode/vsce@4.1.1 package --out ../../dist/morrow-vscode-0.6.1.vsix
+code --install-extension ../../dist/morrow-vscode-0.6.1.vsix
 ```
 
 You can also install `morrow-vscode-<version>.vsix` directly from a GitHub

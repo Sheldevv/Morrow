@@ -75,10 +75,12 @@ is queried and cached on demand.
 Native `morrow build` compiles imported library modules and links packaged C
 libraries (headers and the library for the target platform). Bytecode builds
 embed pure-Morrow library modules; they refuse modules that bind C functions,
-because the VM cannot call C. For a C-library program, `morrow build --fused`
-without explicit targets builds a standalone native executable with the same
-sources and assets. When a program imports a C library, `morrow run` builds a
-native executable in a temporary folder, runs it and removes the folder.
+because the standalone VM cannot call C. For a C-library program, `morrow build
+--fused` without explicit targets builds a standalone native executable with
+the same sources and assets. `morrow build --fused-vm` embeds packaged target
+shared libraries in the MPK and calls them through the runtime FFI (see below).
+When a program imports a C library, `morrow run` builds a native executable in
+a temporary folder, runs it and removes the folder.
 `morrow run --native` and `morrow run --bytecode` force a mode; `--release`,
 `--opt`, `--cc` and `--target` customize the temporary native build. See
 [libraries.md](libraries.md).
@@ -87,18 +89,18 @@ native executable in a temporary folder, runs it and removes the folder.
 
 | Option | Meaning |
 |---|---|
-| `-o, --output PATH` | write the artifact here; with multiple fused targets, the output root directory |
+| `-o, --output PATH` | write the artifact here; with multiple fused or VM-fused targets, the output root directory |
 | `--release` | same as `-O2` |
 | `-O0 -O1 -O2 -O3 -Os -Oz` | optimisation level (default `-O0`) |
-| `--target NAME` | native target from `morrow target list`; with `--fused`, repeatable MorrowVM target (`linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64`, `windows-x86_64`, `all`, or legacy `host`) |
-| `--runtime-tag TAG` | MorrowVM release tag to download (default `v0.6.0`; env `MORROW_RUNTIME_TAG`) |
+| `--target NAME` | native target from `morrow target list`; with `--fused` or `--fused-vm`, repeatable MorrowVM target (`linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64`, `windows-x86_64`, or `all`; `--fused` also accepts legacy `host`) |
+| `--runtime-tag TAG` | MorrowVM release tag to download (default `v0.6.1`; env `MORROW_RUNTIME_TAG`) |
 | `--offline` | build with cached MorrowVM runtimes only; never use the network |
 | `--no-download` | do not download missing MorrowVM runtimes |
 | `--toolchain NAME[@VERSION]` | use an installed toolchain for this build or run |
 | `--cc PATH` | C compiler for the native backend |
 | `--emit-c PATH` | keep the generated C source |
-| `--asset PATH` | embed one asset (repeatable; native, fused or bytecode) |
-| `--assets DIR` | embed a directory (repeatable; native, fused or bytecode) |
+| `--asset PATH` | embed one asset (repeatable; native, fused, fused-vm or bytecode) |
+| `--assets DIR` | embed a directory (repeatable; native, fused, fused-vm or bytecode) |
 
 Native builds embed assets and extract them to a temporary folder at startup,
 so the executable does not need the asset folder beside it. Bytecode images
@@ -106,8 +108,9 @@ expose assets through the `Assets` capability. `--release` and `-O*` select the
 C compiler optimisation level for native builds and the C-library native
 fallback; pure bytecode and VM-fused images are not optimised by those flags.
 Bytecode is target independent, so `--target` and `--cc` apply to native or
-fused builds as described below. A native build needs a C11 compiler. It writes
-nothing when it refuses a construct with `N001`.
+fused builds as described below. A native build needs a C11 compiler;
+`--fused-vm` never invokes one and rejects `--cc` and `--emit-c`. A native
+build writes nothing when it refuses a construct with `N001`.
 
 `--toolchain` on `morrow build` applies to native builds and calls the
 toolchain's compiler. On `morrow run` it calls the toolchain's VM with a
@@ -144,7 +147,8 @@ Supported runtime targets:
 `--target all` expands to these five targets in order; duplicate targets are
 removed. `--target host` without other targets keeps the legacy host-compiler
 fusion path. Runtime assets must be fused-capable (v0.6.0 or newer, containing
-`MORROW-FUSE-IDLE`); archives without the marker are rejected.
+`MORROW-FUSE-IDLE`); archives without the marker are rejected. `--fused-vm`
+additionally requires the v0.6.1 `MORROW-VMFUSE-1` runtime marker.
 
 ### Output layout and naming
 
@@ -161,7 +165,7 @@ fusion path. Runtime assets must be fused-capable (v0.6.0 or newer, containing
 
 ### Runtime download, checksums and cache
 
-The default release tag is `v<compiler version>` (for this release `v0.6.0`).
+The default release tag is `v<compiler version>` (for this release `v0.6.1`).
 `--runtime-tag TAG` or `MORROW_RUNTIME_TAG` selects another tag. The compiler
 reads GitHub release metadata at
 `<MORROW_RELEASE_API_BASE>/repos/Sheldevv/Morrow/releases/tags/<tag>` (default
@@ -222,6 +226,79 @@ copies it beside the executable (with the Linux SONAME alias and
 
 Pure-Morrow `--fused --target` builds never invoke a C compiler, including
 when no compiler is installed on `PATH`.
+
+### True VM-fused builds (`--fused-vm`)
+
+`morrow build --fused-vm [FILE]` is the distinct compiler-independent
+execution model:
+
+```text
+prebuilt target MorrowVM runtime  +  embedded MPK payload  =  standalone executable
+```
+
+It is separate from `--fused` and from native compilation. The compiler builds
+the MPK payload (bytecode, assets and, for C libraries, the target shared
+library and FFI manifest), obtains the prebuilt `morrowvm-*` runtime through
+the same release metadata, checksum and cache pipeline described above, then
+appends the payload with the standard fused footer. It never invokes `cc`,
+`gcc`, `clang`, MinGW, Xcode, target sysroots or any native application
+compiler, and rejects `--cc` and `--emit-c`. The success message reports the
+runtime, embedded MPK payload and that no native compiler was used.
+
+```bash
+# Host runtime target by default.
+morrow build --fused-vm src/main.morrow
+
+# One explicit target; -o names the file.
+morrow build --fused-vm --target windows-x86_64 src/main.morrow -o myapp.exe
+
+# Several targets or all five, with release mode and assets.
+morrow build --fused-vm --release --assets assets --target linux-x86_64 --target macos-aarch64 src/main.morrow -o dist
+morrow build --fused-vm --target all src/main.morrow -o dist
+
+# Offline rebuild from cached runtimes, or a specific compatible release.
+morrow build --fused-vm --offline --target linux-x86_64 src/main.morrow
+morrow build --fused-vm --runtime-tag v0.6.1 --target linux-x86_64 src/main.morrow
+```
+
+- Targets are the same five runtime targets as `--fused --target`; `--target
+  all` selects all five, and no target selects the host runtime target.
+  Foreign runtimes and libraries are assembled without executing them. The
+  command does not claim a target was run; only the host artifact is executed
+  by tests where the host matches.
+- Runtime compatibility: the runtime must contain both `MORROW-FUSE-IDLE`
+  (v0.6.0+) and `MORROW-VMFUSE-1` (v0.6.1+). Older or mismatched runtimes fail
+  with an error naming the missing marker and suggesting a v0.6.1 runtime or a
+  compatible `--runtime-tag`. The embedded payload is the same versioned MPK
+  bytecode image (format 1.1) with the standard footer; the runtime validates
+  it before execution and rejects incompatible images.
+- Assets use `--asset`/`--assets`; they are embedded in the MPK and extracted
+  by the runtime to a private temporary directory. Relative asset paths passed
+  to C functions are resolved to those extracted copies, and the temporary
+  directory is removed on exit. The executable works after the source project
+  is moved or deleted.
+- C libraries: each dependency must provide a loadable shared library for the
+  target under `native/<platform>/` (Linux arch, macOS arch, Windows
+  `-mingw` then native). The compiler embeds the library under
+  `__morrow_native/lib/` plus `__morrow_native/manifest.json` with the C ABI
+  signatures extracted from its headers. A static-only package fails with
+  `packaged C library ... has no prebuilt shared library for target ...`; a
+  missing target directory fails with `... has no native libraries for target
+  ...`. Neither error falls back to native compilation. System libraries that
+  the packaged shared library itself needs must exist on the target machine.
+- Runtime FFI: the VM loads the embedded libraries with `dlopen` /
+  `LoadLibrary`, resolves exported symbols and calls them with target ABI
+  conventions (x86_64 SysV, Windows x64, AArch64). Supported C types include
+  integer widths and signedness, `float`/`double`, `_Bool`, `char`,
+  `char *`/`const char *`, `char **`, integer arrays/pointers, `void *` and
+  string returns. Structs by value, callbacks/function pointers, variadic
+  functions, non-`char` pointer returns, mutable array write-back and
+  ownership transfer are not supported and report a clear error when called.
+  Bytecode builds and standalone `morrow vm` of an MPK without the runtime
+  native payload still refuse C bindings; there is no silent native fallback.
+- Output layout matches fused builds: `dist/<target>/<app>[.exe]` by default,
+  `-o FILE` for one target, `-o DIR` for multiple; a failed target does not
+  stop the others and the command exits 1 if any target failed.
 
 ## Project syntax settings
 

@@ -1,10 +1,10 @@
 # 25 — Execution models
 
 Status: **normative** for the bytecode container, compatibility rules and the
-observable semantics of the four models. Native coverage is marked as a
+observable semantics of the five models. Native coverage is marked as a
 **current implementation limit**, not as language design.
 
-Morrow programs are executed in four ways. All four share one front end and one
+Morrow programs are executed in five ways. All five share one front end and one
 semantic reference. Choosing a model changes how a program is delivered, not
 what it means.
 
@@ -14,6 +14,7 @@ what it means.
 | 2 | Native | fast start, small binaries, systems work | machine-code executable |
 | 3 | Bytecode + VM | portable artifacts, tooling, embedded hosting | `.mbc` image |
 | 4 | Fused VM + image | one-file applications with assets | self-contained executable |
+| 5 | True VM-fused + MPK | compiler-free distribution across five targets, packaged C shared libraries | self-contained runtime + MPK executable |
 
 ## 25.1 One front end
 
@@ -281,7 +282,67 @@ directories and `.mpk` packages, including all five official targets, and MUST
 verify that each target receives only its own packaged library and that a
 missing target library is an error.
 
-## 25.7 Conformance
+## 25.7 True VM-fused executables
+
+`morrow build --fused-vm [FILE]` is the distinct LÖVE-style model:
+`prebuilt target MorrowVM executable + compiled MPK payload = standalone
+executable`. It is an additional mode; `--fused`, native and bytecode behavior
+are unchanged.
+
+**X-23.** A `--fused-vm` build MUST use a prebuilt `morrowvm-*` runtime for the
+requested target and MUST NOT invoke `cc`, `gcc`, `clang`, MinGW, Xcode, a
+target sysroot or any native application compiler. `--cc` and `--emit-c` MUST
+be rejected in this mode. The build output MUST state that it used a prebuilt
+MorrowVM runtime and an embedded MPK payload and that no native compiler was
+used. No target, repeated `--target NAME` and `--target all` select the host
+runtime target, named runtime targets or all five official targets.
+
+**X-24.** Runtime selection, release metadata, SHA-256 verification, safe
+extraction and cache layout are the same as X-19. In addition, a `--fused-vm`
+runtime MUST contain `MORROW-VMFUSE-1\0` (v0.6.1 or newer). A runtime without
+this marker MUST be rejected with a clear compatibility error that names the
+missing marker and a compatible runtime/tag; it MUST NOT be silently treated as
+a VM-fused runtime. The payload is the standard versioned MPK image and
+`MORROW-FUSED-1\0\0` footer; the runtime validates image version/compatibility
+and checksum before executing it.
+
+**X-25.** Assets and embedded native libraries MUST be extracted at runtime to
+a private temporary directory (mode 0700, unique per process attempt), and that
+directory MUST be removed and handles closed when execution ends. The
+executable MUST work after the source project is moved or deleted, MUST NOT
+need an external `.mpk` or an installed compiler/VM, and MUST preserve
+relative embedded asset paths. Relative asset paths passed to C functions MUST
+resolve to the extracted copies.
+
+**X-26.** For a C-library application, the build MUST select the dependency's
+matching `native/<platform>/` shared library (`.so`, `.dylib`, `.dll`) for the
+requested target, embed it under the reserved `__morrow_native/` namespace with
+a C ABI manifest derived from the package headers, and load it at runtime with
+the OS dynamic loader. The interpreted program MUST call the declared C
+symbols with target ABI conventions. A static-only package or missing target
+directory MUST fail with a clear error naming the checked paths and MUST NOT
+fall back to native compilation, link another platform's library, or silently
+emit a native executable.
+
+**X-27.** The runtime FFI MUST support scalar integer widths and signedness,
+`float`/`double`, `_Bool`, `char`, C strings (`char *`, `const char *`) as input
+and return, `char **` lists, integer array/pointer inputs, `void *` inputs and
+enum values as 32-bit integers, with argument marshalling and return conversion
+covering x86_64 System V, Windows x64 and AArch64. Unsupported signatures
+(structs by value, callbacks/function pointers, variadic functions, non-`char`
+pointer returns, mutable array write-back, ownership transfer) MUST be reported
+as explicit errors at call time, not guessed. A shared library's own system
+dependencies are the target machine's responsibility.
+
+**X-28.** Tests MUST cover runtime selection/download/checksum/cache, marker
+and MPK compatibility, asset extraction and cleanup, native packaging/loading,
+missing runtime and missing/static-only library errors, offline builds,
+cross-target assembly without a compiler, and real end-to-end execution on the
+host. The suite MUST distinguish assembled foreign targets from executed ones
+and MUST NOT claim a foreign platform was executed without a test on that
+platform.
+
+## 25.8 Conformance
 
 **X-15.** Shared-core programs MUST produce byte-identical stdout under the
 interpreter, the VM, a fused executable and the native backend. The repository
@@ -299,7 +360,7 @@ same `Args` values.
 Divergence is a release blocker for the affected model. Native refusal is not a
 divergence; it is a documented coverage boundary.
 
-## 25.8 Security and sandboxing
+## 25.9 Security and sandboxing
 
 - Capabilities are unchanged across models. `Fs`, `Args`, `Clock`, `Rng`, `Net`,
   `Dyn`, `Gpu`, `Process` and `Assets` can only arrive through `main`.
@@ -313,7 +374,7 @@ divergence; it is a documented coverage boundary.
   C program. Capabilities are enforced by the compiler and standard library, not
   by a kernel boundary.
 
-## 25.9 Command reference
+## 25.10 Command reference
 
 ```bash
 # 1. Interpret
@@ -337,13 +398,19 @@ morrow build --fused --target linux-x86_64 app.morrow
 morrow build --fused --target linux-x86_64 --target windows-x86_64 app.morrow -o dist
 morrow build --fused --target all app.morrow
 morrow target list
+
+# 6. True VM-fused (prebuilt runtime + embedded MPK, no native compiler)
+morrow build --fused-vm app.morrow
+morrow build --fused-vm --release --assets assets --target linux-x86_64 app.morrow
+morrow build --fused-vm --target all app.morrow -o dist
+morrow build --fused-vm --offline --runtime-tag v0.6.1 --target linux-x86_64 app.morrow
 ```
 
 Exit codes: `0` success, `1` compile/runtime failure, `2` usage error, `101` an
 uncaught panic (including a failed assertion or checked-arithmetic overflow),
 matching the interpreter.
 
-## 25.10 Roadmap
+## 25.11 Roadmap
 
 1. Fixed-width bytecode lowering with a verifier, keeping the container.
 2. Cranelift native backend for the full scalar core, then aggregates.

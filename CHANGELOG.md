@@ -1,5 +1,91 @@
 # Changelog
 
+## 0.6.1 — 18 December 2026
+
+### Added
+
+- **Distinct VM-fused build mode (`--fused-vm`)**: `morrow build --fused-vm
+  [FILE]` implements the LÖVE-style model `prebuilt target MorrowVM executable
+  + compiled MPK payload = standalone executable` as an additional mode, without
+  changing native, bytecode or existing `--fused` behavior. Every target uses a
+  prebuilt `morrowvm-*` runtime and embeds the application's MPK payload; the
+  build never invokes `cc`, `gcc`, `clang`, MinGW, Xcode, a target sysroot or any
+  other native application compiler. The build output states that it used a
+  prebuilt MorrowVM runtime and an embedded MPK payload and that no native
+  compiler was used.
+- **Pure-Morrow and C-library applications in VM-fused mode**: pure-Morrow
+  programs work exactly as before, with assets, program arguments and
+  multi-file modules. Applications that import packaged C libraries now also
+  build through `--fused-vm`: each dependency's matching
+  `native/<platform>/` shared library (`.so`, `.dylib` or `.dll`) is embedded in
+  the MPK as a reserved asset together with a JSON FFI manifest generated from
+  the C headers. The target runtime extracts its libraries and assets into a
+  private temporary directory, loads the libraries with the OS dynamic loader,
+  resolves the exported symbols and calls them from the interpreter. The
+  temporary directory is removed after the program exits.
+- **Target-aware native library loading and FFI**: the MorrowVM runtime selects
+  the packaged library bytes for its target, supports C ABI integer widths and
+  signedness, `float`/`double`, `_Bool`, `char`, `char*`/`const char*` strings,
+  `char**` text lists, integer pointer arrays (`int*`/`int64_t*` and friends),
+  `void*` pointers and string/path returns. Embedded asset paths passed to C
+  functions are resolved to the extracted private copies. The call layer covers
+  x86_64 System V (Linux/macOS), Windows x64 and AArch64 ABIs, including
+  register arguments and stack arguments.
+- **Runtime compatibility marker**: v0.6.1 `morrowvm` binaries carry the
+  `MORROW-VMFUSE-1\0` marker. `--fused-vm` verifies this marker as well as the
+  v0.6.0 fused-host marker and rejects older runtimes with a clear message
+  pointing to a v0.6.1 runtime. The MPK bytecode format is unchanged (1.1) and
+  the existing `MORROW-FUSED-1\0\0` footer is reused.
+- **CLI and target options**: `--fused-vm` supports one target, repeated
+  `--target` values, `--target all` for the five published runtime targets, a
+  default host runtime target, `--release`, `--asset`/`--assets`, `--offline`,
+  `--no-download`, `--runtime-tag`, `-o`/`--output` and the existing runtime
+  cache/checksum/download pipeline. `--cc` and `--emit-c` are rejected for this
+  mode because it never compiles C. Existing `--fused`, native and bytecode
+  modes keep their behavior, including C-library `--fused` using the native
+  backend and reporting that it is not VM-fused.
+- **Clear C-library failures**: a C-library dependency without a loadable shared
+  library for the requested target fails during `--fused-vm` with the checked
+  `native/<platform>/` paths and guidance to package a shared library or use a
+  native build. It never falls back to native compilation. Unsupported C ABI
+  signatures (for example structs by value, non-char pointer returns, variadic
+  functions or callbacks) are rejected when called with an explicit runtime
+  error instead of guessed.
+- **Tests and examples**: `crates/morrow-cli/tests/fused_targets.rs` now has 19
+  end-to-end tests, including a real C shared library built and executed on the
+  host through `--fused-vm`, asset extraction and cleanup, stack/register FFI
+  arguments, a pure-Morrow five-target build with assets and release mode, a
+  five-target C-library assembly test verifying each target's embedded library
+  bytes, offline cache reuse, no-download and empty-cache errors, old-runtime
+  rejection, static-only and missing-target shared-library errors, and compiler
+  traps proving no compiler is invoked. `examples/c-library` now builds a shared
+  library beside its static archive and documents VM-fused usage with its
+  shared-library requirement. The release workflow smoke-tests the real
+  prebuilt Linux x86_64 `morrowvm` runtime with `--fused-vm`.
+
+### Changed
+
+- `examples/c-library/build.sh` also builds `libmorrowmath.so` (or `.dylib`) for
+  the host platform so the example can be tried with `--fused-vm`; packaging and
+  native builds keep working unchanged.
+- Documentation, specification, website data, editor versions and examples are
+  updated to 0.6.1.
+
+### Known limits
+
+- C-library support in `--fused-vm` is ABI-based for scalar, string, list and
+  pointer parameters; structs by value, callbacks, variadics and pointer
+  returns other than `const char *` still need a native build and report a
+  clear error. Mutable array write-back and ownership transfer are not
+  implemented.
+- A C library needs a prebuilt shared library per target under
+  `native/<platform>/`. Static archives alone cannot be loaded by MorrowVM.
+  System libraries referenced by the packaged shared library (for example X11,
+  GL or platform frameworks) must be available on the target machine.
+- Foreign-platform artifacts are assembled and validated structurally but only
+  the host target executed locally; macOS, Windows and AArch64 execution is
+  covered by the release pipeline where runners are available.
+
 ## 0.6.0 — 18 December 2026
 
 ### Added

@@ -91,9 +91,9 @@ test addHandlesNegatives ... ok
 2 passed
 ```
 
-## Four ways to run one program
+## Five ways to run one program
 
-The same source works in four execution models:
+The same source works in five execution models:
 
 ```bash
 # 1. Interpret the source.
@@ -114,6 +114,10 @@ The same source works in four execution models:
 # 5. Fuse with prebuilt MorrowVM runtimes for one or more targets.
 ./target/debug/morrow build --fused --target linux-x86_64 examples/hello.morrow -o /tmp/hello-linux
 ./target/debug/morrow build --fused --target all examples/hello.morrow -o /tmp/dist
+
+# 6. True VM-fused mode: prebuilt runtime + embedded MPK, no C compiler.
+./target/debug/morrow build --fused-vm --target linux-x86_64 examples/hello.morrow -o /tmp/hello-vm
+./target/debug/morrow build --fused-vm --target all examples/hello.morrow -o /tmp/dist-vm
 ```
 
 The native backend covers a documented core of the language. It refuses other
@@ -126,7 +130,7 @@ adds the program payload and reports the total size.
 
 With `--fused --target NAME`, the compiler compiles the program to one MPK
 bytecode image and obtains the matching official `morrowvm-*` runtime for the
-target. It uses GitHub release metadata (tag `v0.6.0` by default), verifies the
+target. It uses GitHub release metadata (tag `v0.6.1` by default), verifies the
 archive checksum when the release publishes one, extracts it safely, caches it
 under the Morrow cache, and fuses the runtime with the image. The five targets
 are `linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64` and
@@ -135,6 +139,18 @@ are `linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64` and
 Morrow packaging does not need a C compiler and the target does not need Morrow
 or MorrowVM installed. Use `--offline` or `--no-download` to control network
 access. See [cli.md](cli.md#prebuilt-morrowvm-targets-and-fused-builds).
+
+`morrow build --fused-vm` is the compiler-independent VM-fusion mode. It
+always combines a prebuilt target runtime with the embedded MPK payload, prints
+that fact and never invokes any C compiler or SDK. Pure-Morrow programs work
+for all five targets. C-library applications also work when each dependency
+ships a prebuilt target shared library under `native/<platform>/`: the library
+and a C ABI manifest are embedded, extracted by the runtime to a private temp
+directory and loaded with the OS loader, with calls dispatched through the
+runtime FFI. A missing or static-only target library fails clearly and never
+falls back to native compilation. See
+[cli.md](cli.md#true-vm-fused-builds---fused-vm) for supported C ABI types,
+limits, offline builds and runtime compatibility.
 
 Do not run `strip` or `upx` on a finished fused program. Those tools rebuild
 the file from its sections and delete the payload. The build strips debug

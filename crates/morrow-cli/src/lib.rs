@@ -444,6 +444,54 @@ pub fn fuse_runtime_executable(
     Ok(morrow_bytecode::fuse(&image, payload))
 }
 
+/// Fuse a validated bytecode payload with a prebuilt MorrowVM runtime for the
+/// distinct `--fused-vm` execution model. The runtime must carry the v0.6.1
+/// VM-fusion marker, which guarantees that embedded native-library manifests
+/// and the runtime FFI loader are present. No native compiler is invoked.
+pub fn fuse_runtime_executable_vm(
+    runtime: &Path,
+    target_id: &str,
+    payload: &[u8],
+) -> Result<Vec<u8>, String> {
+    morrow_bytecode::decode(payload)
+        .map_err(|error| format!("bytecode image is not compatible with MorrowVM: {error}"))?;
+    let image = std::fs::read(runtime)
+        .map_err(|error| format!("cannot read runtime `{}`: {error}", runtime.display()))?;
+    if embedded_payload(&image).is_some() {
+        return Err(format!(
+            "runtime `{}` already contains a fused payload",
+            runtime.display()
+        ));
+    }
+    if find_bytes(&image, &runtime::FUSED_HOST_IDLE).is_none() {
+        return Err(format!(
+            "runtime `{}` cannot host fused applications: missing the MorrowVM fused-host marker; use a v0.6.0 or newer runtime",
+            runtime.display()
+        ));
+    }
+    if find_bytes(&image, &runtime::FUSED_VM_RUNTIME_MARKER).is_none() {
+        return Err(format!(
+            "runtime `{}` cannot host VM-fused payloads: missing the MorrowVM VM-fusion marker; use a v0.6.1 or newer runtime (or pass a compatible --runtime-tag)",
+            runtime.display()
+        ));
+    }
+    let mut image = if runtime::is_host_runtime_target(target_id) {
+        strip_debug_info(&image).unwrap_or(image)
+    } else {
+        image
+    };
+    if find_bytes(&image, &runtime::FUSED_HOST_IDLE).is_none()
+        || find_bytes(&image, &runtime::FUSED_VM_RUNTIME_MARKER).is_none()
+    {
+        return Err(format!(
+            "runtime `{}` lost a fusion marker while being stripped; refusing to build an unusable executable",
+            runtime.display()
+        ));
+    }
+    mark_fused_host(&mut image);
+    Ok(morrow_bytecode::fuse(&image, payload))
+}
+
 /// Remove debug information and symbols with the platform's `strip`. Best
 /// effort: when the tool is missing or declines, the host is used unchanged.
 fn strip_debug_info(image: &[u8]) -> Option<Vec<u8>> {

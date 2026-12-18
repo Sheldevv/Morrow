@@ -139,10 +139,18 @@ builds. Use `--offline` or `--no-download` for controlled environments, and
 [cli.md](cli.md#prebuilt-morrowvm-targets-and-fused-builds) for the target
 table, checksum rules, cache layout and errors.
 
-C-library applications are different: `--fused` builds use the native backend
-and select each dependency's library for the requested target. Cross-target
-builds need the target library and a matching C compiler or cross compiler.
-See [libraries.md](libraries.md) for details.
+For a C-library application, `morrow build --fused-vm` still uses a prebuilt
+target runtime and embeds the matching packaged shared library at runtime, with
+no C compiler. Each dependency must provide `native/<platform>/` shared library
+(e.g. `.so`/`.dylib`/`.dll`); static-only packages fail clearly. The runtime
+extracts the library and assets to a private temporary directory and calls C
+through its FFI layer (supported: scalar integers/floats, booleans, chars,
+strings, text lists, integer arrays and pointers; not supported: structs by
+value, callbacks, variadics, non-char pointer returns). `--fused` without
+targets and `--fused` with C libraries keep their existing native behavior and
+need the target library plus a matching C compiler or cross compiler. See
+[cli.md](cli.md#true-vm-fused-builds---fused-vm) and
+[libraries.md](libraries.md) for details.
 
 ## First program
 
@@ -158,5 +166,5 @@ morrow build src/main.morrow --fused --target linux-x86_64
 ./dist/linux-x86_64/hello
 ```
 
-The [getting started guide](getting-started.md) explains the four execution
+The [getting started guide](getting-started.md) explains the five execution
 models. The [command reference](cli.md) lists all options.

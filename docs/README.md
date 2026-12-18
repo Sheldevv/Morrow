@@ -5,7 +5,7 @@ They describe what the toolchain does today.
 
 | Guide | What it covers |
 |---|---|
-| [Getting started](getting-started.md) | build the compiler, run your first program, use the four execution models |
+| [Getting started](getting-started.md) | build the compiler, run your first program, use the five execution models |
 | [Installation](installation.md) | prebuilt releases, support levels, checksums, building from source, file locations |
 | [Command reference](cli.md) | every implemented command, options, environment variables and exit codes |
 | [Input and output](io.md) | `std.io`, Python-style `input`, `readLine`, `readAll`, output helpers and the stream capabilities |

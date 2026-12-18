@@ -104,6 +104,7 @@ Runtime errors name the target and include the failed step:
 | `SHA-256 mismatch` or `checksum metadata does not list` | The download or `SHA256SUMS`/`release-metadata.json` is inconsistent; retry, verify the release, and check mirrors. No cache entry is kept. |
 | `invalid runtime archive` | The archive is corrupt, has an unsafe path/link, exceeds limits, or does not contain the target executable. |
 | `missing MORROW-FUSE-IDLE marker` | The runtime release is older than v0.6.0 or not a fused-capable `morrowvm`; use a newer runtime release. |
+| `missing the MorrowVM VM-fusion marker` | `--fused-vm` needs a v0.6.1 or newer runtime with `MORROW-VMFUSE-1`; pass a compatible `--runtime-tag` or update the runtime. |
 | `cannot fetch release metadata` | Network failure, GitHub rate limit or blocked API; retry, set `MORROW_RUNTIME_METADATA`/`MORROW_RELEASE_API_BASE`, or use `--offline` with a populated cache. |
 
 The cache lives at `<cache>/runtimes/<tag>/<target>/` (`$MORROW_HOME/cache`
@@ -136,6 +137,29 @@ with the shared library. Cross-compiling raylib also needs the target system
 libraries or SDK that raylib uses (X11/GL on Linux, frameworks on macOS, and
 MinGW system libraries on Windows). The compiler never links another
 platform's archived library into the output.
+
+## A `--fused-vm` C-library build fails
+
+`--fused-vm` loads C libraries at runtime and never invokes a compiler. It
+needs a prebuilt shared library for the requested target in each dependency's
+`native/<platform>/` directory.
+
+- `packaged C library NAME has no prebuilt shared library for target TARGET
+  (checked native/.../)`: the package has only a static `.a`/`.lib` or no
+  loadable shared library. Rebuild/package the dependency with a shared library
+  (`.so`, `.dylib` or `.dll`) for that target, or use a native `morrow build`
+  with the target toolchain.
+- `packaged C library NAME has no native libraries for target TARGET (checked
+  native/.../)`: add the target's `native/<platform>/` directory with its
+  shared library and headers.
+- A library builds and embeds but fails to load on the target with `cannot load
+  native library`: the shared library's own system dependencies (X11, GL,
+  libc++/MinGW runtime, frameworks) are missing on that machine. Install them
+  there or statically link them into the packaged shared library.
+- A C call reports an unsupported signature (struct by value, callback,
+  variadic or non-char pointer return): the VM FFI does not implement that ABI
+  yet. Use a native build for that function or wrap it in a C helper with
+  scalar/string parameters.
 
 ## "completed with errors" in a package or doc command
 

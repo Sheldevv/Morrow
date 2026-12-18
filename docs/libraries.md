@@ -162,9 +162,11 @@ morrow package .
 morrow inspect morrowmath-1.0.0.mpk --list --verify
 ```
 
-The package then contains `native/linux-x86_64/libmorrowmath.a` and the public
+The package then contains `native/linux-x86_64/libmorrowmath.a`,
+`native/linux-x86_64/libmorrowmath.so` (`.dylib` on macOS) and the public
 header. Publish files for each supported platform under `native/<platform>/`;
-the consumer selects the directory for its build target.
+the consumer selects the directory for its build target. Native builds prefer
+the static archive; `--fused-vm` needs the shared library.
 
 ### Calling the library
 
@@ -172,21 +174,52 @@ Native `morrow build` includes the packaged C header and links the packaged
 library for the target platform, so C functions declared in the header can be
 called directly. `morrow run` detects a program that imports a native library,
 builds a native executable in a temporary folder, runs it and removes the
-folder. The bytecode VM and interpreter cannot call C: bytecode builds refuse
-modules with C bindings, fused builds for C-library programs use the native
-standalone executable (`--fused` without targets, or explicit targets; the
-output message says it is not VM-fused), and calling a C function in the
-interpreter reports an explicit error. With explicit targets, each target uses
-only its matching `native/<platform>/` directory. If a dependency has no
-library for that target, the build fails with an error that lists the checked
-directories instead of linking another platform's archive. Cross-building a
-C-library application needs target libraries, a matching C compiler or cross
-compiler (`MORROW_CC_<TARGET>`, `<triple>-gcc`, `clang --target=<triple>` or
-`--cc`), and any target system libraries the archive references. A static
-archive is preferred; if its link fails, a packaged shared library is used as
-the fallback and copied beside the output executable. The C library itself is
-real and its test runs with `cc`. See
-[spec/11](../spec/11-ffi.md#119-packaged-c-libraries).
+folder. The bytecode build path refuses modules with C bindings, and calling a
+C function in the interpreter outside a VM-fused payload reports an explicit
+error. `--fused` without targets, and `--fused` with explicit targets for a
+C-library program, use the native standalone executable (the output message
+says it is not VM-fused). With explicit targets, each target uses only its
+matching `native/<platform>/` directory; a dependency with no library for that
+target fails with an error that lists the checked directories. Cross-building
+a native C-library application needs target libraries, a matching C compiler
+or cross compiler (`MORROW_CC_<TARGET>`, `<triple>-gcc`,
+`clang --target=<triple>` or `--cc`), and any target system libraries the
+archive references. A static archive is preferred; if its link fails, a
+packaged shared library is used as the fallback and copied beside the output
+executable.
+
+### VM-fused C libraries (`--fused-vm`)
+
+`morrow build --fused-vm` uses a prebuilt target runtime and never invokes a C
+compiler. For each packaged C dependency it selects the target's
+`native/<platform>/` directory, embeds a loadable shared library
+(`.so`/`.dylib`/`.dll`, plus a JSON C ABI manifest generated from the C
+headers) as reserved assets in the MPK, and appends the payload to the target
+`morrowvm` runtime. At startup the runtime extracts the library and user assets
+into a private temporary directory, loads the library with `dlopen` or
+`LoadLibrary`, resolves each exported symbol and calls it through its FFI
+layer. Paths to embedded assets passed as `char *`/`const char *` arguments are
+rewritten to the extracted copies, and the directory and library handles are
+cleaned up when the program exits. The executable is standalone after moving
+or deleting the source project.
+
+Supported C ABI types are signed/unsigned integers of the standard widths,
+`float`/`double`, `_Bool`, `char`, `char *`/`const char *` strings (including
+string returns), `char **` text lists, `int *`/`int64_t *` and other integer
+array parameters, `void *` pointers and enum values passed as 32-bit integers.
+Structs by value, callbacks/function pointers, variadic functions, non-char
+pointer returns, mutable array write-back and ownership transfer are not
+supported and produce a clear error at call time. The ABI call layer implements
+x86_64 System V, Windows x64 and AArch64.
+
+Each target needs a prebuilt shared library. A static-only package fails with
+`packaged C library NAME has no prebuilt shared library for target TARGET`, and
+a missing target directory fails with `... has no native libraries for target
+TARGET`; neither falls back to native compilation. System libraries that the
+packaged shared library itself depends on must be installed on the target
+machine. See [cli.md](cli.md#true-vm-fused-builds---fused-vm),
+[spec/11](../spec/11-ffi.md#119-packaged-c-libraries) and
+[spec/25](../spec/25-execution-models.md#257-true-vm-fused-executables).
 
 ## Dependencies
 

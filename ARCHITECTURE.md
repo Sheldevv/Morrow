@@ -1,6 +1,6 @@
 # Architecture
 
-Morrow has **one front end and four execution models**. The lexer, parser, type
+Morrow has **one front end and five execution models**. The lexer, parser, type
 checker and diagnostics are shared by all of them. Nothing is re-implemented per
 backend, so a program cannot get two different meanings depending on how it is
 run.
@@ -27,7 +27,8 @@ source (UTF-8)
 The interpreter is the semantic reference. The VM runs the same checked program
 through the same runtime; the native backend must agree with both on the shared
 core. `tests/cli.rs` checks that agreement by running the same program through
-all four models and comparing exact output.
+all four original models and comparing exact output; `--fused-vm` executes the
+same VM payload through a prebuilt target runtime.
 
 Around that pipeline sits the ecosystem:
 
@@ -143,12 +144,24 @@ rewrites `MORROW-FUSE-IDLE` to `MORROW-FUSE-HOST`, strips only a host-target
 runtime, and appends the same payload and footer. Foreign runtimes are never
 executed or stripped. Multi-target output defaults to
 `dist/<target>/<app>[.exe]`; a single failed target does not stop the others.
-This path invokes no C compiler for pure-Morrow applications. C-library
-projects remain native: explicit targets report a non-VM-fused native build,
-select each dependency's library from its matching `native/<platform>/`
-directory, and fail clearly when that directory is missing instead of linking
-another platform's archive. Missing cross compilers are native backend errors;
-a packaged shared library is used as a fallback when a static link fails.
+`morrow build --fused-vm` is a distinct mode that always uses this prebuilt
+runtime pipeline, requires the v0.6.1 `MORROW-VMFUSE-1` runtime marker, and
+never invokes a C compiler. For C-library applications it embeds each
+dependency's matching `native/<platform>/` shared library and a JSON C ABI
+manifest as reserved MPK assets (under `__morrow_native/`). At startup the
+runtime extracts reserved libraries and application assets into a private
+0700 temporary directory, loads the libraries with `dlopen`/`LoadLibrary` and
+calls exported functions through a small ABI dispatcher (`morrow-interpreter`
+`ffi.rs`: x86_64 SysV, Windows x64 and AArch64). The manifest descriptor is
+derived from the C headers by `morrow-package`; unsupported signatures (structs
+by value, callbacks, variadic calls, non-char pointer returns) fail explicitly.
+Libraries and temporary files are unloaded and removed when execution ends.
+The existing `--fused` C-library path stays native: explicit targets report a
+non-VM-fused native build, select each dependency's library from its matching
+`native/<platform>/` directory, and fail clearly when that directory is missing
+instead of linking another platform's archive. Missing cross compilers are
+native backend errors; a packaged shared library is used as a fallback when a
+static link fails.
 
 The fused image is the same VM and the same `.mbc` payload as the standalone
 model, so there is no third execution engine. The host copy is stripped of debug

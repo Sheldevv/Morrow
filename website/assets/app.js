@@ -948,8 +948,8 @@
       <section class="hero">
         <div>
           <p class="eyebrow">The Morrow programming language</p>
-          <h1>Small language.<br><span class="grad">Four execution models.</span></h1>
-          <p class="lead">Morrow is a statically typed language with explicit capabilities, a clean C-style syntax and one toolchain for source, native code, bytecode and fused executables. Packages, toolchains and plugins share one <code>.mpk</code> format and one registry API.</p>
+          <h1>Small language.<br><span class="grad">Five execution models.</span></h1>
+          <p class="lead">Morrow is a statically typed language with explicit capabilities, a clean C-style syntax and one toolchain for source, native code, bytecode, fused executables and compiler-free VM-fused applications. Packages, toolchains and plugins share one <code>.mpk</code> format and one registry API.</p>
           <div class="btn-row hero-actions">
             <a class="btn primary" href="#/playground">Try it online</a>
             <a class="btn" href="#/learn">Learn from zero</a>
@@ -971,7 +971,7 @@
           </div>
         </div>
         <div class="hero-code" aria-label="Morrow example">
-<span class="c">// one source, four ways to run it</span><br>
+<span class="c">// one source, five ways to run it</span><br>
 <span class="k">fn</span> <span class="f">main</span>() {<br>
 &nbsp;&nbsp;<span class="f">print</span>(<span class="s">"Hello from Morrow!"</span>)<br>
 }<br><br>
@@ -980,12 +980,13 @@
 <span class="c">$ morrow build hello.morrow --bytecode -o hello.mbc</span><br>
 <span class="c">$ morrowvm hello.mbc</span><br>
 <span class="c">$ morrow build hello.morrow --fused -o hello</span><br>
-<span class="c">$ morrow build --fused --target all hello.morrow -o dist</span>
+<span class="c">$ morrow build --fused --target all hello.morrow -o dist</span><br>
+<span class="c">$ morrow build --fused-vm --target all hello.morrow -o dist-vm</span>
         </div>
       </section>
 
       <div class="stat-strip">
-        <div class="stat"><strong>4</strong><span>execution models</span></div>
+        <div class="stat"><strong>5</strong><span>execution models</span></div>
         <div class="stat"><strong>4</strong><span>package kinds in one format</span></div>
         <div class="stat"><strong>1.0</strong><span><code>.mpk</code> package format</span></div>
         <div class="stat"><strong id="home-version">latest</strong><span>Morrow version</span></div>
@@ -997,10 +998,10 @@
         <div class="grid cols-3">
           <div class="card"><span class="feature-icon">01 / types</span><h3>Static types with inference</h3><p>Integers, floats, strings, booleans, arrays, maps, records and enums. <code>let</code> infers the type; functions declare it. Generics and traits are specified as planned work, not finished features.</p></div>
           <div class="card"><span class="feature-icon">02 / effects</span><h3>Capabilities and effects</h3><p>Authority is an explicit parameter. <code>Args</code>, <code>Fs</code> and read-only <code>Assets</code> are checked by the compiler, so a function without them cannot read files or assets.</p></div>
-          <div class="card"><span class="feature-icon">03 / execution</span><h3>One semantics, four models</h3><p>The interpreter, native backend, MorrowVM bytecode and fused executables all run the same language. A fused executable embeds bytecode and a VM host; it is not native code. Pure-Morrow <code>--fused --target</code> builds fuse with prebuilt MorrowVM runtimes for five official targets.</p></div>
+          <div class="card"><span class="feature-icon">03 / execution</span><h3>One semantics, five models</h3><p>The interpreter, native backend, MorrowVM bytecode, fused executables and true VM-fused executables all run the same language. A fused executable embeds bytecode and a VM host; it is not native code. <code>--fused-vm</code> combines a prebuilt v0.6.1 MorrowVM runtime with an embedded MPK payload for five official targets and never invokes a local C compiler.</p></div>
           <div class="card"><span class="feature-icon">04 / packages</span><h3>Unified <code>.mpk</code> packages</h3><p>Applications, Morrow libraries, Morrow C libraries and toolchains use one versioned archive with headers, docs, dependencies, integrity hashes and optional signatures.</p></div>
           <div class="card"><span class="feature-icon">05 / toolchains</span><h3>Declarative toolchains</h3><p>Write a compiler or VM in Morrow, ship native binaries, or mix both in a hybrid toolchain. Components run only when the toolchain declares a permission and the project grants it.</p></div>
-          <div class="card"><span class="feature-icon">06 / C packages</span><h3>C libraries in the ecosystem</h3><p>The <code>native-library</code> package kind stores platform C libraries and headers. Native builds link packaged C libraries through header declarations; bytecode and VM-fused builds cannot call C, and foreign target builds refuse host-native libraries.</p></div>
+          <div class="card"><span class="feature-icon">06 / C packages</span><h3>C libraries in the ecosystem</h3><p>The <code>native-library</code> package kind stores platform C libraries and headers. Native builds link packaged C libraries through header declarations. <code>--fused-vm</code> embeds a target shared library plus a C ABI manifest, extracts it at runtime and calls supported scalar/string/list/pointer signatures through runtime FFI; missing or static-only target libraries fail clearly. Structs by value, callbacks and variadics are not supported by the VM FFI.</p></div>
         </div>
       </section>
 
@@ -1018,6 +1019,7 @@
           <div class="card"><span class="feature-icon">native</span><h3><code>morrow build</code></h3><p>Emits C and compiles it with the host C compiler. Targets are listed by <code>morrow target list</code>.</p></div>
           <div class="card"><span class="feature-icon">bytecode</span><h3><code>morrow build --bytecode</code></h3><p>Produces a validated <code>.mbc</code> image for <code>morrowvm</code>, the standalone virtual machine.</p></div>
           <div class="card"><span class="feature-icon">fused</span><h3><code>morrow build --fused</code></h3><p>Appends bytecode and assets to a host binary, or use <code>--target linux-x86_64</code>, repeated targets or <code>--target all</code> to fuse with checksum-verified prebuilt MorrowVM runtimes. One standalone file per target, with no C compiler and no runtime to install.</p></div>
+          <div class="card"><span class="feature-icon">vm-fused</span><h3><code>morrow build --fused-vm</code></h3><p>True VM fusion: a prebuilt target MorrowVM runtime plus an embedded MPK payload, printed explicitly and assembled without any C compiler or SDK. Supports pure Morrow and packaged C shared libraries for all five targets, release mode, assets, offline builds and <code>--runtime-tag</code>.</p></div>
         </div>
       </section>
 

@@ -57,7 +57,7 @@ browser test job; the website itself still has no npm build step.
 
 ## Release workflow: `release.yml`
 
-Triggered by a push of a tag that starts with `v` (for example `v0.6.0`), or by
+Triggered by a push of a tag that starts with `v` (for example `v0.6.1`), or by
 a push to `main` when `[workspace.package].version` has no matching tag yet. A
 normal push to `main` whose version tag already exists skips the build and
 release jobs; a change to `.github/release-update` on a main push rebuilds and
@@ -141,10 +141,10 @@ fails on unknown artifact names or an empty directory.
 ```json
 {
   "schema": "morrow-release-metadata-v1",
-  "version": "0.6.0",
-  "tag": "v0.6.0",
+  "version": "0.6.1",
+  "tag": "v0.6.1",
   "generated_at": "2026-12-18T00:00:00Z",
-  "release_url": "https://github.com/Sheldevv/Morrow/releases/tag/v0.6.0",
+  "release_url": "https://github.com/Sheldevv/Morrow/releases/tag/v0.6.1",
   "checksums_file": "SHA256SUMS",
   "artifacts": [
     {
@@ -158,12 +158,12 @@ fails on unknown artifact names or an empty directory.
       "size": 1234567,
       "tier": "fully-tested",
       "supported": true,
-      "url": "https://github.com/Sheldevv/Morrow/releases/download/v0.6.0/morrow-linux-x86_64.tar.gz"
+      "url": "https://github.com/Sheldevv/Morrow/releases/download/v0.6.1/morrow-linux-x86_64.tar.gz"
     },
     {
-      "name": "morrow-vscode-0.6.0.vsix",
+      "name": "morrow-vscode-0.6.1.vsix",
       "component": "vscode-extension",
-      "file": "morrow-vscode-0.6.0.vsix",
+      "file": "morrow-vscode-0.6.1.vsix",
       "format": "vsix",
       "platform": "any",
       "arch": "any",
@@ -171,7 +171,7 @@ fails on unknown artifact names or an empty directory.
       "size": 12345,
       "tier": "compiled-and-smoke-tested",
       "supported": true,
-      "url": "https://github.com/Sheldevv/Morrow/releases/download/v0.6.0/morrow-vscode-0.6.0.vsix"
+      "url": "https://github.com/Sheldevv/Morrow/releases/download/v0.6.1/morrow-vscode-0.6.1.vsix"
     }
   ],
   "support_policy": {
@@ -227,8 +227,8 @@ checksums to verify downloaded `morrowvm-*` archives.
 The release scripts only need Python 3:
 
 ```bash
-python3 tools/check_release.py --tag v0.6.0 --notes
-python3 tools/build_release_metadata.py --dist dist --tag v0.6.0 --version 0.6.0
+python3 tools/check_release.py --tag v0.6.1 --notes
+python3 tools/build_release_metadata.py --dist dist --tag v0.6.1 --version 0.6.1
 ```
 
 `build_release_metadata.py` inspects the files in `--dist`; you can test it by
