@@ -538,3 +538,242 @@ fn main() {
         "Grace true\n"
     );
 }
+
+#[test]
+fn ffi_string_arrays_marshal_values_and_preserve_ownership() {
+    let target = morrow_native::host_target();
+    let Some(compiler) = morrow_native::find_compiler(&target, None) else {
+        return;
+    };
+    let architecture = match target.architecture {
+        "x86" | "i686" => "x86",
+        other => other,
+    };
+    let platform = match target.os {
+        "windows" => format!("windows-{architecture}-mingw"),
+        other => format!("{other}-{architecture}"),
+    };
+    let root = temp_root("ffi-string-arrays");
+    let library = root.join("lib");
+    let headers = library.join("headers");
+    let native = library.join("native").join(&platform);
+    write(
+        &library.join("morrow.toml"),
+        "[package]\nname = \"ffi_test\"\nversion = \"0.1.0\"\nkind = \"native-library\"\n",
+    );
+    write(
+        &headers.join("ffi_test.h"),
+        r#"#ifndef FFI_TEST_H
+#define FFI_TEST_H
+#include <stdbool.h>
+typedef struct FilePathList {
+    unsigned int count;
+    char **paths;
+} FilePathList;
+const char *EchoText(const char *text);
+FilePathList LoadDirectoryFiles(const char *dirPath);
+FilePathList LoadEmptyFiles(void);
+void UnloadDirectoryFiles(FilePathList files);
+FilePathList LoadDroppedFiles(void);
+void UnloadDroppedFiles(FilePathList files);
+char **LoadTextLines(const char *text, int *count);
+void UnloadTextLines(char **text, int lineCount);
+char *TextJoin(char **textList, int count, const char *delimiter);
+const char *FfiStats(void);
+#endif
+"#,
+    );
+    let c_source = root.join("ffi_test.c");
+    write(
+        &c_source,
+        r#"#include "ffi_test.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static int live_files = 0;
+static int live_lines = 0;
+static char *dup_text(const char *s) {
+    size_t n = strlen(s) + 1;
+    char *p = (char *)malloc(n);
+    if (p) memcpy(p, s, n);
+    return p;
+}
+const char *EchoText(const char *text) { return text; }
+static FilePathList make_files(const char *a, const char *b) {
+    FilePathList files;
+    files.count = 2;
+    files.paths = (char **)malloc(2 * sizeof(char *));
+    files.paths[0] = dup_text(a);
+    files.paths[1] = dup_text(b);
+    live_files++;
+    return files;
+}
+FilePathList LoadDirectoryFiles(const char *dirPath) {
+    (void)dirPath;
+    return make_files("alpha.txt", "beta.txt");
+}
+FilePathList LoadEmptyFiles(void) {
+    FilePathList files;
+    files.count = 0;
+    files.paths = NULL;
+    live_files++;
+    return files;
+}
+void UnloadDirectoryFiles(FilePathList files) {
+    for (unsigned int i = 0; i < files.count; i++) free(files.paths[i]);
+    free(files.paths);
+    live_files--;
+}
+FilePathList LoadDroppedFiles(void) { return make_files("drop1.txt", "drop2.txt"); }
+void UnloadDroppedFiles(FilePathList files) { UnloadDirectoryFiles(files); }
+char **LoadTextLines(const char *text, int *count) {
+    (void)text;
+    *count = 2;
+    char **lines = (char **)malloc(2 * sizeof(char *));
+    lines[0] = dup_text("one");
+    lines[1] = dup_text("two");
+    live_lines++;
+    return lines;
+}
+void UnloadTextLines(char **text, int lineCount) {
+    for (int i = 0; i < lineCount; i++) free(text[i]);
+    free(text);
+    live_lines--;
+}
+char *TextJoin(char **textList, int count, const char *delimiter) {
+    size_t total = 1;
+    for (int i = 0; i < count; i++) {
+        total += strlen(textList[i]) + (i ? strlen(delimiter) : 0);
+    }
+    char *out = (char *)malloc(total);
+    out[0] = '\0';
+    for (int i = 0; i < count; i++) {
+        if (i) strcat(out, delimiter);
+        strcat(out, textList[i]);
+    }
+    return out;
+}
+const char *FfiStats(void) {
+    static char buffer[64];
+    snprintf(buffer, sizeof buffer, "files=%d lines=%d", live_files, live_lines);
+    return buffer;
+}
+"#,
+    );
+    let object = root.join("ffi_test.o");
+    std::fs::create_dir_all(&native).unwrap();
+    let archive = native.join("libffi_test.a");
+    let compiled = compiler
+        .command()
+        .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-c", "-I"])
+        .arg(&headers)
+        .arg(&c_source)
+        .arg("-o")
+        .arg(&object)
+        .output()
+        .expect("compile C fixture");
+    assert!(
+        compiled.status.success(),
+        "fixture compile failed: {}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let archived = Command::new("ar")
+        .args(["rcs"])
+        .arg(&archive)
+        .arg(&object)
+        .output()
+        .expect("create static library");
+    assert!(
+        archived.status.success(),
+        "fixture archive failed: {}",
+        String::from_utf8_lossy(&archived.stderr)
+    );
+    write(
+        &root.join("morrow.toml"),
+        "[package]\nname = \"ffitest\"\nversion = \"0.1.0\"\nkind = \"application\"\n\n[dependencies]\nffi_test = { path = \"lib\" }\n",
+    );
+    write(
+        &root.join("src/main.morrow"),
+        r#"use ffi_test
+
+fn main() {
+    print(EchoText("hello"))
+    let joined = TextJoin(["a", "b", "c"], 3, "-")
+    print(joined)
+    let empty: List<Text> = []
+    print(TextJoin(empty, 0, ","))
+    let files = LoadDirectoryFiles(".")
+    print(files.count)
+    print(files.paths.len())
+    print(files.paths[0])
+    print(files.paths[1])
+    UnloadDirectoryFiles(files)
+    let none = LoadEmptyFiles()
+    print(none.count)
+    print(none.paths.len())
+    UnloadDirectoryFiles(none)
+    let dropped = LoadDroppedFiles()
+    print(dropped.paths[0])
+    UnloadDroppedFiles(dropped)
+    var count: List<Int> = [0]
+    let lines = LoadTextLines("x", count)
+    print(count[0])
+    print(lines.len())
+    print(lines[0])
+    UnloadTextLines(lines, count[0])
+    print(FfiStats())
+}
+"#,
+    );
+    let c_path = root.join("generated.c");
+    let executable = root.join("app");
+    let built = morrow(
+        &root,
+        &[
+            "build",
+            "--native",
+            "--emit-c",
+            c_path.to_str().unwrap(),
+            "-o",
+            executable.to_str().unwrap(),
+            "src/main.morrow",
+        ],
+    );
+    assert!(
+        built.status.success(),
+        "native build failed: {}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let strict = compiler
+        .command()
+        .args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wno-unused-function",
+            "-I",
+        ])
+        .arg(&headers)
+        .arg("-c")
+        .arg(&c_path)
+        .arg("-o")
+        .arg(root.join("generated.o"))
+        .output()
+        .expect("strict compile of generated C");
+    assert!(
+        strict.status.success(),
+        "generated C warnings or errors: {}",
+        String::from_utf8_lossy(&strict.stderr)
+    );
+    let executed = Command::new(&executable).output().expect("run native app");
+    assert!(
+        executed.status.success(),
+        "app failed: {}",
+        String::from_utf8_lossy(&executed.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&executed.stdout),
+        "hello\na-b-c\n\n2\n2\nalpha.txt\nbeta.txt\n0\n0\ndrop1.txt\n2\n2\none\nfiles=0 lines=0\n"
+    );
+}

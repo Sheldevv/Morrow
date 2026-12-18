@@ -25,6 +25,10 @@ pub enum CType {
     Float,
     Bool,
     Text,
+    /// A C string array (`char **`) or a Morrow `List<Text>` at the FFI boundary.
+    TextList,
+    /// A C integer pointer/array (`int *`) or a Morrow `List<Int>` at the FFI boundary.
+    IntList,
     Unit,
     Struct(usize),
 }
@@ -496,6 +500,8 @@ impl<'a> Codegen<'a> {
             CType::Float => "double".into(),
             CType::Bool => "bool".into(),
             CType::Text => "MStr *".into(),
+            CType::TextList => "MStrList".into(),
+            CType::IntList => "MIntList".into(),
             CType::Unit => "void".into(),
             CType::Struct(index) => self.structs[index].c_name.clone(),
         }
@@ -514,26 +520,66 @@ impl<'a> Codegen<'a> {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        let args = signature
-            .params
-            .iter()
-            .enumerate()
-            .map(|(index, ty)| self.morrow_to_c(&format!("p{index}"), *ty))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let call = format!("{}({args})", wrapper.symbol);
-        let body = match signature.ret {
-            CType::Unit => format!("    {call};\n"),
-            CType::Int | CType::Float | CType::Bool => format!("    return {call};\n"),
-            CType::Text => format!("    return m_ffi_text({call});\n"),
-            CType::Struct(index) => {
-                let c_type = self.structs[index].name.clone();
-                format!(
-                    "    {c_type} mffi_result = {call};\n    return {};\n",
-                    self.c_to_morrow("mffi_result", signature.ret)
-                )
+        let mut setup = String::new();
+        let mut cleanup: Vec<String> = Vec::new();
+        let mut temps = 0usize;
+        let mut args = Vec::new();
+        for (index, ty) in signature.params.iter().enumerate() {
+            let code = self.ffi_to_c(
+                &format!("p{index}"),
+                *ty,
+                &mut temps,
+                &mut setup,
+                &mut cleanup,
+            );
+            args.push(code);
+        }
+        let call = format!("{}({})", wrapper.symbol, args.join(", "));
+        let mut body = setup;
+        match signature.ret {
+            CType::Unit => {
+                body.push_str(&format!("    {call};\n"));
+                for line in &cleanup {
+                    body.push_str(line);
+                    body.push('\n');
+                }
             }
-        };
+            ret => {
+                let c_type = match ret {
+                    CType::Text => "const char *".to_string(),
+                    CType::TextList => "char **".to_string(),
+                    CType::IntList => "int *".to_string(),
+                    CType::Struct(index) => self.structs[index].name.clone(),
+                    _ => self.c_type_name(ret),
+                };
+                body.push_str(&format!("    {c_type} mffi_result = {call};\n"));
+                for line in &cleanup {
+                    body.push_str(line);
+                    body.push('\n');
+                }
+                let converted = match ret {
+                    CType::Int | CType::Float | CType::Bool => "mffi_result".to_string(),
+                    CType::Text => "m_ffi_text(mffi_result)".to_string(),
+                    CType::TextList => {
+                        let count = signature
+                            .params
+                            .iter()
+                            .rposition(|ty| *ty == CType::IntList)
+                            .map(|index| {
+                                format!("(p{index}.len ? (size_t)p{index}.items[0] : 0)")
+                            });
+                        match count {
+                            Some(count) => format!("m_ffi_text_list(mffi_result, {count})"),
+                            None => "m_ffi_text_list_scan(mffi_result)".to_string(),
+                        }
+                    }
+                    CType::IntList => "m_ffi_int_list_scan(mffi_result)".to_string(),
+                    CType::Struct(_) => self.c_to_morrow("mffi_result", ret),
+                    CType::Unit => unreachable!(),
+                };
+                body.push_str(&format!("    return {converted};\n"));
+            }
+        }
         format!(
             "static {} {}({params}) {{\n{body}}}\n",
             self.c_type_name(signature.ret),
@@ -542,9 +588,36 @@ impl<'a> Codegen<'a> {
     }
 
     /// Convert a Morrow-side value into the C representation a C header expects.
-    fn morrow_to_c(&self, expr: &str, ty: CType) -> String {
+    /// Temporary buffers allocated for the call are declared in `setup` and
+    /// released in `cleanup` after the native call returns.
+    fn ffi_to_c(
+        &self,
+        expr: &str,
+        ty: CType,
+        temps: &mut usize,
+        setup: &mut String,
+        cleanup: &mut Vec<String>,
+    ) -> String {
         match ty {
             CType::Text => format!("({expr})->data"),
+            CType::TextList => {
+                let name = format!("mffi_t{temps}");
+                *temps += 1;
+                setup.push_str(&format!(
+                    "    char **{name} = m_ffi_text_list_to_c({expr});\n"
+                ));
+                cleanup.push(format!("    m_ffi_text_list_free({name}, {expr});"));
+                name
+            }
+            CType::IntList => {
+                let name = format!("mffi_t{temps}");
+                *temps += 1;
+                setup.push_str(&format!(
+                    "    int *{name} = m_ffi_int_list_to_c({expr});\n"
+                ));
+                cleanup.push(format!("    m_ffi_int_list_sync_free({name}, {expr});"));
+                name
+            }
             CType::Struct(index) => {
                 let def = &self.structs[index];
                 let fields = def
@@ -554,7 +627,13 @@ impl<'a> Codegen<'a> {
                         format!(
                             ".{} = {}",
                             c_field_name(name),
-                            self.morrow_to_c(&format!("({expr}).{name}"), *field_ty)
+                            self.ffi_to_c(
+                                &format!("({expr}).{name}"),
+                                *field_ty,
+                                temps,
+                                setup,
+                                cleanup
+                            )
                         )
                     })
                     .collect::<Vec<_>>()
@@ -565,23 +644,66 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    fn struct_text_list_count(
+        &self,
+        expr: &str,
+        index: usize,
+        field_name: &str,
+    ) -> Option<String> {
+        let lower = field_name.to_ascii_lowercase();
+        self.structs[index]
+            .fields
+            .iter()
+            .find(|(name, ty)| {
+                if *ty != CType::Int || name == field_name {
+                    return false;
+                }
+                let name = name.to_ascii_lowercase();
+                name == "count"
+                    || name == "len"
+                    || name == "length"
+                    || name == "size"
+                    || name == format!("{lower}count")
+                    || name == format!("{lower}_count")
+                    || name == format!("{lower}len")
+                    || name == format!("{lower}_len")
+                    || name == format!("{lower}size")
+                    || name == format!("{lower}_size")
+            })
+            .map(|(name, _)| format!("({expr}).{}", c_field_name(name)))
+    }
+
     /// Convert a value returned from C into the Morrow-side representation.
     fn c_to_morrow(&self, expr: &str, ty: CType) -> String {
         match ty {
             CType::Text => format!("m_ffi_text({expr})"),
+            CType::TextList => format!("m_ffi_text_list_scan({expr})"),
+            CType::IntList => format!("m_ffi_int_list_scan({expr})"),
             CType::Struct(index) => {
                 let def = &self.structs[index];
                 let fields = def
                     .fields
                     .iter()
                     .map(|(name, field_ty)| {
-                        format!(
-                            ".{name} = {}",
-                            self.c_to_morrow(
-                                &format!("({expr}).{}", c_field_name(name)),
-                                *field_ty
+                        if *field_ty == CType::TextList {
+                            let field_expr = format!("({expr}).{}", c_field_name(name));
+                            let converted = match self.struct_text_list_count(expr, index, name)
+                            {
+                                Some(count) => {
+                                    format!("m_ffi_text_list({field_expr}, (size_t)({count}))")
+                                }
+                                None => format!("m_ffi_text_list_scan({field_expr})"),
+                            };
+                            format!(".{name} = {converted}")
+                        } else {
+                            format!(
+                                ".{name} = {}",
+                                self.c_to_morrow(
+                                    &format!("({expr}).{}", c_field_name(name)),
+                                    *field_ty
+                                )
                             )
-                        )
+                        }
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
@@ -1041,6 +1163,15 @@ impl<'a> Codegen<'a> {
                     None => Err(self.unsupported("an empty type path", ty.span)),
                 }
             }
+            TypeKind::Path { path, args }
+                if path.last().is_some_and(|name| name == "List") && args.len() == 1 =>
+            {
+                match self.resolve_type_in(module, &args[0])? {
+                    CType::Text => Ok(CType::TextList),
+                    CType::Int => Ok(CType::IntList),
+                    _ => Err(self.unsupported("this list element type in the native backend", ty.span)),
+                }
+            }
             TypeKind::Read(inner) | TypeKind::Write(inner) => self
                 .resolve_type_in(module, inner)
                 .map_err(|_| self.unsupported("view types in the native backend", ty.span)),
@@ -1218,11 +1349,17 @@ impl<'a> Codegen<'a> {
                         ))
                     }
                 };
-                let value_code = self.expr(value)?;
-                let value_ty = self.ty(value)?;
-                let ty = match ty {
-                    Some(ty) => {
-                        let declared = self.resolve_type(ty)?;
+                let declared = match ty {
+                    Some(ty) => Some(self.resolve_type(ty)?),
+                    None => None,
+                };
+                let value_code = self.expr_expected(value, declared)?;
+                let value_ty = match (declared, &value.kind) {
+                    (Some(declared), ExprKind::Array(_)) => declared,
+                    _ => self.ty(value)?,
+                };
+                let ty = match declared {
+                    Some(declared) => {
                         if declared != value_ty {
                             return Err(self.unsupported(
                                 "an implicit numeric or type conversion in the native backend",
@@ -1250,11 +1387,18 @@ impl<'a> Codegen<'a> {
                 value,
                 name_span,
             } => {
-                let ty = match ty {
-                    Some(ty) => {
-                        let declared = self.resolve_type(ty)?;
+                let declared = match ty {
+                    Some(ty) => Some(self.resolve_type(ty)?),
+                    None => None,
+                };
+                let ty = match declared {
+                    Some(declared) => {
                         if let Some(value) = value {
-                            if declared != self.ty(value)? {
+                            let value_ty = match &value.kind {
+                                ExprKind::Array(_) => declared,
+                                _ => self.ty(value)?,
+                            };
+                            if declared != value_ty {
                                 return Err(self.unsupported(
                                     "an implicit numeric or type conversion in the native backend",
                                     value.span,
@@ -1277,7 +1421,7 @@ impl<'a> Codegen<'a> {
                     return Err(self.unsupported("a `Unit` variable", *name_span));
                 }
                 let initial = match value {
-                    Some(value) => self.expr(value)?,
+                    Some(value) => self.expr_expected(value, Some(ty))?,
                     None => self.default_value(ty),
                 };
                 let c_name = self.bind(name, ty);
@@ -1648,7 +1792,8 @@ impl<'a> Codegen<'a> {
             ExprKind::Char(_) | ExprKind::Bytes(_) => {
                 Err(self.unsupported("`Char` and `Bytes` in the native backend", expr.span))
             }
-            ExprKind::Tuple(_) | ExprKind::Array(_) | ExprKind::MapLit(_) => Err(self.unsupported(
+            ExprKind::Array(items) => self.emit_array(items, None, expr.span),
+            ExprKind::Tuple(_) | ExprKind::MapLit(_) => Err(self.unsupported(
                 "collection and record literals in the native backend",
                 expr.span,
             )),
@@ -1658,8 +1803,16 @@ impl<'a> Codegen<'a> {
                 Err(self.unsupported("enum construction in the native backend", expr.span))
             }
             ExprKind::StructLit { fields, .. } => self.struct_literal(fields, None, expr.span),
-            ExprKind::Index { .. } => {
-                Err(self.unsupported("index access in the native backend", expr.span))
+            ExprKind::Index { base, index } => {
+                let base_code = self.expr(base)?;
+                let index_code = self.expr(index)?;
+                match self.ty(base)? {
+                    CType::TextList => {
+                        Ok(format!("m_text_list_get({base_code}, {index_code})"))
+                    }
+                    CType::IntList => Ok(format!("m_int_list_get({base_code}, {index_code})")),
+                    _ => Err(self.unsupported("index access in the native backend", expr.span)),
+                }
             }
             ExprKind::Field { base, name } => {
                 if let ExprKind::Path(path) = &base.kind {
@@ -1697,9 +1850,11 @@ impl<'a> Codegen<'a> {
             ExprKind::GenericCall { .. } => {
                 Err(self.unsupported("generic calls in the native backend", expr.span))
             }
-            ExprKind::MethodCall { .. } => {
-                Err(self.unsupported("method calls in the native backend", expr.span))
-            }
+            ExprKind::MethodCall {
+                receiver,
+                name,
+                args,
+            } => self.method_call(receiver, name, args, expr.span),
             ExprKind::Unary { op, expr: inner } => {
                 let code = self.expr(inner)?;
                 let ty = self.ty(inner)?;
@@ -1760,6 +1915,111 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    fn expr_expected(&mut self, expr: &Expr, expected: Option<CType>) -> Cg<String> {
+        if let ExprKind::Array(items) = &expr.kind {
+            return self.emit_array(items, expected, expr.span);
+        }
+        self.expr(expr)
+    }
+
+    fn emit_array(
+        &mut self,
+        items: &[Expr],
+        expected: Option<CType>,
+        span: Span,
+    ) -> Cg<String> {
+        let ty = match expected {
+            Some(CType::TextList) => CType::TextList,
+            Some(CType::IntList) => CType::IntList,
+            _ => {
+                if items.is_empty() {
+                    return Err(self.unsupported(
+                        "an empty collection without a type annotation in the native backend",
+                        span,
+                    ));
+                }
+                let first = self.ty(&items[0])?;
+                if first == CType::Text {
+                    CType::TextList
+                } else if first == CType::Int {
+                    CType::IntList
+                } else {
+                    return Err(self.unsupported(
+                        "this collection element type in the native backend",
+                        items[0].span,
+                    ));
+                }
+            }
+        };
+        match ty {
+            CType::TextList => {
+                let mut codes = Vec::new();
+                for item in items {
+                    if self.ty(item)? != CType::Text {
+                        return Err(self.unsupported(
+                            "a non-text element in a native string list",
+                            item.span,
+                        ));
+                    }
+                    codes.push(self.expr(item)?);
+                }
+                if codes.is_empty() {
+                    Ok("m_text_list(0, NULL)".into())
+                } else {
+                    Ok(format!(
+                        "m_text_list({}, (MStr *[]){{{}}})",
+                        codes.len(),
+                        codes.join(", ")
+                    ))
+                }
+            }
+            CType::IntList => {
+                let mut codes = Vec::new();
+                for item in items {
+                    if self.ty(item)? != CType::Int {
+                        return Err(self.unsupported(
+                            "a non-integer element in a native integer list",
+                            item.span,
+                        ));
+                    }
+                    codes.push(self.expr(item)?);
+                }
+                if codes.is_empty() {
+                    Ok("m_int_list(0, NULL)".into())
+                } else {
+                    Ok(format!(
+                        "m_int_list({}, (int64_t[]){{{}}})",
+                        codes.len(),
+                        codes.join(", ")
+                    ))
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn method_call(
+        &mut self,
+        receiver: &Expr,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> Cg<String> {
+        if !args.is_empty() {
+            return Err(self.unsupported("method calls with arguments in the native backend", span));
+        }
+        let code = self.expr(receiver)?;
+        match (self.ty(receiver)?, name) {
+            (CType::TextList, "len") | (CType::IntList, "len") => {
+                Ok(format!("((int64_t)({code}).len)"))
+            }
+            (CType::TextList, "isEmpty") | (CType::IntList, "isEmpty") => {
+                Ok(format!("(({code}).len == 0)"))
+            }
+            _ => Err(self.unsupported("method calls in the native backend", span)),
+        }
+    }
+
     fn emit_text(&mut self, parts: &[TextPart]) -> Cg<String> {
         let mut code = "m_text(\"\")".to_string();
         for part in parts {
@@ -1781,7 +2041,10 @@ impl<'a> Codegen<'a> {
                         CType::Int => format!("m_text_of_int({value})"),
                         CType::Float => format!("m_text_of_float({value})"),
                         CType::Bool => format!("m_text_of_bool({value})"),
-                        CType::Unit | CType::Struct(_) => {
+                        CType::Unit
+                        | CType::Struct(_)
+                        | CType::TextList
+                        | CType::IntList => {
                             return Err(self.unsupported("interpolating this value", expr.span))
                         }
                     }
@@ -1866,6 +2129,9 @@ impl<'a> Codegen<'a> {
         }
         if let ExprKind::StructLit { fields, .. } = &expr.kind {
             return self.struct_literal(fields, expected, expr.span);
+        }
+        if let ExprKind::Array(items) = &expr.kind {
+            return self.emit_array(items, expected, expr.span);
         }
         self.expr(expr)
     }
@@ -1972,8 +2238,11 @@ impl<'a> Codegen<'a> {
                     self.unsupported("named arguments in the native backend", arg.value.span)
                 );
             }
-            let code = self.expr(&arg.value)?;
-            let actual = self.ty(&arg.value)?;
+            let code = self.expr_expected(&arg.value, Some(*expected))?;
+            let actual = match (&arg.value.kind, expected) {
+                (ExprKind::Array(_), CType::TextList | CType::IntList) => *expected,
+                _ => self.ty(&arg.value)?,
+            };
             if actual != *expected {
                 return Err(Diagnostic::error(
                     "N001",
@@ -1993,7 +2262,7 @@ impl<'a> Codegen<'a> {
             CType::Int => format!("m_text_of_int({code})"),
             CType::Float => format!("m_text_of_float({code})"),
             CType::Bool => format!("m_text_of_bool({code})"),
-            CType::Unit | CType::Struct(_) => {
+            CType::Unit | CType::Struct(_) | CType::TextList | CType::IntList => {
                 return Err(self.unsupported("this value as text", expr.span))
             }
         })
@@ -2098,6 +2367,17 @@ impl<'a> Codegen<'a> {
                 None
             }
             ExprKind::StructLit { .. } => None,
+            ExprKind::Array(items) => {
+                if let Some(first) = items.first() {
+                    match self.ty(first) {
+                        Ok(CType::Text) => Some(CType::TextList),
+                        Ok(CType::Int) => Some(CType::IntList),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            }
             ExprKind::Call { callee, .. } => match callee_path(callee) {
                 Some(path) if path.len() == 1 => match path[0].as_str() {
                     "print" | "eprintln" | "panic" | "assert" => Some(CType::Unit),
@@ -2132,6 +2412,11 @@ impl<'a> Codegen<'a> {
             Some(Ty::Float) => Ok(CType::Float),
             Some(Ty::Bool) => Ok(CType::Bool),
             Some(Ty::Text) => Ok(CType::Text),
+            Some(Ty::List(inner)) => match inner.as_ref() {
+                Ty::Text => Ok(CType::TextList),
+                Ty::Int => Ok(CType::IntList),
+                _ => Err(self.unsupported("this collection type in the native backend", expr.span)),
+            },
             Some(Ty::Unit) => Ok(CType::Unit),
             Some(Ty::Named(name)) => {
                 let path: Vec<String> = name.split('.').map(str::to_string).collect();
@@ -2159,6 +2444,8 @@ impl<'a> Codegen<'a> {
             CType::Float => "0.0".into(),
             CType::Bool => "false".into(),
             CType::Text => "m_text(\"\")".into(),
+            CType::TextList => "m_text_list(0, NULL)".into(),
+            CType::IntList => "m_int_list(0, NULL)".into(),
             CType::Unit => "0".into(),
             CType::Struct(index) => format!("({}){{0}}", self.c_type_name(CType::Struct(index))),
         }
@@ -2372,6 +2659,123 @@ static MStr *m_text(const char *literal) {
 static MStr *m_ffi_text(const char *text) {
     if (!text) return m_text("");
     return m_text_n(text, strlen(text));
+}
+
+typedef struct MStrList {
+    size_t len;
+    MStr **items;
+    /* Original C array when this value came from C; NULL for a Morrow list. */
+    char **native;
+} MStrList;
+
+typedef struct MIntList {
+    size_t len;
+    int64_t *items;
+} MIntList;
+
+static void m_panic(MStr *message);
+
+static MStrList m_text_list(size_t len, MStr **items) {
+    MStrList list;
+    list.len = len;
+    list.native = NULL;
+    list.items = NULL;
+    if (len) {
+        list.items = (MStr **)malloc(len * sizeof(MStr *));
+        if (!list.items) { fputs("morrow: out of memory\n", stderr); exit(1); }
+        memcpy(list.items, items, len * sizeof(MStr *));
+    }
+    return list;
+}
+
+static MStrList m_ffi_text_list(char **native, size_t len) {
+    MStrList list;
+    list.len = len;
+    list.native = native;
+    list.items = NULL;
+    if (len) {
+        list.items = (MStr **)malloc(len * sizeof(MStr *));
+        if (!list.items) { fputs("morrow: out of memory\n", stderr); exit(1); }
+        for (size_t i = 0; i < len; i++) {
+            list.items[i] = m_ffi_text(native ? native[i] : NULL);
+        }
+    }
+    return list;
+}
+
+static MStrList m_ffi_text_list_scan(char **native) {
+    size_t len = 0;
+    if (native) {
+        while (native[len]) len++;
+    }
+    return m_ffi_text_list(native, len);
+}
+
+static char **m_ffi_text_list_to_c(MStrList list) {
+    if (list.native) return list.native;
+    if (!list.len) return NULL;
+    char **out = (char **)malloc(list.len * sizeof(char *));
+    if (!out) { fputs("morrow: out of memory\n", stderr); exit(1); }
+    for (size_t i = 0; i < list.len; i++) {
+        out[i] = list.items[i] ? list.items[i]->data : NULL;
+    }
+    return out;
+}
+
+static void m_ffi_text_list_free(char **out, MStrList list) {
+    if (out && out != list.native) free(out);
+}
+
+static MIntList m_int_list(size_t len, int64_t *items) {
+    MIntList list;
+    list.len = len;
+    list.items = NULL;
+    if (len) {
+        list.items = (int64_t *)malloc(len * sizeof(int64_t));
+        if (!list.items) { fputs("morrow: out of memory\n", stderr); exit(1); }
+        memcpy(list.items, items, len * sizeof(int64_t));
+    }
+    return list;
+}
+
+static MIntList m_ffi_int_list_scan(int *native) {
+    size_t len = 0;
+    if (native) {
+        while (native[len]) len++;
+    }
+    MIntList list;
+    list.len = len;
+    list.items = NULL;
+    if (len) {
+        list.items = (int64_t *)malloc(len * sizeof(int64_t));
+        if (!list.items) { fputs("morrow: out of memory\n", stderr); exit(1); }
+        for (size_t i = 0; i < len; i++) list.items[i] = (int64_t)native[i];
+    }
+    return list;
+}
+
+static int *m_ffi_int_list_to_c(MIntList list) {
+    if (!list.len) return NULL;
+    int *out = (int *)malloc(list.len * sizeof(int));
+    if (!out) { fputs("morrow: out of memory\n", stderr); exit(1); }
+    for (size_t i = 0; i < list.len; i++) out[i] = (int)list.items[i];
+    return out;
+}
+
+static void m_ffi_int_list_sync_free(int *out, MIntList list) {
+    if (!out) return;
+    for (size_t i = 0; i < list.len; i++) list.items[i] = (int64_t)out[i];
+    free(out);
+}
+
+static MStr *m_text_list_get(MStrList list, int64_t index) {
+    if (index < 0 || (size_t)index >= list.len) m_panic(m_text("list index out of bounds"));
+    return list.items[index];
+}
+
+static int64_t m_int_list_get(MIntList list, int64_t index) {
+    if (index < 0 || (size_t)index >= list.len) m_panic(m_text("list index out of bounds"));
+    return list.items[index];
 }
 
 static MStr *m_concat(MStr *left, MStr *right) {

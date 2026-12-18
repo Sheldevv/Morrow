@@ -110,6 +110,17 @@
 - Small built-in methods used by the examples: `Text.lines()`,
   `Text.bytes()`, `Float.sqrt()`, `Float.abs()`, `List.first()`,
   `List.last()` and `List.retain(predicate)`.
+- **Native C FFI string arrays (18 December 2026 update)**: C headers now map
+  `char **` and `const char **` to `List<Text>` instead of a single `Text`.
+  Native wrappers convert Morrow string lists to temporary `char **` arrays
+  for calls and release those buffers after the call. Native returns and
+  struct fields keep the original C pointer, copy strings into Morrow values
+  and pass the original pointer back to cleanup functions such as
+  `UnloadDirectoryFiles`, `UnloadDroppedFiles` and `UnloadTextLines`. Counts
+  come from struct count fields or `int *` output parameters. This fixes
+  `FilePathList` and `TextJoin` marshalling in Raylib; new tests cover single
+  strings, list arguments, array returns, struct conversion, empty arrays and
+  ownership cleanup.
 - A separate beginner **Learn** area on the website (`#/learn`, `learn/*.md`)
   with nine short lessons that start from zero programming knowledge. Learn has
   its own sidebar, search and version selector. Docs remains the deeper

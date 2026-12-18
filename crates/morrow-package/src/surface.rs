@@ -841,6 +841,8 @@ fn map_tokens(
             } else {
                 "Int".to_string()
             }
+        } else if stars >= 2 || (stars >= 1 && array) {
+            "List<Text>".to_string()
         } else if stars > 0 || array {
             "Text".to_string()
         } else {
@@ -893,6 +895,7 @@ fn map_tokens(
         return base;
     }
     if base == "Text"
+        || base == "List<Text>"
         || base == "List<Int>"
         || base == "Char"
         || base == "Int" && stars == 0 && array
@@ -2298,6 +2301,61 @@ RLAPI int Sum(int count, ...);
     }
 
     #[test]
+    fn c_string_arrays_are_lists_of_text_not_single_text() {
+        let header = r#"
+typedef struct FilePathList {
+    unsigned int count;
+    char **paths;
+} FilePathList;
+
+const char *EchoText(const char *text);
+FilePathList LoadDirectoryFiles(const char *dirPath);
+void UnloadDirectoryFiles(FilePathList files);
+char **LoadTextLines(const char *text, int *count);
+void UnloadTextLines(char **text, int lineCount);
+char *TextJoin(char **textList, int count, const char *delimiter);
+"#;
+        let source = c_headers_source(&[header.to_string()], &HashSet::new());
+        assert!(
+            source.contains("pub type FilePathList = { count: Int, paths: List<Text> }"),
+            "{source}"
+        );
+        assert!(
+            source.contains("pub fn EchoText(text: Text) -> Text"),
+            "{source}"
+        );
+        assert!(
+            source.contains("pub fn LoadDirectoryFiles(dirPath: Text) -> FilePathList"),
+            "{source}"
+        );
+        assert!(
+            source.contains("pub fn UnloadDirectoryFiles(files: FilePathList)"),
+            "{source}"
+        );
+        assert!(
+            source.contains("pub fn LoadTextLines(text: Text, count: List<Int>) -> List<Text>"),
+            "{source}"
+        );
+        assert!(
+            source.contains("pub fn UnloadTextLines(text: List<Text>, lineCount: Int)"),
+            "{source}"
+        );
+        assert!(
+            source.contains("pub fn TextJoin(textList: List<Text>, count: Int, delimiter: Text) -> Text"),
+            "{source}"
+        );
+        let parsed = morrow_syntax::parse_program(&source);
+        assert!(
+            !parsed
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.is_error()),
+            "{:?}",
+            parsed.diagnostics
+        );
+    }
+
+    #[test]
     fn mh_header_wins_over_c_header() {
         let c = r#"
 typedef struct Vector2 { float x; float y; } Vector2;
@@ -2344,6 +2402,15 @@ RLAPI void Vector2Zero(Vector2 *v); // Zero a vector
             "pub const LIGHTGRAY: Color = { r: 200, g: 200, b: 200, a: 255 }",
             "pub type Vector2 = { x: Float, y: Float }",
             "pub fn Vector2Add(v1: Vector2, v2: Vector2) -> Vector2",
+            "pub type FilePathList = { count: Int, paths: List<Text> }",
+            "pub fn LoadDirectoryFiles(dirPath: Text) -> FilePathList",
+            "pub fn UnloadDirectoryFiles(files: FilePathList)",
+            "pub fn LoadDroppedFiles() -> FilePathList",
+            "pub fn UnloadDroppedFiles(files: FilePathList)",
+            "pub fn LoadTextLines(text: Text, count: List<Int>) -> List<Text>",
+            "pub fn UnloadTextLines(text: List<Text>, lineCount: Int)",
+            "pub fn TextJoin(textList: List<Text>, count: Int, delimiter: Text) -> Text",
+            "pub fn TextSplit(text: Text, delimiter: Char, count: List<Int>) -> List<Text>",
         ] {
             assert!(surface.source.contains(expected), "missing `{expected}`");
         }

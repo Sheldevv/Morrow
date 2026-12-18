@@ -309,7 +309,7 @@ mod tests {
     #[test]
     fn refuses_collections_with_a_clear_code() {
         let (program, types) =
-            checked("fn main() {\n    let xs = [1, 2]\n    print(xs.len())\n}\n");
+            checked("fn main() {\n    let xs = [1.5, 2.5]\n    print(xs.len())\n}\n");
         let error = generate_c(&program, &types).expect_err("refused");
         match error {
             NativeError::Diagnostics(diagnostics) => {
