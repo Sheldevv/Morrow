@@ -21,6 +21,7 @@ use morrow_diagnostics::Diagnostic;
 use morrow_semantics::Ty;
 use morrow_syntax::Program;
 
+pub use codegen::{NativeLibrary, NativeModule};
 pub use target::{find_compiler, host_target, resolve, OptLevel, Target};
 
 #[derive(Clone, Debug)]
@@ -69,13 +70,35 @@ pub fn generate_c(program: &Program, types: &HashMap<usize, Ty>) -> Result<Strin
     codegen::generate(program, types).map_err(NativeError::Diagnostics)
 }
 
+/// Generate C source with imported library modules available through `use`.
+pub fn generate_c_with_modules(
+    program: &Program,
+    types: &HashMap<usize, Ty>,
+    modules: &[NativeModule],
+    libraries: &[NativeLibrary],
+) -> Result<String, NativeError> {
+    codegen::generate_with_modules(program, types, modules, libraries)
+        .map_err(NativeError::Diagnostics)
+}
+
 /// Compile a checked program to a native executable.
 pub fn build(
     program: &Program,
     types: &HashMap<usize, Ty>,
     options: &BuildOptions,
 ) -> Result<BuildReport, NativeError> {
-    let source = generate_c(program, types)?;
+    build_with_modules(program, types, options, &[], &[])
+}
+
+/// Compile a checked program with library modules and C libraries.
+pub fn build_with_modules(
+    program: &Program,
+    types: &HashMap<usize, Ty>,
+    options: &BuildOptions,
+    modules: &[NativeModule],
+    libraries: &[NativeLibrary],
+) -> Result<BuildReport, NativeError> {
+    let source = generate_c_with_modules(program, types, modules, libraries)?;
     let compiler = find_compiler(&options.target, options.cc.as_deref()).ok_or_else(|| {
         NativeError::Toolchain(format!(
             "no C compiler found for target `{}`. Install `{}-gcc`, set {}, or pass --cc PATH.",
@@ -119,31 +142,134 @@ pub fn build(
         }
     }
 
+    // C headers and native libraries travel with the package. Write them to a
+    // private directory so the C compiler sees one stable include and link set.
+    let ffi_dir = std::env::temp_dir().join(format!(
+        "morrow-native-libs-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0)
+    ));
+    let mut include_dir: Option<PathBuf> = None;
+    let mut link_paths: Vec<PathBuf> = Vec::new();
+    let mut dynamic_files: Vec<(PathBuf, String)> = Vec::new();
+    let mut any_library = false;
+    let mut any_dynamic = false;
+    for library in libraries {
+        if !library.headers.is_empty() {
+            let dir = ffi_dir.join("include");
+            for (name, bytes) in &library.headers {
+                let path = dir.join(name);
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(&path, bytes);
+            }
+            include_dir = Some(dir);
+        }
+        for (name, bytes) in &library.libraries {
+            let dir = ffi_dir.join("lib");
+            let _ = std::fs::create_dir_all(&dir);
+            let path = dir.join(name);
+            let _ = std::fs::write(&path, bytes);
+            link_paths.push(path.clone());
+            if library.dynamic {
+                any_dynamic = true;
+                dynamic_files.push((path, name.clone()));
+            }
+            any_library = true;
+        }
+    }
+
     let mut command = compiler.command();
-    command
-        .arg("-std=c11")
-        .arg(options.optimize.flag())
-        .arg("-o")
-        .arg(&options.output)
-        .arg(&c_path)
-        .arg("-lm");
+    command.arg("-std=c11").arg(options.optimize.flag());
+    if let Some(dir) = &include_dir {
+        command.arg("-I").arg(dir);
+    }
+    command.arg("-o").arg(&options.output).arg(&c_path);
+    for path in &link_paths {
+        command.arg(path);
+    }
+    if any_library {
+        match options.target.os {
+            "windows" => {
+                command.arg("-lopengl32").arg("-lgdi32").arg("-lwinmm");
+            }
+            "linux" => {
+                if compiler_has_library(&compiler, "libX11.so") {
+                    command.arg("-lX11");
+                }
+                if compiler_has_library(&compiler, "libGL.so") {
+                    command.arg("-lGL");
+                }
+                command.arg("-lpthread").arg("-ldl").arg("-lrt");
+            }
+            "macos" => {
+                for framework in ["OpenGL", "Cocoa", "IOKit", "CoreVideo", "CoreFoundation"] {
+                    command.arg("-framework").arg(framework);
+                }
+            }
+            _ => {}
+        }
+    }
+    if any_dynamic {
+        if options.target.os == "linux" {
+            command.arg("-Wl,-rpath,$ORIGIN");
+        } else if options.target.os == "macos" {
+            command.arg("-Wl,-rpath,@executable_path");
+        }
+    }
+    command.arg("-lm");
     let output = command
         .output()
         .map_err(|error| NativeError::Toolchain(format!("cannot run the C compiler: {error}")))?;
     if let Some(path) = &temporary {
         let _ = std::fs::remove_file(path);
     }
+    let _ = std::fs::remove_dir_all(&ffi_dir);
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(NativeError::Toolchain(format!(
             "the C compiler failed:\n{stderr}"
         )));
     }
+    // A dynamic library must sit next to the executable to be found at run time.
+    if !dynamic_files.is_empty() {
+        let parent = options
+            .output
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let _ = &dynamic_files;
+        for library in libraries {
+            if !library.dynamic {
+                continue;
+            }
+            for (name, bytes) in &library.libraries {
+                let _ = std::fs::write(parent.join(name), bytes);
+            }
+        }
+    }
     Ok(BuildReport {
         output: options.output.clone(),
         compiler: compiler.description,
         c_source: options.emit_c.clone(),
     })
+}
+
+fn compiler_has_library(compiler: &target::Compiler, name: &str) -> bool {
+    let flag = format!("-print-file-name={name}");
+    let Ok(output) = compiler.command().arg(&flag).output() else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let found = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    !found.is_empty() && found != flag && found != name && Path::new(&found).exists()
 }
 
 /// True when the machine can build native executables for the host.

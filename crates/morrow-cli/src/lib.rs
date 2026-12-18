@@ -243,7 +243,7 @@ mod tests {
 use std::io::{Read, Seek, SeekFrom};
 
 pub use morrow_bytecode::FUSED_FOOTER_LEN;
-use morrow_bytecode::{embedded_payload, encode, Asset, Module, FUSED_MAGIC};
+use morrow_bytecode::{embedded_payload, encode, Asset, BytecodeModule, Module, FUSED_MAGIC};
 
 /// Encode a checked program as a portable bytecode image.
 pub fn bytecode_image(
@@ -254,6 +254,28 @@ pub fn bytecode_image(
     conversions: &HashMap<(usize, usize), Ty>,
     assets: Vec<Asset>,
 ) -> Result<Vec<u8>, String> {
+    bytecode_image_with_modules(
+        source_name,
+        source_len,
+        program,
+        types,
+        conversions,
+        assets,
+        Vec::new(),
+    )
+}
+
+/// Encode a checked program and its imported library modules as a portable
+/// bytecode image.
+pub fn bytecode_image_with_modules(
+    source_name: &str,
+    source_len: usize,
+    program: &Program,
+    types: &HashMap<usize, Ty>,
+    conversions: &HashMap<(usize, usize), Ty>,
+    assets: Vec<Asset>,
+    modules: Vec<BytecodeModule>,
+) -> Result<Vec<u8>, String> {
     let module = Module::new(
         source_name,
         source_len,
@@ -261,7 +283,8 @@ pub fn bytecode_image(
         types.clone(),
         conversions.clone(),
         assets,
-    );
+    )
+    .with_modules(modules);
     encode(&module).map_err(|error| error.to_string())
 }
 

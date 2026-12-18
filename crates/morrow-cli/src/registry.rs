@@ -19,6 +19,9 @@ use serde::{Deserialize, Serialize};
 pub const REGISTRY_ENV: &str = "MORROW_REGISTRY";
 pub const TOKEN_ENV: &str = "MORROW_TOKEN";
 const HTTP_TIMEOUT_SECONDS: u64 = 90;
+/// Upper bound for a registry response body. Registry archives can be large
+/// (`@morrow/raylib` is about 13 MB); ureq's default 10 MB limit rejects them.
+const MAX_RESPONSE_BYTES: u64 = 256 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Configuration and platform paths
@@ -328,6 +331,8 @@ pub fn http_request(
     let mut response = response;
     let body = response
         .body_mut()
+        .with_config()
+        .limit(MAX_RESPONSE_BYTES)
         .read_to_vec()
         .map_err(|error| format!("cannot read registry response: {error}"))?;
     Ok(HttpResponse {

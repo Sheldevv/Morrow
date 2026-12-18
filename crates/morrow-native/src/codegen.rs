@@ -13,7 +13,7 @@
 //! The generated C carries its own runtime at the top of the file. There is no
 //! Mangling: `mfn_<name>` for functions, `mv_<name>_<n>` for locals.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use morrow_diagnostics::{Diagnostic, Span};
 use morrow_semantics::Ty;
@@ -26,18 +26,34 @@ pub enum CType {
     Bool,
     Text,
     Unit,
+    Struct(usize),
 }
 
-impl CType {
-    fn c_name(self) -> &'static str {
-        match self {
-            CType::Int => "int64_t",
-            CType::Float => "double",
-            CType::Bool => "bool",
-            CType::Text => "MStr *",
-            CType::Unit => "void",
-        }
-    }
+/// One imported library module available through `use`.
+#[derive(Clone, Debug)]
+pub struct NativeModule {
+    /// Import names and aliases for this module.
+    pub names: Vec<String>,
+    pub program: Program,
+    pub types: HashMap<usize, Ty>,
+    /// Index into the `NativeLibrary` list when the module binds a C library.
+    pub library: Option<usize>,
+}
+
+/// C headers and native libraries for one package, selected for the target.
+#[derive(Clone, Debug, Default)]
+pub struct NativeLibrary {
+    pub headers: Vec<(String, Vec<u8>)>,
+    pub libraries: Vec<(String, Vec<u8>)>,
+    pub dynamic: bool,
+}
+
+#[derive(Clone, Debug)]
+struct StructDef {
+    name: String,
+    c_name: String,
+    fields: Vec<(String, CType)>,
+    valid: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -59,10 +75,38 @@ struct Local {
     ty: CType,
 }
 
+#[derive(Clone, Debug, Default)]
+struct ModuleScope {
+    names: Vec<String>,
+    structs: HashMap<String, usize>,
+    aliases: HashMap<String, CType>,
+    functions: HashMap<String, FnSig>,
+    constants: HashMap<String, ConstDef>,
+}
+
+struct PendingBody {
+    module: Option<usize>,
+    function: FnDecl,
+    signature: FnSig,
+}
+
+struct ExternalWrapper {
+    signature: FnSig,
+    symbol: String,
+}
+
 struct Codegen<'a> {
     types: &'a HashMap<usize, Ty>,
     functions: BTreeMap<String, FnSig>,
     constants: BTreeMap<String, ConstDef>,
+    aliases: HashMap<String, CType>,
+    structs: Vec<StructDef>,
+    main_structs: HashMap<String, usize>,
+    modules: Vec<ModuleScope>,
+    unqualified: Vec<String>,
+    qualified: HashMap<String, String>,
+    current_module: Option<usize>,
+    defers: Vec<Vec<Block>>,
     out: String,
     indent: usize,
     scopes: Vec<HashMap<String, Local>>,
@@ -72,23 +116,131 @@ struct Codegen<'a> {
 type Cg<T> = Result<T, Diagnostic>;
 
 pub fn generate(program: &Program, types: &HashMap<usize, Ty>) -> Result<String, Vec<Diagnostic>> {
+    generate_with_modules(program, types, &[], &[])
+}
+
+pub fn generate_with_modules(
+    program: &Program,
+    types: &HashMap<usize, Ty>,
+    modules: &[NativeModule],
+    libraries: &[NativeLibrary],
+) -> Result<String, Vec<Diagnostic>> {
     let mut generator = Codegen {
         types,
         functions: BTreeMap::new(),
         constants: BTreeMap::new(),
+        aliases: HashMap::new(),
+        structs: Vec::new(),
+        main_structs: HashMap::new(),
+        modules: Vec::new(),
+        unqualified: Vec::new(),
+        qualified: HashMap::new(),
+        current_module: None,
+        defers: Vec::new(),
         out: String::new(),
         indent: 0,
         scopes: Vec::new(),
         counter: 0,
     };
-    match generator.emit(program) {
+    match generator.compile(program, modules, libraries) {
         Ok(()) => Ok(generator.out),
         Err(diagnostic) => Err(vec![diagnostic]),
     }
 }
 
+fn panic_message(function: &FnDecl) -> Option<String> {
+    let FnBody::Block(block) = &function.body else {
+        return None;
+    };
+    let call = if block.statements.len() == 1 && block.tail.is_none() {
+        let StmtKind::Expr(expr) = &block.statements[0].kind else {
+            return None;
+        };
+        expr
+    } else if block.statements.is_empty() {
+        block.tail.as_ref()?
+    } else {
+        return None;
+    };
+    let ExprKind::Call { callee, args } = &call.kind else {
+        return None;
+    };
+    let ExprKind::Path(path) = &callee.kind else {
+        return None;
+    };
+    if path.len() != 1 || path[0] != "panic" || args.len() != 1 {
+        return None;
+    }
+    let ExprKind::Text(parts) = &args[0].value.kind else {
+        return None;
+    };
+    let text: String = parts
+        .iter()
+        .filter_map(|part| match part {
+            TextPart::Literal(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    Some(text)
+}
+
+fn collect_uses(program: &Program) -> (Vec<String>, HashMap<String, String>) {
+    let mut unqualified = Vec::new();
+    let mut qualified = HashMap::new();
+    for item in &program.items {
+        let ItemKind::Use(declaration) = &item.kind else {
+            continue;
+        };
+        if declaration.items.is_empty() {
+            if declaration.path.len() == 1 {
+                match &declaration.alias {
+                    Some(alias) => {
+                        qualified.insert(alias.clone(), declaration.path[0].clone());
+                    }
+                    None => unqualified.push(declaration.path[0].clone()),
+                }
+            }
+            continue;
+        }
+        for entry in &declaration.items {
+            if entry.path.len() != 1 || entry.glob {
+                continue;
+            }
+            let alias = entry.alias.clone().or_else(|| declaration.alias.clone());
+            match alias {
+                Some(alias) => {
+                    qualified.insert(alias, entry.path[0].clone());
+                }
+                None => unqualified.push(entry.path[0].clone()),
+            }
+        }
+    }
+    (unqualified, qualified)
+}
+
+fn callee_path(callee: &Expr) -> Option<Vec<String>> {
+    match &callee.kind {
+        ExprKind::Path(path) => Some(path.clone()),
+        ExprKind::Field { base, name } => {
+            if let ExprKind::Path(path) = &base.kind {
+                let mut full = path.clone();
+                full.push(name.clone());
+                Some(full)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 impl<'a> Codegen<'a> {
-    fn emit(&mut self, program: &Program) -> Cg<()> {
+    fn compile(
+        &mut self,
+        program: &Program,
+        modules: &[NativeModule],
+        libraries: &[NativeLibrary],
+    ) -> Cg<()> {
         if program_uses_non_strict_leniency(program) {
             return Err(Diagnostic::error(
                 "N001",
@@ -113,64 +265,437 @@ impl<'a> Codegen<'a> {
                 "a test-only file becomes an image with `morrow build --bytecode` or `--fused`",
             ));
         }
-        self.collect(program)?;
-        self.out.push_str(RUNTIME_C);
-        self.out.push('\n');
-        self.line("/* generated by the Morrow native backend */");
-        let prototypes = self
-            .functions
-            .values()
-            .map(|signature| {
-                let params = signature
-                    .params
-                    .iter()
-                    .map(|ty| ty.c_name().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let params = if params.is_empty() {
-                    "void".into()
-                } else {
-                    params
-                };
-                format!(
-                    "static {} {}({params});",
-                    signature.ret.c_name(),
-                    signature.c_name
-                )
-            })
-            .collect::<Vec<_>>();
-        for prototype in prototypes {
-            self.line(&prototype);
+        let (unqualified, qualified) = collect_uses(program);
+        self.unqualified = unqualified;
+        self.qualified = qualified;
+        self.collect_structs_from(program, None)?;
+        self.collect_main(program)?;
+        let mut pending: Vec<PendingBody> = Vec::new();
+        let mut externals: Vec<ExternalWrapper> = Vec::new();
+        for module in modules.iter() {
+            self.modules.push(ModuleScope {
+                names: module.names.clone(),
+                ..ModuleScope::default()
+            });
         }
-        self.out.push('\n');
+        for (index, module) in modules.iter().enumerate() {
+            self.collect_structs_from(&module.program, Some(index))?;
+        }
+        for (index, module) in modules.iter().enumerate() {
+            self.collect_module(index, module, &mut pending, &mut externals);
+        }
+        let mut main_pending = Vec::new();
         for item in &program.items {
-            if let ItemKind::Function(function) = &item.kind {
-                self.emit_function(function)?;
-                self.out.push('\n');
-            }
+            let ItemKind::Function(function) = &item.kind else {
+                continue;
+            };
+            let Some(signature) = self.functions.get(&function.name).cloned() else {
+                continue;
+            };
+            main_pending.push(PendingBody {
+                module: None,
+                function: function.clone(),
+                signature,
+            });
         }
-        // C `main` is the program entry. The Morrow `main` keeps its own name
-        // and return value is discarded, matching the interpreter.
-        self.line("int main(void) {");
-        self.indent += 1;
-        let signature = self.functions.get("main").cloned();
-        let has_value = signature.as_ref().is_some_and(|sig| sig.ret == CType::Int);
-        if has_value {
-            self.line("(void)mfn_main();");
-        } else {
-            self.line("mfn_main();");
-        }
-        self.line("return 0;");
-        self.indent -= 1;
-        self.line("}");
+        let bodies = self.compile_bodies(&mut pending, &main_pending)?;
+        self.assemble(
+            modules,
+            libraries,
+            &pending,
+            &main_pending,
+            &externals,
+            &bodies,
+        );
         Ok(())
     }
 
-    fn collect(&mut self, program: &Program) -> Cg<()> {
+    fn compile_bodies(
+        &mut self,
+        pending: &mut Vec<PendingBody>,
+        main_pending: &[PendingBody],
+    ) -> Cg<HashMap<String, String>> {
+        let mut active: HashSet<String> = pending
+            .iter()
+            .map(|item| item.signature.c_name.clone())
+            .collect();
+        let mut bodies: HashMap<String, String> = HashMap::new();
+        loop {
+            let mut failed: Vec<String> = Vec::new();
+            for item in pending.iter() {
+                if !active.contains(&item.signature.c_name) {
+                    continue;
+                }
+                self.current_module = item.module;
+                match self.compile_function(&item.function, &item.signature) {
+                    Ok(body) => {
+                        bodies.insert(item.signature.c_name.clone(), body);
+                    }
+                    Err(_) => failed.push(item.signature.c_name.clone()),
+                }
+            }
+            self.current_module = None;
+            if failed.is_empty() {
+                break;
+            }
+            for name in &failed {
+                active.remove(name);
+                if let Some(item) = pending.iter().find(|item| &item.signature.c_name == name) {
+                    if let Some(module) = item.module {
+                        self.modules[module].functions.remove(&item.function.name);
+                    }
+                }
+                bodies.remove(name);
+            }
+            if active.is_empty() {
+                break;
+            }
+        }
+        pending.retain(|item| active.contains(&item.signature.c_name));
+        let mut main_bodies = HashMap::new();
+        for item in main_pending.iter() {
+            self.current_module = None;
+            let body = self.compile_function(&item.function, &item.signature)?;
+            main_bodies.insert(item.signature.c_name.clone(), body);
+        }
+        bodies.extend(main_bodies);
+        Ok(bodies)
+    }
+
+    fn assemble(
+        &mut self,
+        modules: &[NativeModule],
+        libraries: &[NativeLibrary],
+        pending: &[PendingBody],
+        main_pending: &[PendingBody],
+        externals: &[ExternalWrapper],
+        bodies: &HashMap<String, String>,
+    ) {
+        let mut out = String::new();
+        out.push_str(RUNTIME_C);
+        out.push('\n');
+        let mut includes: Vec<String> = Vec::new();
+        for module in modules {
+            if let Some(index) = module.library {
+                if let Some(library) = libraries.get(index) {
+                    for (name, _) in &library.headers {
+                        if name.ends_with(".h") && !includes.contains(name) {
+                            includes.push(name.clone());
+                        }
+                    }
+                }
+            }
+        }
+        for name in &includes {
+            out.push_str(&format!("#include <{name}>\n"));
+        }
+        if !includes.is_empty() {
+            out.push('\n');
+        }
+        for index in self.struct_emit_order() {
+            let fields = self.structs[index]
+                .fields
+                .iter()
+                .map(|(name, ty)| format!("    {} {};", self.c_type_name(*ty), name))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let c_name = self.structs[index].c_name.clone();
+            out.push_str(&format!(
+                "typedef struct {c_name} {{\n{fields}\n}} {c_name};\n\n"
+            ));
+        }
+        out.push_str("/* generated by the Morrow native backend */\n");
+        for item in pending {
+            out.push_str(&self.prototype(&item.signature));
+            out.push('\n');
+        }
+        for item in main_pending {
+            out.push_str(&self.prototype(&item.signature));
+            out.push('\n');
+        }
+        for item in externals {
+            out.push_str(&self.prototype(&item.signature));
+            out.push('\n');
+        }
+        out.push('\n');
+        for item in pending {
+            if let Some(body) = bodies.get(&item.signature.c_name) {
+                out.push_str(body);
+                out.push('\n');
+            }
+        }
+        for item in main_pending {
+            if let Some(body) = bodies.get(&item.signature.c_name) {
+                out.push_str(body);
+                out.push('\n');
+            }
+        }
+        for item in externals {
+            out.push_str(&self.external_wrapper(item));
+            out.push('\n');
+        }
+        out.push_str("int main(void) {\n");
+        let has_value = self
+            .functions
+            .get("main")
+            .is_some_and(|signature| signature.ret == CType::Int);
+        if has_value {
+            out.push_str("    (void)mfn_main();\n");
+        } else {
+            out.push_str("    mfn_main();\n");
+        }
+        out.push_str("    return 0;\n}\n");
+        self.out = out;
+    }
+
+    fn struct_emit_order(&self) -> Vec<usize> {
+        fn visit(index: usize, structs: &[StructDef], state: &mut [u8], order: &mut Vec<usize>) {
+            if state[index] != 0 {
+                return;
+            }
+            state[index] = 1;
+            for (_, ty) in &structs[index].fields {
+                if let CType::Struct(dep) = ty {
+                    visit(*dep, structs, state, order);
+                }
+            }
+            state[index] = 2;
+            order.push(index);
+        }
+        let mut state = vec![0u8; self.structs.len()];
+        let mut order = Vec::new();
+        for index in 0..self.structs.len() {
+            if self.structs[index].valid {
+                visit(index, &self.structs, &mut state, &mut order);
+            }
+        }
+        order
+    }
+
+    fn prototype(&self, signature: &FnSig) -> String {
+        let params = if signature.params.is_empty() {
+            "void".to_string()
+        } else {
+            signature
+                .params
+                .iter()
+                .map(|ty| self.c_type_name(*ty))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        format!(
+            "static {} {}({params});",
+            self.c_type_name(signature.ret),
+            signature.c_name
+        )
+    }
+
+    fn c_type_name(&self, ty: CType) -> String {
+        match ty {
+            CType::Int => "int64_t".into(),
+            CType::Float => "double".into(),
+            CType::Bool => "bool".into(),
+            CType::Text => "MStr *".into(),
+            CType::Unit => "void".into(),
+            CType::Struct(index) => self.structs[index].c_name.clone(),
+        }
+    }
+
+    fn external_wrapper(&self, wrapper: &ExternalWrapper) -> String {
+        let signature = &wrapper.signature;
+        let params = if signature.params.is_empty() {
+            "void".to_string()
+        } else {
+            signature
+                .params
+                .iter()
+                .enumerate()
+                .map(|(index, ty)| format!("{} p{index}", self.c_type_name(*ty)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let args = signature
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| self.morrow_to_c(&format!("p{index}"), *ty))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let call = format!("{}({args})", wrapper.symbol);
+        let body = match signature.ret {
+            CType::Unit => format!("    {call};\n"),
+            CType::Int | CType::Float | CType::Bool => format!("    return {call};\n"),
+            CType::Text => format!("    return m_ffi_text({call});\n"),
+            CType::Struct(index) => {
+                let c_type = self.structs[index].name.clone();
+                format!(
+                    "    {c_type} mffi_result = {call};\n    return {};\n",
+                    self.c_to_morrow("mffi_result", signature.ret)
+                )
+            }
+        };
+        format!(
+            "static {} {}({params}) {{\n{body}}}\n",
+            self.c_type_name(signature.ret),
+            signature.c_name
+        )
+    }
+
+    /// Convert a Morrow-side value into the C representation a C header expects.
+    fn morrow_to_c(&self, expr: &str, ty: CType) -> String {
+        match ty {
+            CType::Text => format!("({expr})->data"),
+            CType::Struct(index) => {
+                let def = &self.structs[index];
+                let fields = def
+                    .fields
+                    .iter()
+                    .map(|(name, field_ty)| {
+                        format!(
+                            ".{} = {}",
+                            c_field_name(name),
+                            self.morrow_to_c(&format!("({expr}).{name}"), *field_ty)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("({name}){{ {fields} }}", name = def.name)
+            }
+            _ => expr.to_string(),
+        }
+    }
+
+    /// Convert a value returned from C into the Morrow-side representation.
+    fn c_to_morrow(&self, expr: &str, ty: CType) -> String {
+        match ty {
+            CType::Text => format!("m_ffi_text({expr})"),
+            CType::Struct(index) => {
+                let def = &self.structs[index];
+                let fields = def
+                    .fields
+                    .iter()
+                    .map(|(name, field_ty)| {
+                        format!(
+                            ".{name} = {}",
+                            self.c_to_morrow(
+                                &format!("({expr}).{}", c_field_name(name)),
+                                *field_ty
+                            )
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("({name}){{ {fields} }}", name = def.c_name)
+            }
+            _ => expr.to_string(),
+        }
+    }
+
+    fn collect_structs_from(&mut self, program: &Program, module: Option<usize>) -> Cg<()> {
+        for item in &program.items {
+            let ItemKind::Struct(decl) = &item.kind else {
+                continue;
+            };
+            if !matches!(decl.kind, StructKind::Product) || !decl.generics.is_empty() {
+                if module.is_none() && !matches!(decl.kind, StructKind::Product) {
+                    continue;
+                }
+                if module.is_none() {
+                    return Err(self.unsupported(
+                        &format!("generic type declaration `{}", decl.name),
+                        item.span,
+                    ));
+                }
+                continue;
+            }
+            let index = self.structs.len();
+            let c_name = match module {
+                Some(module) => format!("mst_m{}_{}", module, sanitize(&decl.name)),
+                None => format!("mst_{}", sanitize(&decl.name)),
+            };
+            self.structs.push(StructDef {
+                name: decl.name.clone(),
+                c_name,
+                fields: Vec::new(),
+                valid: false,
+            });
+            match module {
+                Some(module) => {
+                    self.modules[module]
+                        .structs
+                        .insert(decl.name.clone(), index);
+                }
+                None => {
+                    self.main_structs.insert(decl.name.clone(), index);
+                }
+            }
+        }
+        for item in &program.items {
+            let ItemKind::Struct(decl) = &item.kind else {
+                continue;
+            };
+            if !matches!(decl.kind, StructKind::Product) || !decl.generics.is_empty() {
+                continue;
+            }
+            let index = match module {
+                Some(module) => self.modules[module].structs.get(&decl.name).copied(),
+                None => self.main_structs.get(&decl.name).copied(),
+            };
+            let Some(index) = index else {
+                continue;
+            };
+            let mut fields = Vec::new();
+            let mut ok = true;
+            for field in &decl.fields {
+                match self.resolve_type_in(module, &field.ty) {
+                    Ok(ty) if ty != CType::Unit => fields.push((field.name.clone(), ty)),
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                self.structs[index].fields = fields;
+                self.structs[index].valid = true;
+            } else {
+                match module {
+                    Some(module) => {
+                        self.modules[module].structs.remove(&decl.name);
+                    }
+                    None => {
+                        self.main_structs.remove(&decl.name);
+                    }
+                }
+            }
+        }
+        for item in &program.items {
+            let ItemKind::Struct(decl) = &item.kind else {
+                continue;
+            };
+            if decl.generics.is_empty() {
+                if let StructKind::Alias(inner) | StructKind::Distinct(inner) = &decl.kind {
+                    if let Ok(ty) = self.resolve_type_in(module, inner) {
+                        match module {
+                            Some(module) => {
+                                self.modules[module].aliases.insert(decl.name.clone(), ty);
+                            }
+                            None => {
+                                self.aliases.insert(decl.name.clone(), ty);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_main(&mut self, program: &Program) -> Cg<()> {
         for item in &program.items {
             match &item.kind {
                 ItemKind::Function(function) => {
-                    let signature = self.signature(function)?;
+                    let signature = self.signature_for(function, None)?;
                     self.functions.insert(function.name.clone(), signature);
                 }
                 ItemKind::Constant(constant) => {
@@ -178,20 +703,14 @@ impl<'a> Codegen<'a> {
                         Some(ty) => self.resolve_type(ty)?,
                         None => self.literal_type(&constant.value)?,
                     };
-                    if !matches!(
-                        &constant.value.kind,
-                        ExprKind::Int(_)
-                            | ExprKind::Float(_)
-                            | ExprKind::Bool(_)
-                            | ExprKind::Text(_)
-                    ) {
+                    if ty == CType::Unit {
+                        return Err(self.unsupported("a `Unit` constant", constant.value.span));
+                    }
+                    if !self.const_value_supported(&constant.value, ty) {
                         return Err(self.unsupported(
                             "a computed constant in native code",
                             constant.value.span,
                         ));
-                    }
-                    if ty == CType::Unit {
-                        return Err(self.unsupported("a `Unit` constant", constant.value.span));
                     }
                     self.constants.insert(
                         constant.name.clone(),
@@ -201,11 +720,7 @@ impl<'a> Codegen<'a> {
                         },
                     );
                 }
-                ItemKind::Use(_) => {}
-                ItemKind::Struct(decl) => {
-                    return Err(self
-                        .unsupported(&format!("the type declaration `{}`", decl.name), item.span))
-                }
+                ItemKind::Use(_) | ItemKind::Struct(_) => {}
                 ItemKind::Enum(decl) => {
                     return Err(self
                         .unsupported(&format!("the enum declaration `{}`", decl.name), item.span))
@@ -222,7 +737,232 @@ impl<'a> Codegen<'a> {
         Ok(())
     }
 
-    fn signature(&self, function: &FnDecl) -> Cg<FnSig> {
+    fn collect_module(
+        &mut self,
+        module_index: usize,
+        module: &NativeModule,
+        pending: &mut Vec<PendingBody>,
+        externals: &mut Vec<ExternalWrapper>,
+    ) {
+        for item in &module.program.items {
+            match &item.kind {
+                ItemKind::Constant(constant) => {
+                    let Some(ty) = constant
+                        .ty
+                        .as_ref()
+                        .and_then(|ty| self.resolve_type_in(Some(module_index), ty).ok())
+                    else {
+                        continue;
+                    };
+                    if ty == CType::Unit || !self.const_value_supported(&constant.value, ty) {
+                        continue;
+                    }
+                    self.modules[module_index].constants.insert(
+                        constant.name.clone(),
+                        ConstDef {
+                            ty,
+                            value: constant.value.clone(),
+                        },
+                    );
+                }
+                ItemKind::Function(function) => {
+                    if let Some(message) = panic_message(function) {
+                        if message.starts_with("external C function `") {
+                            if module.library.is_none() {
+                                continue;
+                            }
+                            let Ok(mut signature) =
+                                self.signature_for(function, Some(module_index))
+                            else {
+                                continue;
+                            };
+                            signature.c_name =
+                                format!("mfn_m{}_{}", module_index, sanitize(&function.name));
+                            externals.push(ExternalWrapper {
+                                signature: signature.clone(),
+                                symbol: function.name.clone(),
+                            });
+                            self.modules[module_index]
+                                .functions
+                                .insert(function.name.clone(), signature);
+                        }
+                        // Other header-only declarations cannot run natively.
+                        continue;
+                    }
+                    let Ok(mut signature) = self.signature_for(function, Some(module_index)) else {
+                        continue;
+                    };
+                    signature.c_name =
+                        format!("mfn_m{}_{}", module_index, sanitize(&function.name));
+                    self.modules[module_index]
+                        .functions
+                        .insert(function.name.clone(), signature.clone());
+                    pending.push(PendingBody {
+                        module: Some(module_index),
+                        function: function.clone(),
+                        signature,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn const_value_supported(&self, expr: &Expr, ty: CType) -> bool {
+        match ty {
+            CType::Unit => false,
+            CType::Struct(index) => {
+                let body = match &expr.kind {
+                    ExprKind::Object(fields) => fields,
+                    ExprKind::StructLit { fields, .. } => fields,
+                    _ => return false,
+                };
+                for (name, field_ty) in &self.structs[index].fields {
+                    if let Some((_, value)) = body.iter().find(|(field, _)| field == name) {
+                        if !self.const_value_supported(value, *field_ty) {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+            _ => match &expr.kind {
+                ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+                ExprKind::Text(parts) => parts
+                    .iter()
+                    .all(|part| matches!(part, TextPart::Literal(_))),
+                _ => false,
+            },
+        }
+    }
+
+    fn module_index(&self, spelling: &str) -> Option<usize> {
+        self.modules
+            .iter()
+            .position(|module| module.names.iter().any(|name| name == spelling))
+    }
+
+    fn qualified_module(&self, prefix: &str) -> Option<usize> {
+        if let Some(name) = self.qualified.get(prefix) {
+            self.module_index(name)
+        } else {
+            self.module_index(prefix)
+        }
+    }
+
+    fn resolve_struct_in(&self, module: Option<usize>, path: &[String]) -> Option<usize> {
+        match path {
+            [name] => {
+                if let Some(current) = module {
+                    if let Some(index) = self.modules[current].structs.get(name) {
+                        return Some(*index);
+                    }
+                }
+                if let Some(index) = self.main_structs.get(name) {
+                    return Some(*index);
+                }
+                for spelling in &self.unqualified {
+                    if let Some(index) = self.module_index(spelling) {
+                        if let Some(found) = self.modules[index].structs.get(name) {
+                            return Some(*found);
+                        }
+                    }
+                }
+                None
+            }
+            [prefix, name] => {
+                let index = self.qualified_module(prefix)?;
+                self.modules[index].structs.get(name).copied()
+            }
+            _ => None,
+        }
+    }
+
+    fn resolve_alias_in(&self, module: Option<usize>, path: &[String]) -> Option<CType> {
+        match path {
+            [name] => {
+                if let Some(current) = module {
+                    if let Some(ty) = self.modules[current].aliases.get(name) {
+                        return Some(*ty);
+                    }
+                }
+                if let Some(ty) = self.aliases.get(name) {
+                    return Some(*ty);
+                }
+                for spelling in &self.unqualified {
+                    if let Some(index) = self.module_index(spelling) {
+                        if let Some(ty) = self.modules[index].aliases.get(name) {
+                            return Some(*ty);
+                        }
+                    }
+                }
+                None
+            }
+            [prefix, name] => {
+                let index = self.qualified_module(prefix)?;
+                self.modules[index].aliases.get(name).copied()
+            }
+            _ => None,
+        }
+    }
+
+    fn resolve_function(&self, path: &[String]) -> Option<FnSig> {
+        match path {
+            [name] => {
+                if let Some(current) = self.current_module {
+                    if let Some(signature) = self.modules[current].functions.get(name) {
+                        return Some(signature.clone());
+                    }
+                }
+                if let Some(signature) = self.functions.get(name) {
+                    return Some(signature.clone());
+                }
+                for spelling in &self.unqualified {
+                    if let Some(index) = self.module_index(spelling) {
+                        if let Some(signature) = self.modules[index].functions.get(name) {
+                            return Some(signature.clone());
+                        }
+                    }
+                }
+                None
+            }
+            [prefix, name] => {
+                let index = self.qualified_module(prefix)?;
+                self.modules[index].functions.get(name).cloned()
+            }
+            _ => None,
+        }
+    }
+
+    fn resolve_constant(&self, path: &[String]) -> Option<ConstDef> {
+        match path {
+            [name] => {
+                if let Some(current) = self.current_module {
+                    if let Some(constant) = self.modules[current].constants.get(name) {
+                        return Some(constant.clone());
+                    }
+                }
+                if let Some(constant) = self.constants.get(name) {
+                    return Some(constant.clone());
+                }
+                for spelling in &self.unqualified {
+                    if let Some(index) = self.module_index(spelling) {
+                        if let Some(constant) = self.modules[index].constants.get(name) {
+                            return Some(constant.clone());
+                        }
+                    }
+                }
+                None
+            }
+            [prefix, name] => {
+                let index = self.qualified_module(prefix)?;
+                self.modules[index].constants.get(name).cloned()
+            }
+            _ => None,
+        }
+    }
+
+    fn signature_for(&self, function: &FnDecl, module: Option<usize>) -> Cg<FnSig> {
         if !function.generics.is_empty() {
             return Err(self.unsupported("generic functions", function.span));
         }
@@ -256,14 +996,14 @@ impl<'a> Codegen<'a> {
                     param.ty.span,
                 ));
             }
-            let ty = self.resolve_type(&param.ty)?;
+            let ty = self.resolve_type_in(module, &param.ty)?;
             if ty == CType::Unit {
                 return Err(self.unsupported("`Unit` parameters", param.ty.span));
             }
             params.push(ty);
         }
         let ret = match &function.ret {
-            Some(ty) => self.resolve_type(ty)?,
+            Some(ty) => self.resolve_type_in(module, ty)?,
             None => CType::Unit,
         };
         Ok(FnSig {
@@ -274,6 +1014,10 @@ impl<'a> Codegen<'a> {
     }
 
     fn resolve_type(&self, ty: &TypeExpr) -> Cg<CType> {
+        self.resolve_type_in(self.current_module, ty)
+    }
+
+    fn resolve_type_in(&self, module: Option<usize>, ty: &TypeExpr) -> Cg<CType> {
         match &ty.kind {
             TypeKind::Path { path, args } if args.is_empty() => {
                 match path.last().map(String::as_str) {
@@ -282,13 +1026,23 @@ impl<'a> Codegen<'a> {
                     Some("Bool") => Ok(CType::Bool),
                     Some("Text") => Ok(CType::Text),
                     Some("Unit") => Ok(CType::Unit),
-                    Some(name) => Err(self
-                        .unsupported(&format!("the type `{name}` in the native backend"), ty.span)),
+                    Some(_) => {
+                        if let Some(index) = self.resolve_struct_in(module, path) {
+                            Ok(CType::Struct(index))
+                        } else if let Some(ty) = self.resolve_alias_in(module, path) {
+                            Ok(ty)
+                        } else {
+                            Err(self.unsupported(
+                                &format!("the type `{}` in the native backend", path.join(".")),
+                                ty.span,
+                            ))
+                        }
+                    }
                     None => Err(self.unsupported("an empty type path", ty.span)),
                 }
             }
             TypeKind::Read(inner) | TypeKind::Write(inner) => self
-                .resolve_type(inner)
+                .resolve_type_in(module, inner)
                 .map_err(|_| self.unsupported("view types in the native backend", ty.span)),
             _ => Err(self.unsupported("this type in the native backend", ty.span)),
         }
@@ -304,16 +1058,29 @@ impl<'a> Codegen<'a> {
         })
     }
 
-    fn emit_function(&mut self, function: &FnDecl) -> Cg<()> {
-        let signature =
-            self.functions.get(&function.name).cloned().ok_or_else(|| {
-                Diagnostic::error("N003", "missing native signature", function.span)
-            })?;
+    fn compile_function(&mut self, function: &FnDecl, signature: &FnSig) -> Cg<String> {
+        let saved_out = std::mem::take(&mut self.out);
+        let saved_indent = self.indent;
+        let saved_scopes = std::mem::take(&mut self.scopes);
+        let saved_defers = std::mem::take(&mut self.defers);
+        let saved_counter = self.counter;
+        self.indent = 0;
+        self.counter = 0;
+        let result = self.emit_function(function, signature);
+        let body = std::mem::replace(&mut self.out, saved_out);
+        self.indent = saved_indent;
+        self.scopes = saved_scopes;
+        self.defers = saved_defers;
+        self.counter = saved_counter;
+        result.map(|()| body)
+    }
+
+    fn emit_function(&mut self, function: &FnDecl, signature: &FnSig) -> Cg<()> {
         self.scopes.push(HashMap::new());
         let mut params = Vec::new();
         for (ty, param) in signature.params.iter().zip(&function.params) {
             let name = self.bind(&param.name, *ty);
-            params.push(format!("{} {}", ty.c_name(), name));
+            params.push(format!("{} {}", self.c_type_name(*ty), name));
         }
         let params = if params.is_empty() {
             "void".into()
@@ -322,13 +1089,14 @@ impl<'a> Codegen<'a> {
         };
         self.line(&format!(
             "static {} {}({params}) {{",
-            signature.ret.c_name(),
+            self.c_type_name(signature.ret),
             signature.c_name
         ));
         self.indent += 1;
         let ret = signature.ret;
-        match &function.body {
-            FnBody::Block(block) => self.emit_block_contents(block, ret)?,
+        self.defers.push(Vec::new());
+        let result = match &function.body {
+            FnBody::Block(block) => self.emit_block_contents(block, ret),
             FnBody::Expr(expr) => {
                 let value = self.expr(expr)?;
                 if ret == CType::Unit {
@@ -336,11 +1104,37 @@ impl<'a> Codegen<'a> {
                 } else {
                     self.line(&format!("return {value};"));
                 }
+                Ok(())
             }
+        };
+        if result.is_ok() {
+            self.emit_current_defers()?;
         }
+        self.defers.pop();
+        result?;
         self.scopes.pop();
         self.indent -= 1;
         self.line("}");
+        Ok(())
+    }
+
+    fn emit_current_defers(&mut self) -> Cg<()> {
+        let Some(frame) = self.defers.last().cloned() else {
+            return Ok(());
+        };
+        for block in frame.into_iter().rev() {
+            self.emit_scoped_block(&block, CType::Unit)?;
+        }
+        Ok(())
+    }
+
+    fn emit_all_defers_for_return(&mut self) -> Cg<()> {
+        let frames: Vec<Vec<Block>> = self.defers.clone();
+        for frame in frames.into_iter().rev() {
+            for block in frame.into_iter().rev() {
+                self.emit_scoped_block(&block, CType::Unit)?;
+            }
+        }
         Ok(())
     }
 
@@ -348,7 +1142,17 @@ impl<'a> Codegen<'a> {
         self.line("{");
         self.indent += 1;
         self.scopes.push(HashMap::new());
-        self.emit_block_contents(block, ret)?;
+        self.defers.push(Vec::new());
+        let result = self.emit_block_contents(block, ret);
+        if result.is_ok() {
+            if let Err(error) = self.emit_current_defers() {
+                self.defers.pop();
+                self.scopes.pop();
+                return Err(error);
+            }
+        }
+        self.defers.pop();
+        result?;
         self.scopes.pop();
         self.indent -= 1;
         self.line("}");
@@ -433,7 +1237,12 @@ impl<'a> Codegen<'a> {
                     return Err(self.unsupported("a `Unit` binding", value.span));
                 }
                 let name = self.bind(binding, ty);
-                self.line(&format!("{} {} = {};", ty.c_name(), name, value_code));
+                self.line(&format!(
+                    "{} {} = {};",
+                    self.c_type_name(ty),
+                    name,
+                    value_code
+                ));
             }
             StmtKind::Var {
                 name,
@@ -469,10 +1278,15 @@ impl<'a> Codegen<'a> {
                 }
                 let initial = match value {
                     Some(value) => self.expr(value)?,
-                    None => default_value(ty),
+                    None => self.default_value(ty),
                 };
                 let c_name = self.bind(name, ty);
-                self.line(&format!("{} {} = {};", ty.c_name(), c_name, initial));
+                self.line(&format!(
+                    "{} {} = {};",
+                    self.c_type_name(ty),
+                    c_name,
+                    initial
+                ));
             }
             StmtKind::Assign { place, op, value } => {
                 let local = match &place.kind {
@@ -568,32 +1382,38 @@ impl<'a> Codegen<'a> {
                 }
             }
             StmtKind::Expr(expr) => self.expr_statement(expr, ret)?,
-            StmtKind::Return(value) => match (value, ret) {
-                (Some(value), CType::Unit) => {
-                    let code = self.expr(value)?;
-                    self.line(&format!("(void)({code});"));
-                    self.line("return;");
+            StmtKind::Return(value) => {
+                let code = match (value, ret) {
+                    (Some(value), CType::Unit) => {
+                        let code = self.expr(value)?;
+                        Some(format!("(void)({code});"))
+                    }
+                    (Some(value), _) => Some(format!("return {};", self.expr(value)?)),
+                    (None, CType::Unit) => Some("return;".to_string()),
+                    (None, _) => {
+                        return Err(self.unsupported(
+                            "a bare `return` in a function that returns a value",
+                            statement.span,
+                        ))
+                    }
+                };
+                self.emit_all_defers_for_return()?;
+                if let Some(code) = code {
+                    self.line(&code);
                 }
-                (Some(value), _) => {
-                    let code = self.expr(value)?;
-                    self.line(&format!("return {code};"));
-                }
-                (None, CType::Unit) => self.line("return;"),
-                (None, _) => {
-                    return Err(self.unsupported(
-                        "a bare `return` in a function that returns a value",
-                        statement.span,
-                    ))
-                }
-            },
+            }
             StmtKind::Break { label: None, .. } => self.line("break;"),
             StmtKind::Continue { label: None } => self.line("continue;"),
             StmtKind::Break { label: Some(_), .. } | StmtKind::Continue { label: Some(_) } => {
                 return Err(self.unsupported("labelled loops in the native backend", statement.span))
             }
             StmtKind::Scope { block } => self.emit_block(block, ret)?,
-            StmtKind::Defer(_) => {
-                return Err(self.unsupported("`defer` in the native backend", statement.span))
+            StmtKind::Defer(block) => {
+                if let Some(frame) = self.defers.last_mut() {
+                    frame.push(block.clone());
+                } else {
+                    return Err(self.unsupported("`defer` outside a function", statement.span));
+                }
             }
             StmtKind::Region { .. } => {
                 return Err(self.unsupported("regions in the native backend", statement.span))
@@ -645,23 +1465,23 @@ impl<'a> Codegen<'a> {
                 return Ok(());
             }
             ExprKind::Return(value) => {
-                match (value.as_deref(), ret) {
+                let code = match (value.as_deref(), ret) {
                     (Some(value), CType::Unit) => {
                         let code = self.expr(value)?;
-                        self.line(&format!("(void)({code});"));
-                        self.line("return;");
+                        Some(format!("(void)({code});"))
                     }
-                    (Some(value), _) => {
-                        let code = self.expr(value)?;
-                        self.line(&format!("return {code};"));
-                    }
-                    (None, CType::Unit) => self.line("return;"),
+                    (Some(value), _) => Some(format!("return {};", self.expr(value)?)),
+                    (None, CType::Unit) => Some("return;".to_string()),
                     (None, _) => {
                         return Err(self.unsupported(
                             "a bare `return` in a function that returns a value",
                             expr.span,
                         ))
                     }
+                };
+                self.emit_all_defers_for_return()?;
+                if let Some(code) = code {
+                    self.line(&code);
                 }
                 return Ok(());
             }
@@ -691,7 +1511,18 @@ impl<'a> Codegen<'a> {
     fn emit_scoped_block(&mut self, block: &Block, ret: CType) -> Cg<()> {
         self.indent += 1;
         self.scopes.push(HashMap::new());
-        self.emit_block_contents(block, ret)?;
+        self.defers.push(Vec::new());
+        let result = self.emit_block_contents(block, ret);
+        if result.is_ok() {
+            if let Err(error) = self.emit_current_defers() {
+                self.defers.pop();
+                self.scopes.pop();
+                self.indent -= 1;
+                return Err(error);
+            }
+        }
+        self.defers.pop();
+        result?;
         self.scopes.pop();
         self.indent -= 1;
         Ok(())
@@ -817,19 +1648,50 @@ impl<'a> Codegen<'a> {
             ExprKind::Char(_) | ExprKind::Bytes(_) => {
                 Err(self.unsupported("`Char` and `Bytes` in the native backend", expr.span))
             }
-            ExprKind::Tuple(_) | ExprKind::Array(_) | ExprKind::Object(_) | ExprKind::MapLit(_) => {
-                Err(self.unsupported(
-                    "collection and record literals in the native backend",
-                    expr.span,
-                ))
-            }
-            ExprKind::Path(path) => self.path_expr(path, expr.span),
-            ExprKind::Variant { .. } | ExprKind::StructLit { .. } => Err(self.unsupported(
-                "enum and struct construction in the native backend",
+            ExprKind::Tuple(_) | ExprKind::Array(_) | ExprKind::MapLit(_) => Err(self.unsupported(
+                "collection and record literals in the native backend",
                 expr.span,
             )),
-            ExprKind::Field { .. } | ExprKind::Index { .. } => {
-                Err(self.unsupported("field and index access in the native backend", expr.span))
+            ExprKind::Object(fields) => self.struct_literal(fields, None, expr.span),
+            ExprKind::Path(path) => self.path_expr(path, expr.span),
+            ExprKind::Variant { .. } => {
+                Err(self.unsupported("enum construction in the native backend", expr.span))
+            }
+            ExprKind::StructLit { fields, .. } => self.struct_literal(fields, None, expr.span),
+            ExprKind::Index { .. } => {
+                Err(self.unsupported("index access in the native backend", expr.span))
+            }
+            ExprKind::Field { base, name } => {
+                if let ExprKind::Path(path) = &base.kind {
+                    if path.len() == 1 {
+                        let mut full = path.clone();
+                        full.push(name.clone());
+                        if let Some(constant) = self.resolve_constant(&full) {
+                            return self.literal_typed(&constant.value, Some(constant.ty));
+                        }
+                    }
+                }
+                let base_code = self.expr(base)?;
+                match self.ty(base)? {
+                    CType::Struct(index) => {
+                        if self.structs[index]
+                            .fields
+                            .iter()
+                            .any(|(field, _)| field == name)
+                        {
+                            Ok(format!("({base_code}).{name}"))
+                        } else {
+                            Err(self.unsupported(
+                                &format!("the field `{name}` in the native backend"),
+                                expr.span,
+                            ))
+                        }
+                    }
+                    _ => Err(self.unsupported(
+                        "field access on this value in the native backend",
+                        expr.span,
+                    )),
+                }
             }
             ExprKind::Call { callee, args } => self.call(callee, args, expr),
             ExprKind::GenericCall { .. } => {
@@ -919,8 +1781,8 @@ impl<'a> Codegen<'a> {
                         CType::Int => format!("m_text_of_int({value})"),
                         CType::Float => format!("m_text_of_float({value})"),
                         CType::Bool => format!("m_text_of_bool({value})"),
-                        CType::Unit => {
-                            return Err(self.unsupported("interpolating a `Unit` value", expr.span))
+                        CType::Unit | CType::Struct(_) => {
+                            return Err(self.unsupported("interpolating this value", expr.span))
                         }
                     }
                 }
@@ -931,43 +1793,104 @@ impl<'a> Codegen<'a> {
     }
 
     fn path_expr(&mut self, path: &[String], span: Span) -> Cg<String> {
-        if path.len() != 1 {
-            return Err(self.unsupported("a qualified path in the native backend", span));
+        if path.len() == 1 {
+            let name = &path[0];
+            if let Some(local) = self.lookup(name) {
+                return Ok(local.c_name.clone());
+            }
+            if let Some(constant) = self.resolve_constant(path) {
+                return self.literal_typed(&constant.value, Some(constant.ty));
+            }
+            return Err(Diagnostic::error(
+                "N001",
+                format!("the native backend cannot use `{name}` as a value"),
+                span,
+            )
+            .with_help("functions can be called; closures and function values need `--fused`"));
         }
-        let name = &path[0];
-        if let Some(local) = self.lookup(name) {
-            return Ok(local.c_name.clone());
-        }
-        if let Some(constant) = self.constants.get(name).cloned() {
-            return self.literal(&constant.value);
+        if let Some(constant) = self.resolve_constant(path) {
+            return self.literal_typed(&constant.value, Some(constant.ty));
         }
         Err(Diagnostic::error(
             "N001",
-            format!("the native backend cannot use `{name}` as a value"),
+            format!(
+                "the native backend cannot use `{}` as a value",
+                path.join(".")
+            ),
             span,
-        )
-        .with_help("functions can be called; closures and function values need `--fused`"))
+        ))
     }
 
-    fn literal(&mut self, expr: &Expr) -> Cg<String> {
+    fn struct_literal(
+        &mut self,
+        fields: &[(String, Expr)],
+        expected: Option<CType>,
+        span: Span,
+    ) -> Cg<String> {
+        let ty = match expected {
+            Some(ty) => ty,
+            None => self.ty(&Expr {
+                kind: ExprKind::Object(fields.to_vec()),
+                span,
+            })?,
+        };
+        let CType::Struct(index) = ty else {
+            return Err(self.unsupported("this record literal in the native backend", span));
+        };
+        let c_name = self.c_type_name(CType::Struct(index));
+        let mut parts = Vec::new();
+        let struct_fields = self.structs[index].fields.clone();
+        for (name, field_ty) in &struct_fields {
+            let Some((_, value)) = fields.iter().find(|(field, _)| field == name) else {
+                return Err(self.unsupported(
+                    &format!("a record literal without the field `{name}`"),
+                    span,
+                ));
+            };
+            let value_code = self.literal_or_expr(value, Some(*field_ty))?;
+            parts.push(format!(".{name} = {value_code}"));
+        }
+        Ok(format!("({c_name}){{ {} }}", parts.join(", ")))
+    }
+
+    fn literal_or_expr(&mut self, expr: &Expr, expected: Option<CType>) -> Cg<String> {
+        if matches!(
+            &expr.kind,
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_)
+        ) || matches!(&expr.kind, ExprKind::Text(parts) if parts.iter().all(|p| matches!(p, TextPart::Literal(_))))
+        {
+            return self.literal_typed(expr, expected);
+        }
+        if let ExprKind::Object(fields) = &expr.kind {
+            return self.struct_literal(fields, expected, expr.span);
+        }
+        if let ExprKind::StructLit { fields, .. } = &expr.kind {
+            return self.struct_literal(fields, expected, expr.span);
+        }
+        self.expr(expr)
+    }
+
+    fn literal_typed(&mut self, expr: &Expr, expected: Option<CType>) -> Cg<String> {
         match &expr.kind {
             ExprKind::Int(value) => Ok(format!("INT64_C({value})")),
             ExprKind::Float(value) => Ok(format!("({:?})", value)),
             ExprKind::Bool(value) => Ok(if *value { "true" } else { "false" }.into()),
             ExprKind::Text(parts) => self.emit_text(parts),
+            ExprKind::Object(fields) => self.struct_literal(fields, expected, expr.span),
+            ExprKind::StructLit { fields, .. } => self.struct_literal(fields, expected, expr.span),
             _ => Err(self.unsupported("this constant value", expr.span)),
         }
     }
 
     fn call(&mut self, callee: &Expr, args: &[Arg], expr: &Expr) -> Cg<String> {
-        let ExprKind::Path(path) = &callee.kind else {
+        let Some(path) = callee_path(callee) else {
             return Err(self.unsupported(
                 "calling a computed value in the native backend",
                 callee.span,
             ));
         };
         if path.len() != 1 {
-            return Err(self.unsupported("this call in the native backend", expr.span));
+            return self.call_user(&path, args, expr);
         }
         let name = &path[0];
         match name.as_str() {
@@ -1017,48 +1940,50 @@ impl<'a> Codegen<'a> {
                 };
                 Ok(format!("m_assert({condition}, {message})"))
             }
-            _ => {
-                let Some(signature) = self.functions.get(name).cloned() else {
-                    return Err(Diagnostic::error(
-                        "N001",
-                        format!("the native backend cannot call `{name}`"),
-                        expr.span,
-                    )
-                    .with_note("built-ins outside this tier need `morrow build --fused`"));
-                };
-                if args.len() != signature.params.len() {
-                    return Err(Diagnostic::error(
-                        "N001",
-                        format!(
-                            "`{name}` takes {} argument(s), found {}",
-                            signature.params.len(),
-                            args.len()
-                        ),
-                        expr.span,
-                    ));
-                }
-                let mut values = Vec::new();
-                for (arg, expected) in args.iter().zip(&signature.params) {
-                    if arg.name.is_some() {
-                        return Err(self
-                            .unsupported("named arguments in the native backend", arg.value.span));
-                    }
-                    let code = self.expr(&arg.value)?;
-                    let actual = self.ty(&arg.value)?;
-                    if actual != *expected {
-                        return Err(Diagnostic::error(
-                            "N001",
-                            format!(
-                                "argument type mismatch: expected {expected:?}, found {actual:?}"
-                            ),
-                            arg.value.span,
-                        ));
-                    }
-                    values.push(code);
-                }
-                Ok(format!("{}({})", signature.c_name, values.join(", ")))
-            }
+            _ => self.call_user(&path, args, expr),
         }
+    }
+
+    fn call_user(&mut self, path: &[String], args: &[Arg], expr: &Expr) -> Cg<String> {
+        let label = path.join(".");
+        let Some(signature) = self.resolve_function(path) else {
+            return Err(Diagnostic::error(
+                "N001",
+                format!("the native backend cannot call `{label}`"),
+                expr.span,
+            )
+            .with_note("built-ins outside this tier need `morrow build --fused`"));
+        };
+        if args.len() != signature.params.len() {
+            return Err(Diagnostic::error(
+                "N001",
+                format!(
+                    "`{label}` takes {} argument(s), found {}",
+                    signature.params.len(),
+                    args.len()
+                ),
+                expr.span,
+            ));
+        }
+        let mut values = Vec::new();
+        for (arg, expected) in args.iter().zip(&signature.params) {
+            if arg.name.is_some() {
+                return Err(
+                    self.unsupported("named arguments in the native backend", arg.value.span)
+                );
+            }
+            let code = self.expr(&arg.value)?;
+            let actual = self.ty(&arg.value)?;
+            if actual != *expected {
+                return Err(Diagnostic::error(
+                    "N001",
+                    format!("argument type mismatch: expected {expected:?}, found {actual:?}"),
+                    arg.value.span,
+                ));
+            }
+            values.push(code);
+        }
+        Ok(format!("{}({})", signature.c_name, values.join(", ")))
     }
 
     fn as_text(&mut self, expr: &Expr) -> Cg<String> {
@@ -1068,7 +1993,9 @@ impl<'a> Codegen<'a> {
             CType::Int => format!("m_text_of_int({code})"),
             CType::Float => format!("m_text_of_float({code})"),
             CType::Bool => format!("m_text_of_bool({code})"),
-            CType::Unit => return Err(self.unsupported("this `Unit` value as text", expr.span)),
+            CType::Unit | CType::Struct(_) => {
+                return Err(self.unsupported("this value as text", expr.span))
+            }
         })
     }
 
@@ -1084,6 +2011,9 @@ impl<'a> Codegen<'a> {
             ));
         }
         let ty = left_ty;
+        if matches!(ty, CType::Struct(_)) && !matches!(op, BinOp::Eq | BinOp::NotEq) {
+            return Err(self.unsupported("this operator on a record", span));
+        }
         let result = match (op, ty) {
             (BinOp::Add, CType::Int) => format!("m_add_int({left_code}, {right_code})"),
             (BinOp::Sub, CType::Int) => format!("m_sub_int({left_code}, {right_code})"),
@@ -1135,19 +2065,46 @@ impl<'a> Codegen<'a> {
             ExprKind::Float(_) => Some(CType::Float),
             ExprKind::Bool(_) => Some(CType::Bool),
             ExprKind::Text(_) => Some(CType::Text),
-            ExprKind::Path(path) if path.len() == 1 => {
-                if let Some(local) = self.lookup(&path[0]) {
-                    Some(local.ty)
+            ExprKind::Path(path) => {
+                if path.len() == 1 {
+                    if let Some(local) = self.lookup(&path[0]) {
+                        return Ok(local.ty);
+                    }
+                }
+                self.resolve_constant(path).map(|constant| constant.ty)
+            }
+            ExprKind::Field { base, name } => {
+                if let ExprKind::Path(path) = &base.kind {
+                    if path.len() == 1 {
+                        let mut full = path.clone();
+                        full.push(name.clone());
+                        if let Some(constant) = self.resolve_constant(&full) {
+                            return Ok(constant.ty);
+                        }
+                    }
+                }
+                if let Ok(CType::Struct(index)) = self.ty(base) {
+                    self.structs[index]
+                        .fields
+                        .iter()
+                        .find(|(field, _)| field == name)
+                        .map(|(_, ty)| *ty)
                 } else {
-                    self.constants.get(&path[0]).map(|constant| constant.ty)
+                    None
                 }
             }
-            ExprKind::Call { callee, .. } => match &callee.kind {
-                ExprKind::Path(path) if path.len() == 1 => match path[0].as_str() {
+            ExprKind::Object(fields) => {
+                let _ = fields;
+                None
+            }
+            ExprKind::StructLit { .. } => None,
+            ExprKind::Call { callee, .. } => match callee_path(callee) {
+                Some(path) if path.len() == 1 => match path[0].as_str() {
                     "print" | "eprintln" | "panic" | "assert" => Some(CType::Unit),
-                    name => self.functions.get(name).map(|signature| signature.ret),
+                    _ => self.resolve_function(&path).map(|signature| signature.ret),
                 },
-                _ => None,
+                Some(path) => self.resolve_function(&path).map(|signature| signature.ret),
+                None => None,
             },
             ExprKind::Unary { expr: inner, .. } => self.ty(inner).ok(),
             ExprKind::Binary { op, left, .. } => match op {
@@ -1176,6 +2133,16 @@ impl<'a> Codegen<'a> {
             Some(Ty::Bool) => Ok(CType::Bool),
             Some(Ty::Text) => Ok(CType::Text),
             Some(Ty::Unit) => Ok(CType::Unit),
+            Some(Ty::Named(name)) => {
+                let path: Vec<String> = name.split('.').map(str::to_string).collect();
+                if let Some(index) = self.resolve_struct_in(self.current_module, &path) {
+                    Ok(CType::Struct(index))
+                } else if let Some(ty) = self.resolve_alias_in(self.current_module, &path) {
+                    Ok(ty)
+                } else {
+                    Err(self.unsupported("this value type in the native backend", expr.span))
+                }
+            }
             Some(_) => Err(self.unsupported("this value type in the native backend", expr.span)),
             None => Err(Diagnostic::error(
                 "N003",
@@ -1183,6 +2150,17 @@ impl<'a> Codegen<'a> {
                 expr.span,
             )
             .with_note("this is a compiler bug; please report it")),
+        }
+    }
+
+    fn default_value(&self, ty: CType) -> String {
+        match ty {
+            CType::Int => "0".into(),
+            CType::Float => "0.0".into(),
+            CType::Bool => "false".into(),
+            CType::Text => "m_text(\"\")".into(),
+            CType::Unit => "0".into(),
+            CType::Struct(index) => format!("({}){{0}}", self.c_type_name(CType::Struct(index))),
         }
     }
 
@@ -1260,14 +2238,51 @@ fn c_function_name(name: &str) -> String {
     format!("mfn_{}", sanitize(name))
 }
 
-fn default_value(ty: CType) -> String {
-    match ty {
-        CType::Int => "0".into(),
-        CType::Float => "0.0".into(),
-        CType::Bool => "false".into(),
-        CType::Text => "m_text(\"\")".into(),
-        CType::Unit => "0".into(),
+/// The C struct field name for a Morrow field. The package surface renames
+/// Morrow keywords with a trailing underscore (`type` becomes `type_`).
+fn c_field_name(name: &str) -> &str {
+    if let Some(stem) = name.strip_suffix('_') {
+        if matches!(
+            stem,
+            "fn" | "let"
+                | "var"
+                | "if"
+                | "else"
+                | "match"
+                | "while"
+                | "for"
+                | "in"
+                | "return"
+                | "break"
+                | "continue"
+                | "type"
+                | "enum"
+                | "pub"
+                | "use"
+                | "as"
+                | "const"
+                | "extend"
+                | "throws"
+                | "throw"
+                | "catch"
+                | "pure"
+                | "unsafe"
+                | "comptime"
+                | "true"
+                | "false"
+                | "self"
+                | "crate"
+                | "distinct"
+                | "trait"
+                | "extern"
+                | "static"
+                | "region"
+                | "test"
+        ) {
+            return stem;
+        }
     }
+    name
 }
 
 fn c_string(value: &str) -> String {
@@ -1352,6 +2367,11 @@ static MStr *m_text_n(const char *data, size_t len) {
 
 static MStr *m_text(const char *literal) {
     return m_text_n(literal, strlen(literal));
+}
+
+static MStr *m_ffi_text(const char *text) {
+    if (!text) return m_text("");
+    return m_text_n(text, strlen(text));
 }
 
 static MStr *m_concat(MStr *left, MStr *right) {

@@ -12,7 +12,9 @@
 
 use morrow_bytecode::decode;
 pub use morrow_bytecode::{BytecodeError, Module};
-use morrow_interpreter::{run_with_assets_and_conversions, RunResult};
+use morrow_interpreter::{
+    run_with_modules_and_assets, run_with_modules_stdin_and_conversions, RunResult, RuntimeModule,
+};
 
 #[derive(Clone, Debug)]
 pub enum VmError {
@@ -48,6 +50,27 @@ pub fn run_image(image: &[u8], args: Vec<String>) -> Result<RunResult, VmError> 
     Ok(run_module(&module, args))
 }
 
+fn runtime_modules(module: &Module) -> Vec<RuntimeModule> {
+    module
+        .modules
+        .iter()
+        .map(|embedded| RuntimeModule {
+            names: embedded.names.clone(),
+            program: embedded.program.clone(),
+            types: embedded
+                .types
+                .iter()
+                .map(|(offset, ty)| (*offset as usize, ty.clone()))
+                .collect(),
+            conversions: embedded
+                .conversions
+                .iter()
+                .map(|((start, end), ty)| ((*start as usize, *end as usize), ty.clone()))
+                .collect(),
+        })
+        .collect()
+}
+
 /// Execute an already-validated module.
 pub fn run_module(module: &Module, args: Vec<String>) -> RunResult {
     let assets = module
@@ -65,7 +88,14 @@ pub fn run_module(module: &Module, args: Vec<String>) -> RunResult {
         .iter()
         .map(|((start, end), ty)| ((*start as usize, *end as usize), ty.clone()))
         .collect();
-    run_with_assets_and_conversions(&module.program, &types, &conversions, args, assets)
+    run_with_modules_and_assets(
+        &module.program,
+        &types,
+        &conversions,
+        runtime_modules(module),
+        args,
+        assets,
+    )
 }
 
 /// Execute an already-validated module with a fixed standard input buffer.
@@ -86,10 +116,11 @@ pub fn run_module_with_stdin(module: &Module, args: Vec<String>, stdin: String) 
         .iter()
         .map(|((start, end), ty)| ((*start as usize, *end as usize), ty.clone()))
         .collect();
-    morrow_interpreter::run_with_stdin_and_conversions(
+    run_with_modules_stdin_and_conversions(
         &module.program,
         &types,
         &conversions,
+        runtime_modules(module),
         args,
         assets,
         stdin,

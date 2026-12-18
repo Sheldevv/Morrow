@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use morrow_cli::{
-    analyze_with_check_config, bytecode_image, collect_assets, current_executable_has_fused_footer,
-    current_fused_payload, execute_tests_with_modules, execute_with_modules,
-    fuse_current_executable, fused_host_marked, human_size, project_template_for, read_source,
-    resolve_main_path, write_executable, Analysis, RelatedFileDiagnostics, HELLO_TEMPLATE,
-    LIBRARY_TEMPLATE,
+    analyze_with_check_config, bytecode_image_with_modules, collect_assets,
+    current_executable_has_fused_footer, current_fused_payload, execute_tests_with_modules,
+    execute_with_modules, fuse_current_executable, fused_host_marked, human_size,
+    project_template_for, read_source, resolve_main_path, write_executable, Analysis,
+    RelatedFileDiagnostics, HELLO_TEMPLATE, LIBRARY_TEMPLATE,
 };
 use morrow_semantics::CheckConfig;
 mod ecosystem;
@@ -143,6 +143,8 @@ fn print_help() {
            new --toolchain NAME  create a declarative toolchain project\n\
            init            create a project in the current directory\n\
            run [FILE] [ARGS...]  check and execute (default: src/main.morrow)\n\
+           run --native [FILE]     build and run natively in a temporary folder\n\
+           run --bytecode [FILE]   build a temporary .mbc image and run it\n\
            build [FILE]    build a native executable (default)\n\
            build --bytecode [FILE]  build a portable .mbc image\n\
            build --fused [FILE]     fuse the VM and image into one executable\n\
@@ -503,6 +505,12 @@ fn command_run(arguments: &[String]) -> ExitCode {
     let mut program_args = Vec::new();
     let mut after_separator = false;
     let mut toolchain_flag: Option<String> = None;
+    let mut run_native = false;
+    let mut run_bytecode = false;
+    let mut release = false;
+    let mut optimize: Option<morrow_native::OptLevel> = None;
+    let mut cc: Option<String> = None;
+    let mut target_name = "host".to_string();
     let mut index = 0;
     while index < arguments.len() {
         let argument = arguments[index].as_str();
@@ -519,6 +527,40 @@ fn command_run(arguments: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             }
+        } else if argument == "--native" && path.is_none() {
+            run_native = true;
+        } else if argument == "--bytecode" && path.is_none() {
+            run_bytecode = true;
+        } else if argument == "--release" && path.is_none() {
+            release = true;
+        } else if argument == "--opt" && path.is_none() {
+            index += 1;
+            let Some(value) = arguments.get(index) else {
+                eprintln!("morrow run: --opt needs 0, 1, 2, 3, s or z");
+                return ExitCode::from(2);
+            };
+            let Some(level) = morrow_native::OptLevel::parse(value) else {
+                eprintln!("morrow run: --opt needs 0, 1, 2, 3, s or z");
+                return ExitCode::from(2);
+            };
+            optimize = Some(level);
+        } else if argument == "--cc" && path.is_none() {
+            index += 1;
+            let Some(value) = arguments.get(index) else {
+                eprintln!("morrow run: --cc needs a compiler path");
+                return ExitCode::from(2);
+            };
+            cc = Some(value.clone());
+        } else if argument == "--target" && path.is_none() {
+            index += 1;
+            let Some(value) = arguments.get(index) else {
+                eprintln!("morrow run: --target needs a target name");
+                return ExitCode::from(2);
+            };
+            target_name = value.clone();
+        } else if path.is_none() && argument.starts_with('-') {
+            eprintln!("morrow run: unknown option `{argument}`");
+            return ExitCode::from(2);
         } else if path.is_none() {
             path = Some(argument);
         } else {
@@ -564,13 +606,20 @@ fn command_run(arguments: &[String]) -> ExitCode {
             eprintln!("morrow run: {error}");
             return ExitCode::from(1);
         }
-        let payload = match bytecode_image(
+        if loaded_modules.program_uses_native_library(&analysis.program) {
+            eprintln!(
+                "morrow run: this program uses a C library; a toolchain VM cannot call C functions"
+            );
+            return ExitCode::from(1);
+        }
+        let payload = match bytecode_image_with_modules(
             &path,
             source.len(),
             &analysis.program,
             &analysis.types,
             &analysis.conversions,
             Vec::new(),
+            loaded_modules.bytecode_modules(),
         ) {
             Ok(payload) => payload,
             Err(error) => {
@@ -605,6 +654,47 @@ fn command_run(arguments: &[String]) -> ExitCode {
             }
         };
     }
+    if run_native && run_bytecode {
+        eprintln!("morrow run: choose only one of --native and --bytecode");
+        return ExitCode::from(2);
+    }
+    let use_native = run_native
+        || (!run_bytecode && loaded_modules.program_uses_native_library(&analysis.program));
+    if use_native {
+        return run_native_temporary(
+            &path,
+            &source,
+            &analysis,
+            &loaded_modules,
+            &program_args,
+            release,
+            optimize,
+            cc.as_deref(),
+            &target_name,
+        );
+    }
+    if run_bytecode {
+        if loaded_modules.program_uses_native_library(&analysis.program) {
+            eprintln!("morrow run: this program uses a C library; a bytecode image cannot call C functions. Drop --bytecode to build and run it natively.");
+            return ExitCode::from(2);
+        }
+        let payload = match bytecode_image_with_modules(
+            &path,
+            source.len(),
+            &analysis.program,
+            &analysis.types,
+            &analysis.conversions,
+            Vec::new(),
+            loaded_modules.bytecode_modules(),
+        ) {
+            Ok(payload) => payload,
+            Err(error) => {
+                eprintln!("morrow run: {error}");
+                return ExitCode::from(1);
+            }
+        };
+        return run_image(&payload, program_args);
+    }
     let result = execute_with_modules(
         &analysis.program,
         &analysis.types,
@@ -615,6 +705,83 @@ fn command_run(arguments: &[String]) -> ExitCode {
     print!("{}", result.stdout);
     eprint!("{}", result.stderr);
     ExitCode::from(result.exit_code.clamp(0, 255) as u8)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_native_temporary(
+    path: &str,
+    source: &str,
+    analysis: &Analysis,
+    loaded_modules: &modules::LoadedModules,
+    program_args: &[String],
+    release: bool,
+    optimize: Option<morrow_native::OptLevel>,
+    cc: Option<&str>,
+    target_name: &str,
+) -> ExitCode {
+    let Some(target) = morrow_native::resolve(target_name) else {
+        eprintln!("morrow run: unknown target `{target_name}`; run `morrow target list`");
+        return ExitCode::from(2);
+    };
+    let optimize = optimize.unwrap_or(if release {
+        morrow_native::OptLevel::O2
+    } else {
+        morrow_native::OptLevel::O0
+    });
+    let directory = std::env::temp_dir().join(format!(
+        "morrow-run-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    if let Err(error) = std::fs::create_dir_all(&directory) {
+        eprintln!("morrow run: cannot create temporary build directory: {error}");
+        return ExitCode::from(1);
+    }
+    let executable = directory.join(morrow_native::output_name(Path::new(path)));
+    let options = morrow_native::BuildOptions {
+        output: executable,
+        optimize,
+        target,
+        cc: cc.map(str::to_string),
+        emit_c: None,
+    };
+    let (native_modules, libraries) = loaded_modules.native_modules();
+    let report = match morrow_native::build_with_modules(
+        &analysis.program,
+        &analysis.types,
+        &options,
+        &native_modules,
+        &libraries,
+    ) {
+        Ok(report) => report,
+        Err(morrow_native::NativeError::Diagnostics(diagnostics)) => {
+            eprint!("{}", render_all(path, source, &diagnostics));
+            let _ = std::fs::remove_dir_all(&directory);
+            return ExitCode::from(1);
+        }
+        Err(error) => {
+            eprintln!("morrow run: {error}");
+            let _ = std::fs::remove_dir_all(&directory);
+            return ExitCode::from(1);
+        }
+    };
+    let status = std::process::Command::new(&report.output)
+        .args(program_args)
+        .status();
+    let _ = std::fs::remove_dir_all(&directory);
+    match status {
+        Ok(status) => match status.code() {
+            Some(code) => ExitCode::from(code.clamp(0, 255) as u8),
+            None => ExitCode::from(1),
+        },
+        Err(error) => {
+            eprintln!("morrow run: cannot run the built program: {error}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn run_image(payload: &[u8], args: Vec<String>) -> ExitCode {
@@ -789,15 +956,6 @@ fn command_build(arguments: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     }
-    if !loaded_modules.runtime.is_empty()
-        && analysis.program.items.iter().any(|item| {
-            matches!(&item.kind, ItemKind::Use(declaration) if declaration.path.first().map(String::as_str) != Some("std"))
-        })
-    {
-        eprintln!("morrow build: `use` of library modules is not supported in native or bytecode builds yet; use `morrow run`");
-        return ExitCode::from(2);
-    }
-
     let project = toolchain::project_for_path(Path::new(&path));
     let pin_project = if std::env::var_os("MORROW_TOOLCHAIN_ACTIVE").is_some() {
         None
@@ -916,7 +1074,14 @@ fn command_build(arguments: &[String]) -> ExitCode {
             cc,
             emit_c,
         };
-        return match morrow_native::build(&analysis.program, &analysis.types, &options) {
+        let (native_modules, libraries) = loaded_modules.native_modules();
+        return match morrow_native::build_with_modules(
+            &analysis.program,
+            &analysis.types,
+            &options,
+            &native_modules,
+            &libraries,
+        ) {
             Ok(report) => {
                 println!(
                     "built native executable `{}` ({}, {}) with {}",
@@ -956,13 +1121,18 @@ fn command_build(arguments: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let payload = match bytecode_image(
+    if loaded_modules.program_uses_native_library(&analysis.program) {
+        eprintln!("morrow build: this program uses a C library through `use`; C functions need a native executable. Build without --bytecode/--fused, or run it with `morrow run`.");
+        return ExitCode::from(2);
+    }
+    let payload = match bytecode_image_with_modules(
         &path,
         source.len(),
         &analysis.program,
         &analysis.types,
         &analysis.conversions,
         assets,
+        loaded_modules.bytecode_modules(),
     ) {
         Ok(payload) => payload,
         Err(error) => {

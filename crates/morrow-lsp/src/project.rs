@@ -645,6 +645,8 @@ fn fetch_remote(
         let status = response.status().as_u16();
         let body = response
             .body_mut()
+            .with_config()
+            .limit(256 * 1024 * 1024)
             .read_to_vec()
             .map_err(|error| format!("cannot read registry response: {error}"))?;
         Ok((status, body))

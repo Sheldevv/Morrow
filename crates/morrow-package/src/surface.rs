@@ -1497,6 +1497,14 @@ fn parse_function(
     if ret.is_empty() {
         return None;
     }
+    // `static` helpers are internal (often in implementation sections) and
+    // not exported by the library, so they are not callable through the FFI.
+    if ret
+        .iter()
+        .any(|token| matches!(&token.tok, Tok::Ident(word) if word == "static"))
+    {
+        return None;
+    }
     let close = matching_paren(header, open)?;
     let params_tokens = &header[open + 1..close];
     let (params, variadic) = parse_params(params_tokens);
@@ -1672,6 +1680,57 @@ fn parse_struct_body(
         }
         if segment.is_empty() {
             continue;
+        }
+        // `float m0, m4, m8, m12;` declares several fields with one type.
+        let declarators = split_top_level(&segment, ',');
+        if declarators.len() > 1 {
+            let first = &declarators[0];
+            let first_name_index = first
+                .iter()
+                .rposition(|token| matches!(token.tok, Tok::Ident(_)));
+            let simple = declarators[1..].iter().all(|part| {
+                part.iter()
+                    .filter(|token| !matches!(token.tok, Tok::Punct('*')))
+                    .all(|token| matches!(token.tok, Tok::Ident(_)))
+                    && part
+                        .iter()
+                        .filter(|token| matches!(token.tok, Tok::Ident(_)))
+                        .count()
+                        == 1
+            });
+            if let (Some(name_index), true) = (first_name_index, simple) {
+                let ty = first[..name_index].to_vec();
+                let mut names = Vec::new();
+                if let Some(name) = ident_name(&first[name_index]) {
+                    names.push((name, &first[name_index]));
+                }
+                for part in &declarators[1..] {
+                    if let Some(token) =
+                        part.iter().find(|token| matches!(token.tok, Tok::Ident(_)))
+                    {
+                        if let Some(name) = ident_name(token) {
+                            names.push((name, token));
+                        }
+                    }
+                }
+                if !names.is_empty()
+                    && names
+                        .iter()
+                        .all(|(name, _)| !is_bad_identifier(name) && !seen.contains(name))
+                {
+                    for (name, token) in names {
+                        seen.insert(name.clone());
+                        let name = sanitize_identifier(&name);
+                        let doc = trailing.get(&token.line).cloned().unwrap_or_default();
+                        fields.push(RawField {
+                            name,
+                            ty: ty.clone(),
+                            doc: clean_doc(&doc),
+                        });
+                    }
+                    continue;
+                }
+            }
         }
         let (name, ty) = if segment
             .iter()

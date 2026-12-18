@@ -32,13 +32,17 @@ raylib 6.2 headers and native libraries for Linux, macOS and Windows with a
 generated Morrow binding header and docs.
 
 Morrow programs import project dependencies with `use` in `morrow check`,
-`morrow run`, `morrow test` and `morrow lsp`. The loader reads Morrow source,
-`.mh` headers and C header declarations, so imported functions, types,
-constants, docs and parameter names reach the checker, interpreter and language
-server. Bytecode and native `morrow build` do not link library imports yet, and
-Morrow cannot call C yet. `morrow-gfx` and `morrow-gui` do not have native
-window or GPU backends. These packages are also complete distribution artifacts
-for the registry; their README files state the same limits.
+`morrow run`, `morrow test`, `morrow lsp` and `morrow build`. The loader reads
+Morrow source, `.mh` headers and C header declarations, so imported functions,
+types, constants, docs and parameter names reach the checker, interpreter,
+language server and native backend. Native `morrow build` compiles imported
+Morrow modules and links a packaged C library for the target platform. Bytecode
+and fused builds embed pure-Morrow modules; they refuse modules that bind C
+functions. When a program imports a C library, `morrow run` builds natively in
+a temporary folder and runs the result. `morrow-gfx` and `morrow-gui` do not
+have native window or GPU backends. These packages are also complete
+distribution artifacts for the registry; their README files state the same
+limits.
 
 ## A Morrow library
 
@@ -153,15 +157,18 @@ morrow inspect morrowmath-1.0.0.mpk --list --verify
 The package then contains `native/linux-x86_64/libmorrowmath.a` and the public
 header. A consumer must select the directory for its own platform.
 
-### Current limit
+### Calling the library
 
-Morrow cannot call C yet. There is no `extern` block and no binding generator,
-so C functions do not execute. The checker, interpreter and language server do
-read the C header declarations of a dependency: structs, constants, function
-signatures, parameters and attached comments type-check and complete after
-`use`. Calling a C function in the interpreter panics with an explicit message
-until native FFI exists. The C library itself is real and its test runs with
-`cc`. See [spec/11](../spec/11-ffi.md#119-packaged-c-libraries).
+Native `morrow build` includes the packaged C header and links the packaged
+library for the target platform, so C functions declared in the header can be
+called directly. `morrow run` detects a program that imports a native library,
+builds a native executable in a temporary folder, runs it and removes the
+folder. If no packaged library exists for the target platform, the C compiler
+reports the missing symbols. The bytecode VM and interpreter cannot call C:
+bytecode and fused builds refuse modules with C bindings, and calling a C
+function in the interpreter panics with an explicit message. The C library
+itself is real and its test runs with `cc`. See
+[spec/11](../spec/11-ffi.md#119-packaged-c-libraries).
 
 ## Dependencies
 

@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MAGIC: [u8; 8] = *b"MORROWBC";
 pub const FORMAT_MAJOR: u16 = 1;
-pub const FORMAT_MINOR: u16 = 0;
+pub const FORMAT_MINOR: u16 = 1;
 pub const HEADER_LEN: usize = 32;
 
 /// Largest image the loader accepts. This is a safety limit, not a language
@@ -55,6 +55,37 @@ pub struct Asset {
     pub bytes: Vec<u8>,
 }
 
+/// One imported library module embedded in an image.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BytecodeModule {
+    pub names: Vec<String>,
+    pub program: Program,
+    pub types: BTreeMap<u64, Ty>,
+    pub conversions: BTreeMap<(u64, u64), Ty>,
+}
+
+impl BytecodeModule {
+    pub fn new(
+        names: Vec<String>,
+        program: Program,
+        types: HashMap<usize, Ty>,
+        conversions: HashMap<(usize, usize), Ty>,
+    ) -> BytecodeModule {
+        BytecodeModule {
+            names,
+            program,
+            types: types
+                .into_iter()
+                .map(|(offset, ty)| (offset as u64, ty))
+                .collect(),
+            conversions: conversions
+                .into_iter()
+                .map(|((start, end), ty)| ((start as u64, end as u64), ty))
+                .collect(),
+        }
+    }
+}
+
 /// A checked Morrow program, ready for execution or distribution.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Module {
@@ -66,6 +97,21 @@ pub struct Module {
     pub types: BTreeMap<u64, Ty>,
     pub conversions: BTreeMap<(u64, u64), Ty>,
     pub assets: Vec<Asset>,
+    /// Imported library modules (`use`), available at run time.
+    pub modules: Vec<BytecodeModule>,
+}
+
+/// Format 1.0 image body, without embedded library modules.
+#[derive(Deserialize)]
+struct ModuleV0 {
+    format_major: u16,
+    format_minor: u16,
+    source_name: String,
+    source_len: u64,
+    program: Program,
+    types: BTreeMap<u64, Ty>,
+    conversions: BTreeMap<(u64, u64), Ty>,
+    assets: Vec<Asset>,
 }
 
 impl Module {
@@ -94,7 +140,14 @@ impl Module {
                 .map(|((start, end), ty)| ((start as u64, end as u64), ty))
                 .collect(),
             assets,
+            modules: Vec::new(),
         }
+    }
+
+    /// Attach imported library modules to this image.
+    pub fn with_modules(mut self, modules: Vec<BytecodeModule>) -> Module {
+        self.modules = modules;
+        self
     }
 
     /// Structural checks that do not need the source text.
@@ -323,11 +376,30 @@ pub fn decode(image: &[u8]) -> Result<Module, BytecodeError> {
     if found != expected {
         return Err(BytecodeError::ChecksumMismatch { expected, found });
     }
-    let module: Module = bincode::DefaultOptions::new()
-        .with_fixint_encoding()
-        .with_limit(MAX_PAYLOAD as u64)
-        .deserialize(payload)
-        .map_err(|error| BytecodeError::Decode(error.to_string()))?;
+    let module: Module = if minor == 0 {
+        let old: ModuleV0 = bincode::DefaultOptions::new()
+            .with_fixint_encoding()
+            .with_limit(MAX_PAYLOAD as u64)
+            .deserialize(payload)
+            .map_err(|error| BytecodeError::Decode(error.to_string()))?;
+        Module {
+            format_major: old.format_major,
+            format_minor: old.format_minor,
+            source_name: old.source_name,
+            source_len: old.source_len,
+            program: old.program,
+            types: old.types,
+            conversions: old.conversions,
+            assets: old.assets,
+            modules: Vec::new(),
+        }
+    } else {
+        bincode::DefaultOptions::new()
+            .with_fixint_encoding()
+            .with_limit(MAX_PAYLOAD as u64)
+            .deserialize(payload)
+            .map_err(|error| BytecodeError::Decode(error.to_string()))?
+    };
     module.validate()?;
     Ok(module)
 }

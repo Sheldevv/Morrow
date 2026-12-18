@@ -251,7 +251,8 @@ pub fn run_with_modules(
     run_with_modules_and_assets(program, types, conversions, modules, args, Vec::new())
 }
 
-fn run_with_modules_and_assets(
+/// Run a checked program with imported library modules and embedded assets.
+pub fn run_with_modules_and_assets(
     program: &Program,
     types: &HashMap<usize, Ty>,
     conversions: &HashMap<(usize, usize), Ty>,
@@ -298,6 +299,30 @@ pub fn run_with_stdin_and_conversions(
         types,
         conversions,
         Vec::new(),
+        args,
+        assets,
+        Some(stdin),
+        false,
+    );
+    interpreter.run_main()
+}
+
+/// Run a checked program with imported library modules and a fixed standard
+/// input buffer. Output is captured in `RunResult`.
+pub fn run_with_modules_stdin_and_conversions(
+    program: &Program,
+    types: &HashMap<usize, Ty>,
+    conversions: &HashMap<(usize, usize), Ty>,
+    modules: Vec<RuntimeModule>,
+    args: Vec<String>,
+    assets: Vec<(String, Vec<u8>)>,
+    stdin: String,
+) -> RunResult {
+    let mut interpreter = Interpreter::new(
+        program,
+        types,
+        conversions,
+        modules,
         args,
         assets,
         Some(stdin),

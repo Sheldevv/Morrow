@@ -67,10 +67,17 @@ The dependency API surface is built from Morrow source, `.mh` headers or C
 header declarations (types, constants, function signatures, parameters and
 attached comments). Path dependencies are read from their directory; `.mpk`
 packages come from `.morrow/packages`, the shared cache, or the registry, which
-is queried and cached on demand. Calling a C function in the interpreter panics
-with an explicit message until FFI exists. Bytecode and native `morrow build`
-reject library imports and multi-file project builds; use `morrow run`,
-`morrow test` or `morrow check`. See [libraries.md](libraries.md).
+is queried and cached on demand.
+
+Native `morrow build` compiles imported library modules and links packaged C
+libraries (headers and the library for the target platform). Bytecode and fused
+builds embed pure-Morrow library modules; they refuse modules that bind C
+functions, because the VM cannot call C. When a program imports a C library,
+`morrow run` builds a native executable in a temporary folder, runs it and
+removes the folder. `morrow run --native` and `morrow run --bytecode` force a
+mode; `--release`, `--opt`, `--cc` and `--target` customize the temporary
+native build. Multi-file project builds still need `morrow run` or
+`morrow check`. See [libraries.md](libraries.md).
 
 ## Build options
 
