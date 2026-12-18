@@ -387,6 +387,8 @@ impl<'a> Parser<'a> {
             ItemKind::Function(self.parse_fn(attributes.clone()))
         } else if self.at_kw("const") {
             ItemKind::Constant(self.parse_const())
+        } else if self.at_kw("var") {
+            ItemKind::GlobalVar(self.parse_global_var())
         } else if self.at_kw("type") {
             match self.parse_type_decl() {
                 Some(mut decl) => {
@@ -861,6 +863,28 @@ impl<'a> Parser<'a> {
         let value = self.parse_expr();
         let _ = start;
         ConstDecl {
+            name,
+            name_span,
+            ty,
+            value,
+        }
+    }
+
+    fn parse_global_var(&mut self) -> GlobalVarDecl {
+        self.bump(); // var
+        let (name, name_span) = self.expect_ident();
+        let ty = if self.eat_punct(Punct::Colon) {
+            Some(self.parse_type())
+        } else {
+            None
+        };
+        let value = if self.eat_punct(Punct::Eq) {
+            self.skip_newlines();
+            Some(self.parse_expr())
+        } else {
+            None
+        };
+        GlobalVarDecl {
             name,
             name_span,
             ty,
@@ -1932,7 +1956,22 @@ impl<'a> Parser<'a> {
         }
         if self.at_kw("defer") {
             self.bump();
-            let block = self.parse_block();
+            let block = if self.at_punct(Punct::LBrace) {
+                self.parse_block()
+            } else {
+                let expr = self.parse_expr();
+                let span = Span::new(start, self.span().end);
+                Block {
+                    attributes: Vec::new(),
+                    statements: vec![Stmt {
+                        attributes: Vec::new(),
+                        span,
+                        kind: StmtKind::Expr(expr),
+                    }],
+                    tail: None,
+                    span,
+                }
+            };
             return Stmt {
                 attributes,
                 span: Span::new(start, self.span().end),
@@ -2005,6 +2044,26 @@ impl<'a> Parser<'a> {
                     place: expr,
                     op,
                     value,
+                },
+            };
+        }
+        let increment = if self.eat_punct(Punct::PlusPlus) {
+            Some(AssignOp::Add)
+        } else if self.eat_punct(Punct::MinusMinus) {
+            Some(AssignOp::Sub)
+        } else {
+            None
+        };
+        if let Some(op) = increment {
+            let span = Span::new(start, self.span().end);
+            let one = Expr::new(ExprKind::Int(1), self.span());
+            return Stmt {
+                attributes,
+                span,
+                kind: StmtKind::Assign {
+                    place: expr,
+                    op,
+                    value: one,
                 },
             };
         }
@@ -2616,6 +2675,22 @@ impl<'a> Parser<'a> {
                         span,
                     )
                 };
+                continue;
+            }
+            if self.at_punct(Punct::Question)
+                && matches!(self.peek_kind(1), TokenKind::Punct(Punct::Dot))
+            {
+                self.bump(); // ?
+                self.bump(); // .
+                let (name, _) = self.expect_ident();
+                let span = expr.span.join(self.span());
+                expr = Expr::new(
+                    ExprKind::OptionalField {
+                        base: Box::new(expr),
+                        name,
+                    },
+                    span,
+                );
                 continue;
             }
             if self.at_punct(Punct::Question) {
@@ -3333,7 +3408,7 @@ impl<'a> Parser<'a> {
             self.expect_punct(Punct::Eq);
             let value = self.parse_header_expr();
             self.skip_newlines();
-            let then_block = self.parse_block();
+            let then_block = self.parse_branch_block();
             let else_branch = self.parse_else();
             return Expr::new(
                 ExprKind::IfLet {
@@ -3347,7 +3422,7 @@ impl<'a> Parser<'a> {
         }
         let cond = self.parse_header_expr();
         self.skip_newlines();
-        let then_block = self.parse_block();
+        let then_block = self.parse_branch_block();
         let else_branch = self.parse_else();
         Expr::new(
             ExprKind::If {
@@ -3357,6 +3432,22 @@ impl<'a> Parser<'a> {
             },
             Span::new(start, self.span().end),
         )
+    }
+
+    /// A braced block, or one statement without braces: `if ok return value`.
+    fn parse_branch_block(&mut self) -> Block {
+        if self.at_punct(Punct::LBrace) {
+            return self.parse_block();
+        }
+        let start = self.span().start;
+        let statement = self.parse_statement();
+        let span = Span::new(start, self.span().end);
+        Block {
+            attributes: Vec::new(),
+            statements: vec![statement],
+            tail: None,
+            span,
+        }
     }
 
     fn parse_else(&mut self) -> Option<Box<Expr>> {
@@ -3378,12 +3469,10 @@ impl<'a> Parser<'a> {
                 Span::new(start, self.span().end),
             )))
         } else {
-            self.error(
-                "P0015",
-                "expected `if` or a block after `else`",
-                self.span(),
-            );
-            None
+            let start = self.span().start;
+            let block = self.parse_branch_block();
+            let span = Span::new(start, self.span().end);
+            Some(Box::new(Expr::new(ExprKind::Block(block), span)))
         }
     }
 

@@ -215,6 +215,7 @@ struct Checker<'a> {
     fns: HashMap<String, FnSig>,
     methods: HashMap<(String, String), FnSig>,
     consts: HashMap<String, Ty>,
+    globals: HashMap<String, VarInfo>,
     fn_decls: HashMap<String, &'a FnDecl>,
     method_decls: HashMap<(String, String), &'a FnDecl>,
     modules: Vec<ModuleApi>,
@@ -278,6 +279,7 @@ impl<'a> Checker<'a> {
             fns: HashMap::new(),
             methods: HashMap::new(),
             consts: HashMap::new(),
+            globals: HashMap::new(),
             fn_decls: HashMap::new(),
             method_decls: HashMap::new(),
             modules: modules.to_vec(),
@@ -401,11 +403,19 @@ impl<'a> Checker<'a> {
             if *actual == Ty::Int && *expected == Ty::Float {
                 return true;
             }
-            if self.leniency.extended_casts_enabled() {
-                if *actual == Ty::Char && *expected == Ty::Text {
+            if *actual == Ty::Number && matches!(expected, Ty::Int | Ty::Float) {
+                return true;
+            }
+            if let Ty::Option(inner) = actual {
+                if **inner == *expected {
                     return true;
                 }
-                if matches!(expected, Ty::Option(inner) if **inner == *actual) {
+            }
+            if matches!(expected, Ty::Option(inner) if **inner == *actual) {
+                return true;
+            }
+            if self.leniency.extended_casts_enabled() {
+                if *actual == Ty::Char && *expected == Ty::Text {
                     return true;
                 }
             }
@@ -445,15 +455,26 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn declare_global(&mut self, name: &str, ty: Ty) {
-        if self.scopes.is_empty() {
-            self.scopes.push(HashMap::new());
+    fn declare_global(&mut self, name: &str, ty: Ty, mutable: bool) {
+        if name == "_" {
+            return;
         }
-        self.declare(name, ty, false);
+        self.globals.insert(
+            name.to_string(),
+            VarInfo {
+                ty,
+                mutable,
+                moved: false,
+            },
+        );
     }
 
     fn lookup(&self, name: &str) -> Option<&VarInfo> {
-        self.scopes.iter().rev().find_map(|scope| scope.get(name))
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name))
+            .or_else(|| self.globals.get(name))
     }
 
     fn lookup_mut(&mut self, name: &str) -> Option<&mut VarInfo> {
@@ -461,6 +482,7 @@ impl<'a> Checker<'a> {
             .iter_mut()
             .rev()
             .find_map(|scope| scope.get_mut(name))
+            .or_else(|| self.globals.get_mut(name))
     }
 
     // ------------------------------------------------------------------
@@ -1047,7 +1069,42 @@ impl<'a> Checker<'a> {
             }
             let ty = expected.unwrap_or(value_ty);
             self.consts.insert(constant.name.clone(), ty.clone());
-            self.declare_global(&constant.name, ty);
+            self.declare_global(&constant.name, ty, false);
+            self.pop_scope();
+            self.leave_attributes(saved);
+        }
+        for item in &program.items {
+            let ItemKind::GlobalVar(variable) = &item.kind else {
+                continue;
+            };
+            let saved = self.enter_attributes(&item.attributes);
+            self.scopes.clear();
+            self.push_scope();
+            let annotation = variable.ty.as_ref().map(|ty| self.resolve_type(ty));
+            let ty = if let Some(value) = &variable.value {
+                let value_ty = self.check_expr(value, annotation.as_ref());
+                let target = annotation.clone().unwrap_or(value_ty.clone());
+                self.expect(&value_ty, &target, value.span);
+                target
+            } else if let Some(annotation) = annotation {
+                if !self.has_default_value(&annotation) {
+                    self.error(
+                        "T033",
+                        format!("`{annotation}` has no default value; add an initializer"),
+                        variable.name_span,
+                    );
+                }
+                annotation
+            } else {
+                self.error(
+                    "T033",
+                    "a top-level `var` without an initializer needs a type annotation",
+                    variable.name_span,
+                );
+                Ty::Unknown
+            };
+            self.consts.insert(variable.name.clone(), ty.clone());
+            self.declare_global(&variable.name, ty, true);
             self.pop_scope();
             self.leave_attributes(saved);
         }
@@ -2878,6 +2935,15 @@ impl<'a> Checker<'a> {
             | Ty::Option(_) => true,
             Ty::Tuple(items) => items.iter().all(|item| self.has_default_value(item)),
             Ty::Array(inner, _) => self.has_default_value(inner),
+            Ty::Named(name) => self
+                .structs
+                .get(name)
+                .or_else(|| self.module_structs.get(name))
+                .is_some_and(|info| {
+                    info.fields
+                        .iter()
+                        .all(|field| field.has_default || self.has_default_value(&field.ty))
+                }),
             _ => false,
         }
     }
@@ -3476,6 +3542,14 @@ impl<'a> Checker<'a> {
                 let base_ty = self.check_expr(base, None);
                 self.field_type(&base_ty, name, expr.span)
             }
+            ExprKind::OptionalField { base, name } => {
+                let base_ty = self.check_expr(base, None);
+                let inner = match base_ty {
+                    Ty::Option(inner) => *inner,
+                    other => other,
+                };
+                self.field_type(&inner, name, expr.span)
+            }
             ExprKind::Index { base, index } => {
                 let base_ty = self.check_expr(base, None);
                 let index_ty = self.check_expr(index, None);
@@ -3910,7 +3984,10 @@ impl<'a> Checker<'a> {
         if segments.len() == 2 && segments[0] == "Json" && segments[1] == "Null" {
             return Ty::Json;
         }
-        if segments.len() >= 2 {
+        if segments.len() >= 2
+            && !self.enums.contains_key(&segments[0])
+            && !self.structs.contains_key(&segments[0])
+        {
             if let Some((index, rest)) = self.resolve_module_path(segments) {
                 if rest.len() == 1 {
                     let name = &rest[0];
@@ -4192,8 +4269,18 @@ impl<'a> Checker<'a> {
                 }
             }
             BinOp::Eq | BinOp::NotEq => {
-                let left_ty = self.check_expr(left, None);
-                let right_ty = self.check_expr(right, None);
+                let left_variant = matches!(left.kind, ExprKind::Variant { .. });
+                let right_variant = matches!(right.kind, ExprKind::Variant { .. });
+                let (left_ty, right_ty) = if left_variant && !right_variant {
+                    let right_ty = self.check_expr(right, None);
+                    let left_ty = self.check_expr(left, Some(&right_ty));
+                    (left_ty, right_ty)
+                } else {
+                    let left_ty = self.check_expr(left, None);
+                    let expected = right_variant.then_some(&left_ty);
+                    let right_ty = self.check_expr(right, expected);
+                    (left_ty, right_ty)
+                };
                 if self
                     .numeric_operand_types(&left_ty, &right_ty, left.span, right.span)
                     .is_none()
@@ -5148,7 +5235,10 @@ impl<'a> Checker<'a> {
         if segments.is_empty() {
             return None;
         }
-        if self.lookup(&segments[0]).is_some() {
+        if self.lookup(&segments[0]).is_some()
+            || self.enums.contains_key(&segments[0])
+            || self.structs.contains_key(&segments[0])
+        {
             return None;
         }
         self.resolve_module_path(&segments)
@@ -5502,6 +5592,7 @@ impl<'a> Checker<'a> {
     ) -> Option<Ty> {
         let mut is_mut = false;
         let mut consumes_args = false;
+        let mut allow_iter_change = false;
         let result = match (receiver_ty, name) {
             (Ty::Text, "len") => {
                 self.no_args(args, name, span);
@@ -5571,10 +5662,21 @@ impl<'a> Checker<'a> {
                 self.no_args(args, name, span);
                 Ty::Bool
             }
-            (Ty::List(element), "push") => {
+            (Ty::List(element), "push") | (Ty::List(element), "add") => {
                 self.one_arg(args, element, name, span);
                 is_mut = true;
                 consumes_args = true;
+                Ty::Unit
+            }
+            (Ty::List(_), "clear") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                Ty::Unit
+            }
+            (Ty::List(element), "remove") => {
+                self.one_arg(args, element, name, span);
+                is_mut = true;
+                allow_iter_change = true;
                 Ty::Unit
             }
             (Ty::List(element), "pop") => {
@@ -5968,7 +6070,7 @@ impl<'a> Checker<'a> {
             }
             _ => return None,
         };
-        if is_mut {
+        if is_mut && !allow_iter_change {
             if let Some(root) = place_root(receiver) {
                 if self.iter_roots.iter().any(|active| active == &root) {
                     self.error(
@@ -6656,7 +6758,7 @@ pub fn module_api(name: &str, source: &str) -> Option<ModuleApi> {
     }
     let mut checker = Checker::with_modules(&parsed.program, &[]);
     checker.run_with_options(false);
-    let mut api = extract_module_api(name, &parsed.program, &checker, false);
+    let mut api = extract_module_api(name, &parsed.program, &checker, false, false);
     api.is_dependency = true;
     if let Some(package) = &parsed.program.package {
         api.package = Some(package.path.join("."));
@@ -6675,7 +6777,10 @@ pub(crate) fn project_file_api(
 ) -> ModuleApi {
     let mut checker = Checker::with_modules_config(program, modules, config);
     checker.run_with_options(false);
-    extract_module_api(name, program, &checker, true)
+    // Files without an explicit `package` declaration share the default
+    // project package, so their top-level declarations are discoverable.
+    let include_private = program.package.is_none();
+    extract_module_api(name, program, &checker, true, include_private)
 }
 
 fn extract_module_api(
@@ -6683,6 +6788,7 @@ fn extract_module_api(
     program: &Program,
     checker: &Checker<'_>,
     include_package_visibility: bool,
+    include_private: bool,
 ) -> ModuleApi {
     let mut api = ModuleApi {
         name: name.to_string(),
@@ -6690,7 +6796,8 @@ fn extract_module_api(
     };
     for item in &program.items {
         let include = item.visibility == Visibility::Public
-            || (include_package_visibility && item.visibility == Visibility::Package);
+            || (include_package_visibility && item.visibility == Visibility::Package)
+            || (include_private && item.visibility == Visibility::Private);
         if !include {
             continue;
         }

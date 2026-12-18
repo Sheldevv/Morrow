@@ -161,6 +161,28 @@ impl<'a> Collector<'a> {
     fn item(&mut self, item: &Item) {
         match &item.kind {
             ItemKind::Function(function) => self.function(function, None, item.visibility),
+            ItemKind::GlobalVar(variable) => {
+                let name = &variable.name;
+                self.items.push(Symbol {
+                    name: name.clone(),
+                    kind: SymbolKind::Variable,
+                    name_span: variable.name_span,
+                    detail: format!(
+                        "var {}{}",
+                        name,
+                        variable
+                            .ty
+                            .as_ref()
+                            .map(|ty| format!(": {}", type_text(ty)))
+                            .unwrap_or_default()
+                    ),
+                    doc: doc_comment(self.source, item.span.start),
+                    ty: variable.ty.as_ref().and_then(type_ty),
+                    container: None,
+                    scope: item.span,
+                    visibility: item.visibility,
+                });
+            }
             ItemKind::Constant(constant) => {
                 let name = &constant.name;
                 self.items.push(Symbol {
@@ -539,7 +561,9 @@ impl<'a> Collector<'a> {
                     self.expr(value, scope);
                 }
             }
-            ExprKind::Field { base, .. } => self.expr(base, scope),
+            ExprKind::Field { base, .. } | ExprKind::OptionalField { base, .. } => {
+                self.expr(base, scope)
+            }
             ExprKind::Index { base, index } => {
                 self.expr(base, scope);
                 self.expr(index, scope);

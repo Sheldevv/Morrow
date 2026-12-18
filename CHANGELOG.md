@@ -131,6 +131,21 @@
   `FilePathList` and `TextJoin` marshalling in Raylib; new tests cover single
   strings, list arguments, array returns, struct conversion, empty arrays and
   ownership cleanup.
+- **Native support for Flappy Bird-style programs (18 December 2026 update)**:
+  the parser, checker, LSP and native direct backend now support top-level
+  `var` globals (including typed globals without initializer), `++`/`--`,
+  one-line `if`/`else` bodies, `defer expr`, optional chaining `?.`, local
+  enum paths such as `.Start` and `GameState.Playing`, `match` on unit enums,
+  struct default fields, `List` methods `.add`, `.clear`, `.len` and `.remove`,
+  and `for mut` loops over lists with removal of the current item. Slight
+  leniency now allows `Number`, `Int` and `Float` conversions and `Option`
+  wrapping/unwrapping. Native builds include project source modules, convert
+  C calls and struct helpers such as `rectangle(...)` and `vector2(...)`, and
+  emit runtime helpers for optional values, lists, enums and globals. Project
+  API discovery also includes declarations from files without a `package`.
+  Native and interpreter leniency conversion paths are updated; all workspace
+  tests pass.
+
 - A separate beginner **Learn** area on the website (`#/learn`, `learn/*.md`)
   with nine short lessons that start from zero programming knowledge. Learn has
   its own sidebar, search and version selector. Docs remains the deeper

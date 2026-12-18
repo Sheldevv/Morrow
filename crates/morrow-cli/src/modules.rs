@@ -77,17 +77,27 @@ impl LoadedModules {
             }
         }
         let mut modules = Vec::new();
-        for (dep_index, dep) in self.native.iter().enumerate() {
-            for runtime in &self.runtime {
-                if runtime.names.iter().any(|name| dep.names.contains(name)) {
-                    modules.push(morrow_native::NativeModule {
-                        names: runtime.names.clone(),
-                        program: runtime.program.clone(),
-                        types: runtime.types.clone(),
-                        library: dep_library[dep_index],
-                    });
-                }
+        for runtime in &self.runtime {
+            let dependency = self
+                .native
+                .iter()
+                .position(|dep| runtime.names.iter().any(|name| dep.names.contains(name)));
+            let library = dependency.and_then(|index| dep_library[index]);
+            let project = dependency.is_none();
+            if project
+                && runtime.program.items.iter().any(|item| {
+                    matches!(&item.kind, ItemKind::Function(function) if function.name == "main")
+                })
+            {
+                continue;
             }
+            modules.push(morrow_native::NativeModule {
+                names: runtime.names.clone(),
+                program: runtime.program.clone(),
+                types: runtime.types.clone(),
+                library,
+                project,
+            });
         }
         (modules, libraries)
     }

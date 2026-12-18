@@ -2583,7 +2583,9 @@ fn hints_in_expr(
                 hints_in_expr(document, value, hints, seen);
             }
         }
-        ExprKind::Field { base, .. } => hints_in_expr(document, base, hints, seen),
+        ExprKind::Field { base, .. } | ExprKind::OptionalField { base, .. } => {
+            hints_in_expr(document, base, hints, seen)
+        }
         ExprKind::Index { base, index } => {
             hints_in_expr(document, base, hints, seen);
             hints_in_expr(document, index, hints, seen);

@@ -669,6 +669,7 @@ impl<'a> Interpreter<'a> {
     fn coerce_to_declared(&self, value: Value, span: Span) -> Result<Value, Signal> {
         let (types, conversions) = self.active_type_maps();
         let explicit = conversions.get(&(span.start, span.end)).cloned();
+        let has_explicit = explicit.is_some();
         let target = match explicit {
             Some(target) => target,
             None => match types.get(&span.start) {
@@ -701,6 +702,21 @@ impl<'a> Interpreter<'a> {
                     Ok(value)
                 } else {
                     Ok(some_value(value))
+                }
+            }
+            (_, Value::Enum {
+                type_name,
+                variant,
+                fields,
+            }) if has_explicit && type_name == "Option" => {
+                if variant == "Some" {
+                    Ok(fields
+                        .into_iter()
+                        .next()
+                        .map(|(_, value)| value)
+                        .unwrap_or(Value::Unit))
+                } else {
+                    Err(Signal::Panic("optional value is `None`".into()))
                 }
             }
             (Ty::Named(name), Value::Record(fields)) => {
@@ -813,6 +829,29 @@ impl<'a> Interpreter<'a> {
                 }
                 let base_value = self.eval_expr(base)?;
                 self.read_field(&base_value, name, expr)
+            }
+            ExprKind::OptionalField { base, name } => {
+                let base_value = self.eval_expr(base)?;
+                match base_value {
+                    Value::Enum {
+                        ref type_name,
+                        ref variant,
+                        ref fields,
+                    } if type_name == "Option" => {
+                        if variant == "Some" {
+                            let inner = fields
+                                .first()
+                                .map(|(_, value)| value.clone())
+                                .unwrap_or(Value::Unit);
+                            self.read_field(&inner, name, expr)
+                        } else {
+                            Err(Signal::Panic(format!(
+                                "optional field `{name}` read from `None`"
+                            )))
+                        }
+                    }
+                    other => self.read_field(&other, name, expr),
+                }
             }
             ExprKind::Index { base, index } => {
                 let base_value = self.eval_expr(base)?;
@@ -2076,12 +2115,26 @@ impl<'a> Interpreter<'a> {
             })),
             (Value::List(items), "len") => Some(Ok(Value::Int(items.len() as i64))),
             (Value::List(items), "isEmpty") => Some(Ok(Value::Bool(items.is_empty()))),
-            (Value::List(items), "push") => {
+            (Value::List(items), "push") | (Value::List(items), "add") => {
                 if let Some(value) = args.first() {
                     items.push(value.clone());
                     Some(Ok(Value::Unit))
                 } else {
                     Some(Err(Signal::Panic("push needs a value".into())))
+                }
+            }
+            (Value::List(items), "clear") => {
+                items.clear();
+                Some(Ok(Value::Unit))
+            }
+            (Value::List(items), "remove") => {
+                if let Some(value) = args.first() {
+                    if let Some(index) = items.iter().position(|item| values_equal(item, value)) {
+                        items.remove(index);
+                    }
+                    Some(Ok(Value::Unit))
+                } else {
+                    Some(Err(Signal::Panic("remove needs a value".into())))
                 }
             }
             (Value::List(items), "pop") => Some(Ok(match items.pop() {

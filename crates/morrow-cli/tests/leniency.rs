@@ -119,13 +119,19 @@ fn main() {
 
     for source in [
         "@leniency(\"slight\")\nfn main() { let s: Text = 'a' }",
-        "@leniency(\"slight\")\nfn main() { let o: Option<Int> = 1 }",
         "@leniency(\"slight\")\nfn main() { let j: Json = 1 }",
         "@leniency(\"slight\")\nfn main() { let n: Int = 1.0 }",
     ] {
         let output = check_source("slight-no", source);
         assert_error(&output, "error[T030]");
     }
+
+    // Slight wraps values into an Option where an Option is expected.
+    let wrapped = run_source(
+        "slight-option",
+        "@leniency(\"slight\")\nfn main() { let o: Option<Int> = 1\nprint(o.unwrapOr(0)) }",
+    );
+    assert_eq!(assert_ok(&wrapped), "1\n");
 }
 
 #[test]
@@ -547,10 +553,20 @@ fn main() {
     assert_ok(&tests);
     assert!(stdout(&tests).contains("test conversionWorks ... ok"));
 
-    // The native direct backend refuses non-strict leniency instead of
-    // compiling different semantics.
-    let native = morrow(&directory, &["build", file.to_str().unwrap()]);
-    assert_error(&native, "error[N001]");
+    // The native direct backend compiles the lenient conversions too.
+    let native = directory.join("native-app");
+    let build = morrow(
+        &directory,
+        &[
+            "build",
+            file.to_str().unwrap(),
+            "-o",
+            native.to_str().unwrap(),
+        ],
+    );
+    assert_ok(&build);
+    let native_run = Command::new(&native).output().unwrap();
+    assert_eq!(assert_ok(&native_run), expected);
 }
 
 #[test]

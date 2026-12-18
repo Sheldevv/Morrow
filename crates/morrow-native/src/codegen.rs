@@ -34,6 +34,16 @@ pub enum CType {
     Struct(usize),
     /// A closure or function value. The index refers to `Codegen::fn_types`.
     Function(usize),
+    /// A dynamic numeric value that keeps its integer/float representation.
+    Number,
+    /// An opaque C pointer (used for `Any` fields such as `Image.data`).
+    Pointer,
+    /// `Option<T>`; the index refers to `Codegen::option_types`.
+    Option(usize),
+    /// A growable list of structs; the index refers to `Codegen::structs`.
+    StructList(usize),
+    /// A unit enum; the index refers to `Codegen::enums`.
+    Enum(usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +68,8 @@ pub struct NativeModule {
     pub types: HashMap<usize, Ty>,
     /// Index into the `NativeLibrary` list when the module binds a C library.
     pub library: Option<usize>,
+    /// True for a source file of the current project (project-wide declarations).
+    pub project: bool,
 }
 
 /// C headers and native libraries for one package, selected for the target.
@@ -73,7 +85,29 @@ struct StructDef {
     name: String,
     c_name: String,
     fields: Vec<(String, CType)>,
+    defaults: HashMap<String, Expr>,
     valid: bool,
+}
+
+#[derive(Clone, Debug)]
+struct GlobalDef {
+    c_name: String,
+    ty: CType,
+    mutable: bool,
+    value: Option<Expr>,
+}
+
+#[derive(Clone, Debug)]
+struct EnumDef {
+    name: String,
+    c_name: String,
+    variants: HashMap<String, i64>,
+}
+
+#[derive(Clone, Debug)]
+struct ForMutContext {
+    list_code: String,
+    removed_flag: String,
 }
 
 #[derive(Clone, Debug)]
@@ -123,6 +157,7 @@ struct Codegen<'a> {
     structs: Vec<StructDef>,
     main_structs: HashMap<String, usize>,
     modules: Vec<ModuleScope>,
+    module_project: Vec<bool>,
     unqualified: Vec<String>,
     qualified: HashMap<String, String>,
     current_module: Option<usize>,
@@ -132,8 +167,14 @@ struct Codegen<'a> {
     scopes: Vec<HashMap<String, Local>>,
     counter: usize,
     fn_types: RefCell<Vec<FnType>>,
+    option_types: RefCell<Vec<CType>>,
     closures: Vec<ClosureThunk>,
     closure_counter: usize,
+    globals: HashMap<String, GlobalDef>,
+    global_inits: Vec<String>,
+    enums: Vec<EnumDef>,
+    main_enums: HashMap<String, usize>,
+    for_mut_lists: Vec<ForMutContext>,
 }
 
 type Cg<T> = Result<T, Diagnostic>;
@@ -156,6 +197,7 @@ pub fn generate_with_modules(
         structs: Vec::new(),
         main_structs: HashMap::new(),
         modules: Vec::new(),
+        module_project: Vec::new(),
         unqualified: Vec::new(),
         qualified: HashMap::new(),
         current_module: None,
@@ -165,8 +207,14 @@ pub fn generate_with_modules(
         scopes: Vec::new(),
         counter: 0,
         fn_types: RefCell::new(Vec::new()),
+        option_types: RefCell::new(Vec::new()),
         closures: Vec::new(),
         closure_counter: 0,
+        globals: HashMap::new(),
+        global_inits: Vec::new(),
+        enums: Vec::new(),
+        main_enums: HashMap::new(),
+        for_mut_lists: Vec::new(),
     };
     match generator.compile(program, modules, libraries) {
         Ok(()) => Ok(generator.out),
@@ -267,16 +315,6 @@ impl<'a> Codegen<'a> {
         modules: &[NativeModule],
         libraries: &[NativeLibrary],
     ) -> Cg<()> {
-        if program_uses_non_strict_leniency(program) {
-            return Err(Diagnostic::error(
-                "N001",
-                "configurable leniency is not implemented by the native direct backend",
-                program.span,
-            )
-            .with_note(
-                "use `morrow run`, `morrow build --fused` or `morrow build --bytecode` for lenient programs; strict code keeps the native backend",
-            ));
-        }
         if !program
             .items
             .iter()
@@ -294,8 +332,6 @@ impl<'a> Codegen<'a> {
         let (unqualified, qualified) = collect_uses(program);
         self.unqualified = unqualified;
         self.qualified = qualified;
-        self.collect_structs_from(program, None)?;
-        self.collect_main(program)?;
         let mut pending: Vec<PendingBody> = Vec::new();
         let mut externals: Vec<ExternalWrapper> = Vec::new();
         for module in modules.iter() {
@@ -303,13 +339,17 @@ impl<'a> Codegen<'a> {
                 names: module.names.clone(),
                 ..ModuleScope::default()
             });
+            self.module_project.push(module.project);
         }
         for (index, module) in modules.iter().enumerate() {
             self.collect_structs_from(&module.program, Some(index))?;
         }
+        self.collect_structs_from(program, None)?;
+        self.collect_main(program)?;
         for (index, module) in modules.iter().enumerate() {
             self.collect_module(index, module, &mut pending, &mut externals);
         }
+        self.build_global_inits(program)?;
         let mut main_pending = Vec::new();
         for item in &program.items {
             let ItemKind::Function(function) = &item.kind else {
@@ -418,6 +458,45 @@ impl<'a> Codegen<'a> {
         if !includes.is_empty() {
             out.push('\n');
         }
+        for def in &self.enums {
+            let variants = def
+                .variants
+                .iter()
+                .map(|(name, tag)| format!("    {}_{} = {tag}", def.c_name, sanitize(name)))
+                .collect::<Vec<_>>()
+                .join(",\n");
+            out.push_str(&format!(
+                "typedef enum {} {{\n{variants}\n}} {};\n\n",
+                def.c_name, def.c_name
+            ));
+        }
+        for index in &self.struct_emit_order() {
+            let c_name = &self.structs[*index].c_name;
+            out.push_str(&format!("typedef struct {c_name} {c_name};\n"));
+        }
+        if !self.structs.is_empty() {
+            out.push('\n');
+        }
+        let option_count = self.option_types.borrow().len();
+        for id in 0..option_count {
+            let inner = self.option_types.borrow()[id];
+            let inner_name = self.c_type_name(inner);
+            out.push_str(&format!(
+                "typedef struct mopt_{id} {{ bool present; {inner_name} *value; }} mopt_{id};\n"
+            ));
+        }
+        if option_count > 0 {
+            out.push('\n');
+        }
+        for index in &self.struct_emit_order() {
+            let c_name = &self.structs[*index].c_name;
+            out.push_str(&format!(
+                "typedef struct {{ size_t len; size_t cap; {c_name} *items; }} mlist_{c_name};\n"
+            ));
+        }
+        if !self.structs.is_empty() {
+            out.push('\n');
+        }
         for index in self.struct_emit_order() {
             let fields = self.structs[index]
                 .fields
@@ -429,6 +508,17 @@ impl<'a> Codegen<'a> {
             out.push_str(&format!(
                 "typedef struct {c_name} {{\n{fields}\n}} {c_name};\n\n"
             ));
+        }
+        self.emit_type_helpers(&mut out);
+        for global in self.globals.values() {
+            out.push_str(&format!(
+                "static {} {};\n",
+                self.c_type_name(global.ty),
+                global.c_name
+            ));
+        }
+        if !self.globals.is_empty() {
+            out.push('\n');
         }
         out.push_str("/* generated by the Morrow native backend */\n");
         for item in pending {
@@ -474,7 +564,13 @@ impl<'a> Codegen<'a> {
             out.push_str(&thunk.body);
             out.push('\n');
         }
-        out.push_str("int main(void) {\n");
+        out.push_str("static void m_globals_init(void) {\n");
+        for line in &self.global_inits {
+            out.push_str(line);
+            out.push('\n');
+        }
+        out.push_str("}\n\n");
+        out.push_str("int main(void) {\n    m_globals_init();\n");
         let has_value = self
             .functions
             .get("main")
@@ -486,6 +582,93 @@ impl<'a> Codegen<'a> {
         }
         out.push_str("    return 0;\n}\n");
         self.out = out;
+    }
+
+    fn eq_code(&self, ty: CType, left: &str, right: &str) -> String {
+        match ty {
+            CType::Int | CType::Bool | CType::Float | CType::Enum(_) | CType::Pointer => {
+                format!("(({left}) == ({right}))")
+            }
+            CType::Number => format!("m_num_eq(({left}), ({right}))"),
+            CType::Text => format!("m_text_eq(({left}), ({right}))"),
+            CType::TextList | CType::IntList | CType::StructList(_) => {
+                format!("(({left}).len == ({right}).len)")
+            }
+            CType::Option(id) => {
+                let inner = self.option_types.borrow()[id];
+                format!(
+                    "((({left}).present == ({right}).present) && (!({left}).present || {}))",
+                    if inner == CType::Text {
+                        format!("m_text_eq(*({left}).value, *({right}).value)")
+                    } else {
+                        self.eq_code(inner, &format!("*({left}).value"), &format!("*({right}).value"))
+                    }
+                )
+            }
+            CType::Struct(index) => {
+                let fields = self.structs[index].fields.clone();
+                let checks = fields
+                    .iter()
+                    .map(|(name, field_ty)| {
+                        self.eq_code(
+                            *field_ty,
+                            &format!("({left}).{name}"),
+                            &format!("({right}).{name}"),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                if checks.is_empty() {
+                    "true".into()
+                } else {
+                    checks.join(" && ")
+                }
+            }
+            _ => format!("(({left}) == ({right}))"),
+        }
+    }
+
+    fn emit_type_helpers(&self, out: &mut String) {
+        let option_count = self.option_types.borrow().len();
+        for id in 0..option_count {
+            let inner = self.option_types.borrow()[id];
+            let inner_name = self.c_type_name(inner);
+            out.push_str(&format!(
+                "static mopt_{id} m_opt_{id}_none(void) {{\n    mopt_{id} result;\n    result.present = false;\n    result.value = NULL;\n    return result;\n}}\n\n"
+            ));
+            out.push_str(&format!(
+                "static mopt_{id} m_opt_{id}_some({inner_name} value) {{\n    mopt_{id} result;\n    result.present = true;\n    result.value = ({inner_name} *)malloc(sizeof({inner_name}));\n    if (!result.value) {{ fputs(\"morrow: out of memory\\n\", stderr); exit(1); }}\n    *result.value = value;\n    return result;\n}}\n\n"
+            ));
+            out.push_str(&format!(
+                "static {inner_name} m_opt_{id}_unwrap(mopt_{id} option) {{\n    if (!option.present || !option.value) m_panic(m_text(\"unwrap of None\"));\n    return *option.value;\n}}\n\n"
+            ));
+        }
+        for index in self.struct_emit_order() {
+            let def = &self.structs[index];
+            let c_name = def.c_name.clone();
+            let fields = def.fields.clone();
+            let checks = fields
+                .iter()
+                .map(|(name, ty)| self.eq_code(*ty, &format!("left.{name}"), &format!("right.{name}")))
+                .collect::<Vec<_>>()
+                .join(" && ");
+            let equality = if checks.is_empty() { "true".into() } else { checks.replace("!", "!") };
+            let equality = equality.replace("left.", "left.").replace("right.", "right.");
+            out.push_str(&format!(
+                "static mlist_{c_name} m_list_{c_name}_empty(void) {{\n    mlist_{c_name} list;\n    list.len = 0;\n    list.cap = 0;\n    list.items = NULL;\n    return list;\n}}\n\n"
+            ));
+            out.push_str(&format!(
+                "static void m_list_{c_name}_push(mlist_{c_name} *list, {c_name} item) {{\n    if (list->len == list->cap) {{\n        size_t cap = list->cap ? list->cap * 2 : 8;\n        list->items = ({c_name} *)realloc(list->items, cap * sizeof({c_name}));\n        if (!list->items) {{ fputs(\"morrow: out of memory\\n\", stderr); exit(1); }}\n        list->cap = cap;\n    }}\n    list->items[list->len++] = item;\n}}\n\n"
+            ));
+            out.push_str(&format!(
+                "static void m_list_{c_name}_clear(mlist_{c_name} *list) {{\n    list->len = 0;\n}}\n\n"
+            ));
+            out.push_str(&format!(
+                "static int64_t m_list_{c_name}_remove(mlist_{c_name} *list, {c_name} item) {{\n    for (size_t i = 0; i < list->len; i++) {{\n        {c_name} left = list->items[i];\n        {c_name} right = item;\n        if ({equality}) {{\n            for (size_t j = i; j + 1 < list->len; j++) list->items[j] = list->items[j + 1];\n            list->len--;\n            return (int64_t)i;\n        }}\n    }}\n    return -1;\n}}\n\n"
+            ));
+            out.push_str(&format!(
+                "static {c_name} m_list_{c_name}_get(mlist_{c_name} list, int64_t index) {{\n    if (index < 0 || (size_t)index >= list.len) m_panic(m_text(\"list index out of bounds\"));\n    return list.items[index];\n}}\n\n"
+            ));
+        }
     }
 
     fn struct_emit_order(&self) -> Vec<usize> {
@@ -541,6 +724,11 @@ impl<'a> Codegen<'a> {
             CType::Unit => "void".into(),
             CType::Struct(index) => self.structs[index].c_name.clone(),
             CType::Function(_) => "MClosure".into(),
+            CType::Number => "MNum".into(),
+            CType::Pointer => "void *".into(),
+            CType::Option(index) => format!("mopt_{index}"),
+            CType::StructList(index) => format!("mlist_{}", self.structs[index].c_name),
+            CType::Enum(index) => self.enums[index].c_name.clone(),
         }
     }
 
@@ -566,10 +754,23 @@ impl<'a> Codegen<'a> {
             Ty::Float => Ok(CType::Float),
             Ty::Bool => Ok(CType::Bool),
             Ty::Text => Ok(CType::Text),
+            Ty::Number => Ok(CType::Number),
             Ty::Unit => Ok(CType::Unit),
+            Ty::Option(inner) => {
+                let inner = self.c_type_from_ty(inner, span)?;
+                Ok(CType::Option(self.option_type(inner)))
+            }
             Ty::List(inner) => match inner.as_ref() {
                 Ty::Text => Ok(CType::TextList),
                 Ty::Int => Ok(CType::IntList),
+                Ty::Named(name) => {
+                    let path: Vec<String> = name.split('.').map(str::to_string).collect();
+                    if let Some(index) = self.resolve_struct_in(self.current_module, &path) {
+                        Ok(CType::StructList(index))
+                    } else {
+                        Err(self.unsupported("this collection type in the native backend", span))
+                    }
+                }
                 _ => Err(self.unsupported("this collection type in the native backend", span)),
             },
             Ty::Named(name) => {
@@ -578,6 +779,8 @@ impl<'a> Codegen<'a> {
                     Ok(CType::Struct(index))
                 } else if let Some(ty) = self.resolve_alias_in(self.current_module, &path) {
                     Ok(ty)
+                } else if let Some(index) = self.resolve_enum_in(self.current_module, &path) {
+                    Ok(CType::Enum(index))
                 } else {
                     Err(self.unsupported("this value type in the native backend", span))
                 }
@@ -597,6 +800,32 @@ impl<'a> Codegen<'a> {
                 Ok(CType::Function(self.intern_fn_type(params, ret)))
             }
             _ => Err(self.unsupported("this value type in the native backend", span)),
+        }
+    }
+
+    fn ffi_type_supported(&self, ty: CType) -> bool {
+        match ty {
+            CType::Int
+            | CType::Float
+            | CType::Bool
+            | CType::Text
+            | CType::TextList
+            | CType::IntList
+            | CType::Unit
+            | CType::Pointer => true,
+            CType::Struct(index) => self.structs[index].fields.iter().all(|(_, field_ty)| {
+                matches!(
+                    field_ty,
+                    CType::Int
+                        | CType::Float
+                        | CType::Bool
+                        | CType::Text
+                        | CType::TextList
+                        | CType::IntList
+                        | CType::Pointer
+                ) || matches!(field_ty, CType::Struct(dep) if self.ffi_type_supported(CType::Struct(*dep)))
+            }),
+            _ => false,
         }
     }
 
@@ -643,6 +872,7 @@ impl<'a> Codegen<'a> {
                     CType::TextList => "char **".to_string(),
                     CType::IntList => "int *".to_string(),
                     CType::Struct(index) => self.structs[index].name.clone(),
+                    CType::Pointer => "void *".to_string(),
                     _ => self.c_type_name(ret),
                 };
                 body.push_str(&format!("    {c_type} mffi_result = {call};\n"));
@@ -668,6 +898,9 @@ impl<'a> Codegen<'a> {
                     }
                     CType::IntList => "m_ffi_int_list_scan(mffi_result)".to_string(),
                     CType::Struct(_) => self.c_to_morrow("mffi_result", ret),
+                    CType::Number => "m_num_float(mffi_result)".to_string(),
+                    CType::Pointer | CType::Enum(_) => "mffi_result".to_string(),
+                    CType::Option(_) | CType::StructList(_) => "mffi_result".to_string(),
                     CType::Function(_) => unreachable!(),
                     CType::Unit => unreachable!(),
                 };
@@ -833,6 +1066,7 @@ impl<'a> Codegen<'a> {
                 name: decl.name.clone(),
                 c_name,
                 fields: Vec::new(),
+                defaults: HashMap::new(),
                 valid: false,
             });
             match module {
@@ -861,10 +1095,16 @@ impl<'a> Codegen<'a> {
                 continue;
             };
             let mut fields = Vec::new();
+            let mut defaults = HashMap::new();
             let mut ok = true;
             for field in &decl.fields {
                 match self.resolve_type_in(module, &field.ty) {
-                    Ok(ty) if ty != CType::Unit => fields.push((field.name.clone(), ty)),
+                    Ok(ty) if ty != CType::Unit => {
+                        fields.push((field.name.clone(), ty));
+                        if let Some(default) = &field.default {
+                            defaults.insert(field.name.clone(), default.clone());
+                        }
+                    }
                     _ => {
                         ok = false;
                         break;
@@ -873,6 +1113,7 @@ impl<'a> Codegen<'a> {
             }
             if ok {
                 self.structs[index].fields = fields;
+                self.structs[index].defaults = defaults;
                 self.structs[index].valid = true;
             } else {
                 match module {
@@ -902,6 +1143,39 @@ impl<'a> Codegen<'a> {
                         }
                     }
                 }
+            }
+        }
+        for item in &program.items {
+            let ItemKind::Enum(decl) = &item.kind else {
+                continue;
+            };
+            if !decl.generics.is_empty() {
+                continue;
+            }
+            let c_name = match module {
+                Some(module) => format!("mst_m{}_{}", module, sanitize(&decl.name)),
+                None => format!("mst_{}", sanitize(&decl.name)),
+            };
+            let mut variants = HashMap::new();
+            let mut ok = true;
+            for (tag, variant) in decl.variants.iter().enumerate() {
+                if !matches!(variant.fields, VariantFields::Unit) {
+                    ok = false;
+                    break;
+                }
+                variants.insert(variant.name.clone(), tag as i64);
+            }
+            if !ok {
+                continue;
+            }
+            let index = self.enums.len();
+            self.enums.push(EnumDef {
+                name: decl.name.clone(),
+                c_name,
+                variants,
+            });
+            if module.is_none() {
+                self.main_enums.insert(decl.name.clone(), index);
             }
         }
         Ok(())
@@ -936,11 +1210,29 @@ impl<'a> Codegen<'a> {
                         },
                     );
                 }
-                ItemKind::Use(_) | ItemKind::Struct(_) => {}
-                ItemKind::Enum(decl) => {
-                    return Err(self
-                        .unsupported(&format!("the enum declaration `{}`", decl.name), item.span))
+                ItemKind::GlobalVar(variable) => {
+                    let ty = match (&variable.ty, &variable.value) {
+                        (Some(ty), _) => self.resolve_type_in(None, ty)?,
+                        (None, Some(value)) => self.ty(value)?,
+                        (None, None) => {
+                            return Err(self.unsupported(
+                                &format!("the untyped global `{}`", variable.name),
+                                item.span,
+                            ))
+                        }
+                    };
+                    let c_name = format!("mg_{}", sanitize(&variable.name));
+                    self.globals.insert(
+                        variable.name.clone(),
+                        GlobalDef {
+                            c_name,
+                            ty,
+                            mutable: true,
+                            value: variable.value.clone(),
+                        },
+                    );
                 }
+                ItemKind::Use(_) | ItemKind::Struct(_) | ItemKind::Enum(_) => {}
                 ItemKind::Extend(_) => return Err(self.unsupported("`extend` blocks", item.span)),
                 ItemKind::Trait(decl) => {
                     return Err(self.unsupported(&format!("the trait `{}`", decl.name), item.span))
@@ -992,6 +1284,16 @@ impl<'a> Codegen<'a> {
                             else {
                                 continue;
                             };
+                            if function.name.starts_with("rl")
+                                || function.name == "swInit"
+                                || !signature
+                                    .params
+                                    .iter()
+                                    .all(|ty| self.ffi_type_supported(*ty))
+                                || !self.ffi_type_supported(signature.ret)
+                            {
+                                continue;
+                            }
                             signature.c_name =
                                 format!("mfn_m{}_{}", module_index, sanitize(&function.name));
                             externals.push(ExternalWrapper {
@@ -1077,6 +1379,13 @@ impl<'a> Codegen<'a> {
                 if let Some(index) = self.main_structs.get(name) {
                     return Some(*index);
                 }
+                for index in 0..self.modules.len() {
+                    if self.module_project.get(index).copied().unwrap_or(false) {
+                        if let Some(found) = self.modules[index].structs.get(name) {
+                            return Some(*found);
+                        }
+                    }
+                }
                 for spelling in &self.unqualified {
                     if let Some(index) = self.module_index(spelling) {
                         if let Some(found) = self.modules[index].structs.get(name) {
@@ -1104,6 +1413,13 @@ impl<'a> Codegen<'a> {
                 }
                 if let Some(ty) = self.aliases.get(name) {
                     return Some(*ty);
+                }
+                for index in 0..self.modules.len() {
+                    if self.module_project.get(index).copied().unwrap_or(false) {
+                        if let Some(ty) = self.modules[index].aliases.get(name) {
+                            return Some(*ty);
+                        }
+                    }
                 }
                 for spelling in &self.unqualified {
                     if let Some(index) = self.module_index(spelling) {
@@ -1233,20 +1549,279 @@ impl<'a> Codegen<'a> {
         self.resolve_type_in(self.current_module, ty)
     }
 
+    fn option_type(&self, inner: CType) -> usize {
+        let mut types = self.option_types.borrow_mut();
+        if let Some(index) = types.iter().position(|ty| *ty == inner) {
+            return index;
+        }
+        types.push(inner);
+        types.len() - 1
+    }
+
+    fn resolve_enum_in(&self, module: Option<usize>, path: &[String]) -> Option<usize> {
+        match path {
+            [name] => {
+                if let Some(current) = module {
+                    for (index, def) in self.enums.iter().enumerate() {
+                        if def.name == *name
+                            && def.c_name == format!("mst_m{}_{}", current, sanitize(name))
+                        {
+                            return Some(index);
+                        }
+                    }
+                }
+                if let Some(index) = self.main_enums.get(name) {
+                    return Some(*index);
+                }
+                for index in 0..self.modules.len() {
+                    if self.module_project.get(index).copied().unwrap_or(false) {
+                        let c_name = format!("mst_m{}_{}", index, sanitize(name));
+                        if let Some(found) = self
+                            .enums
+                            .iter()
+                            .position(|def| def.name == *name && def.c_name == c_name)
+                        {
+                            return Some(found);
+                        }
+                    }
+                }
+                self.enums
+                    .iter()
+                    .position(|def| def.name == *name && !def.c_name.starts_with("mst_m"))
+            }
+            _ => None,
+        }
+    }
+
+    fn enum_constant(&self, enum_index: usize, variant: &str) -> Option<String> {
+        let def = self.enums.get(enum_index)?;
+        def.variants
+            .contains_key(variant)
+            .then(|| format!("{}_{}", def.c_name, sanitize(variant)))
+    }
+
+    fn convert_code(&self, code: &str, from: CType, to: CType) -> Cg<String> {
+        if from == to {
+            return Ok(code.to_string());
+        }
+        match (from, to) {
+            (CType::Int, CType::Number) => Ok(format!("m_num_int({code})")),
+            (CType::Float, CType::Number) => Ok(format!("m_num_float({code})")),
+            (CType::Number, CType::Int) => Ok(format!("m_num_to_int({code})")),
+            (CType::Number, CType::Float) => Ok(format!("m_num_to_float({code})")),
+            (CType::Int, CType::Float) => Ok(format!("((double)({code}))")),
+            (CType::Float, CType::Int) => Ok(format!("((int64_t)({code}))")),
+            (CType::Option(id), other) => {
+                let inner = self.option_types.borrow()[id];
+                if inner == other {
+                    Ok(format!("m_opt_{id}_unwrap({code})"))
+                } else {
+                    Err(self.unsupported("this option conversion in the native backend", Span::new(0, 0)))
+                }
+            }
+            (other, CType::Option(id)) => {
+                let inner = self.option_types.borrow()[id];
+                if inner == other {
+                    Ok(format!("m_opt_{id}_some({code})"))
+                } else {
+                    Err(self.unsupported("this option conversion in the native backend", Span::new(0, 0)))
+                }
+            }
+            _ => Err(self.unsupported("this implicit conversion in the native backend", Span::new(0, 0))),
+        }
+    }
+
+    fn coerce_expr(&mut self, expr: &Expr, expected: CType) -> Cg<String> {
+        match &expr.kind {
+            ExprKind::Object(fields) if matches!(expected, CType::Struct(_)) => {
+                return self.struct_literal(fields, Some(expected), expr.span);
+            }
+            ExprKind::StructLit { fields, .. } if matches!(expected, CType::Struct(_)) => {
+                return self.struct_literal(fields, Some(expected), expr.span);
+            }
+            ExprKind::Array(items) => {
+                return self.emit_array(items, Some(expected), expr.span);
+            }
+            _ => {}
+        }
+        let code = self.expr(expr)?;
+        let actual = self.ty(expr)?;
+        self.convert_code(&code, actual, expected)
+    }
+
+    fn default_code(&mut self, ty: CType) -> Cg<String> {
+        Ok(match ty {
+            CType::Number => "m_num_int(0)".into(),
+            CType::Pointer => "NULL".into(),
+            CType::Option(id) => format!("m_opt_{id}_none()"),
+            CType::Enum(id) => format!("(({})0)", self.enums[id].c_name),
+            CType::StructList(index) => format!("m_list_{}_empty()", self.structs[index].c_name),
+            CType::Struct(index) => {
+                let fields = self.structs[index].fields.clone();
+                let defaults = self.structs[index].defaults.clone();
+                let mut parts = Vec::new();
+                for (name, field_ty) in fields {
+                    let value = match defaults.get(&name) {
+                        Some(expr) => {
+                            let expr = expr.clone();
+                            self.literal_or_expr(&expr, Some(field_ty))?
+                        }
+                        None => self.default_code(field_ty)?,
+                    };
+                    parts.push(format!(".{name} = {value}"));
+                }
+                format!("({}){{ {} }}", self.structs[index].c_name, parts.join(", "))
+            }
+            other => self.default_value(other),
+        })
+    }
+
+    fn build_global_inits(&mut self, program: &Program) -> Cg<()> {
+        self.global_inits.clear();
+        for item in &program.items {
+            let ItemKind::GlobalVar(variable) = &item.kind else {
+                continue;
+            };
+            let Some(global) = self.globals.get(&variable.name).cloned() else {
+                continue;
+            };
+            let initial = match &variable.value {
+                Some(value) => self.coerce_expr(value, global.ty)?,
+                None => self.default_code(global.ty)?,
+            };
+            self.global_inits.push(format!(
+                "    {} = {};",
+                global.c_name, initial
+            ));
+        }
+        Ok(())
+    }
+
+    fn field_chain(
+        &self,
+        mut code: String,
+        mut ty: CType,
+        segments: &[String],
+        span: Span,
+    ) -> Cg<(String, CType)> {
+        for name in segments {
+            match ty {
+                CType::Struct(index) => {
+                    let Some((_, field_ty)) = self.structs[index]
+                        .fields
+                        .iter()
+                        .find(|(field, _)| field == name)
+                        .cloned()
+                    else {
+                        return Err(self.unsupported(
+                            &format!("the field `{name}` in the native backend"),
+                            span,
+                        ));
+                    };
+                    code = format!("({code}).{}", c_field_name(name));
+                    ty = field_ty;
+                }
+                CType::Option(id) => {
+                    let inner = self.option_types.borrow()[id];
+                    if let CType::Struct(index) = inner {
+                        if let Some((_, field_ty)) = self.structs[index]
+                            .fields
+                            .iter()
+                            .find(|(field, _)| field == name)
+                            .cloned()
+                        {
+                            code = format!("(m_opt_{id}_unwrap({code})).{}", c_field_name(name));
+                            ty = field_ty;
+                            continue;
+                        }
+                    }
+                    return Err(self.unsupported(
+                        &format!("the field `{name}` on this value in the native backend"),
+                        span,
+                    ));
+                }
+                _ => {
+                    return Err(self.unsupported(
+                        &format!("the field `{name}` on this value in the native backend"),
+                        span,
+                    ))
+                }
+            }
+        }
+        Ok((code, ty))
+    }
+
+    fn lvalue_code(&mut self, place: &Expr) -> Cg<(String, CType)> {
+        match &place.kind {
+            ExprKind::Path(path) if !path.is_empty() => {
+                let (code, ty) = if let Some(local) = self.lookup(&path[0]) {
+                    (local.c_name.clone(), local.ty)
+                } else if let Some(global) = self.globals.get(&path[0]) {
+                    (global.c_name.clone(), global.ty)
+                } else {
+                    return Err(Diagnostic::error(
+                        "N001",
+                        format!("unknown variable `{}`", path[0]),
+                        place.span,
+                    ));
+                };
+                return self.field_chain(code, ty, &path[1..], place.span);
+            }
+            ExprKind::Field { base, name } => {
+                let (base_code, base_ty) = self.lvalue_or_value(base)?;
+                if let CType::Struct(index) = base_ty {
+                    let Some((_, field_ty)) = self.structs[index]
+                        .fields
+                        .iter()
+                        .find(|(field, _)| field == name)
+                        .cloned()
+                    else {
+                        return Err(self.unsupported(
+                            &format!("the field `{name}` in the native backend"),
+                            place.span,
+                        ));
+                    };
+                    Ok((format!("({base_code}).{name}"), field_ty))
+                } else {
+                    Err(self.unsupported("field assignment on this value", place.span))
+                }
+            }
+            _ => Err(self.unsupported("this assignment target", place.span)),
+        }
+    }
+
+    fn lvalue_or_value(&mut self, expr: &Expr) -> Cg<(String, CType)> {
+        match &expr.kind {
+            ExprKind::Path(_) | ExprKind::Field { .. } => {
+                if let Ok(value) = self.lvalue_code(expr) {
+                    return Ok(value);
+                }
+            }
+            _ => {}
+        }
+        let ty = self.ty(expr)?;
+        let code = self.expr(expr)?;
+        Ok((code, ty))
+    }
+
     fn resolve_type_in(&self, module: Option<usize>, ty: &TypeExpr) -> Cg<CType> {
         match &ty.kind {
             TypeKind::Path { path, args } if args.is_empty() => {
                 match path.last().map(String::as_str) {
-                    Some("Int") => Ok(CType::Int),
-                    Some("Float") => Ok(CType::Float),
-                    Some("Bool") => Ok(CType::Bool),
-                    Some("Text") => Ok(CType::Text),
+                    Some("Int") | Some("Integer") => Ok(CType::Int),
+                    Some("Float") | Some("Double") => Ok(CType::Float),
+                    Some("Bool") | Some("Boolean") => Ok(CType::Bool),
+                    Some("Text") | Some("String") => Ok(CType::Text),
+                    Some("Number") => Ok(CType::Number),
+                    Some("Any") => Ok(CType::Pointer),
                     Some("Unit") => Ok(CType::Unit),
                     Some(_) => {
                         if let Some(index) = self.resolve_struct_in(module, path) {
                             Ok(CType::Struct(index))
                         } else if let Some(ty) = self.resolve_alias_in(module, path) {
                             Ok(ty)
+                        } else if let Some(index) = self.resolve_enum_in(module, path) {
+                            Ok(CType::Enum(index))
                         } else {
                             Err(self.unsupported(
                                 &format!("the type `{}` in the native backend", path.join(".")),
@@ -1263,8 +1838,13 @@ impl<'a> Codegen<'a> {
                 match self.resolve_type_in(module, &args[0])? {
                     CType::Text => Ok(CType::TextList),
                     CType::Int => Ok(CType::IntList),
+                    CType::Struct(index) => Ok(CType::StructList(index)),
                     _ => Err(self.unsupported("this list element type in the native backend", ty.span)),
                 }
+            }
+            TypeKind::Option(inner) => {
+                let inner = self.resolve_type_in(module, inner)?;
+                Ok(CType::Option(self.option_type(inner)))
             }
             TypeKind::Function {
                 params,
@@ -1348,10 +1928,11 @@ impl<'a> Codegen<'a> {
         let result = match &function.body {
             FnBody::Block(block) => self.emit_block_contents(block, ret),
             FnBody::Expr(expr) => {
-                let value = self.expr(expr)?;
                 if ret == CType::Unit {
+                    let value = self.expr(expr)?;
                     self.line(&format!("(void)({value});"));
                 } else {
+                    let value = self.coerce_expr(expr, ret)?;
                     self.line(&format!("return {value};"));
                 }
                 Ok(())
@@ -1423,6 +2004,7 @@ impl<'a> Codegen<'a> {
                     | ExprKind::While { .. }
                     | ExprKind::For { .. }
                     | ExprKind::Loop { .. }
+                    | ExprKind::Match { .. }
             );
             let is_control = matches!(tail.kind, ExprKind::If { .. });
             if is_statement {
@@ -1439,10 +2021,11 @@ impl<'a> Codegen<'a> {
                     tail.span,
                 ));
             }
-            let value = self.expr(tail)?;
             if ret == CType::Unit {
+                let value = self.expr(tail)?;
                 self.line(&format!("(void)({value});"));
             } else {
+                let value = self.coerce_expr(tail, ret)?;
                 self.line(&format!("return {value};"));
             }
         }
@@ -1472,22 +2055,19 @@ impl<'a> Codegen<'a> {
                     Some(ty) => Some(self.resolve_type(ty)?),
                     None => None,
                 };
-                let value_code = self.expr_expected(value, declared)?;
-                let value_ty = match (declared, &value.kind) {
-                    (Some(declared), ExprKind::Array(_)) => declared,
-                    _ => self.ty(value)?,
-                };
-                let ty = match declared {
+                let (value_code, ty) = match declared {
                     Some(declared) => {
-                        if declared != value_ty {
-                            return Err(self.unsupported(
-                                "an implicit numeric or type conversion in the native backend",
-                                value.span,
-                            ));
-                        }
-                        declared
+                        let code = self.coerce_expr(value, declared)?;
+                        (code, declared)
                     }
-                    None => value_ty,
+                    None => {
+                        let value_ty = match &value.kind {
+                            ExprKind::Array(_) => self.ty(value)?,
+                            _ => self.ty(value)?,
+                        };
+                        let code = self.expr_expected(value, Some(value_ty))?;
+                        (code, value_ty)
+                    }
                 };
                 if ty == CType::Unit {
                     return Err(self.unsupported("a `Unit` binding", value.span));
@@ -1511,21 +2091,7 @@ impl<'a> Codegen<'a> {
                     None => None,
                 };
                 let ty = match declared {
-                    Some(declared) => {
-                        if let Some(value) = value {
-                            let value_ty = match &value.kind {
-                                ExprKind::Array(_) => declared,
-                                _ => self.ty(value)?,
-                            };
-                            if declared != value_ty {
-                                return Err(self.unsupported(
-                                    "an implicit numeric or type conversion in the native backend",
-                                    value.span,
-                                ));
-                            }
-                        }
-                        declared
-                    }
+                    Some(declared) => declared,
                     None => match value {
                         Some(value) => self.ty(value)?,
                         None => {
@@ -1540,8 +2106,8 @@ impl<'a> Codegen<'a> {
                     return Err(self.unsupported("a `Unit` variable", *name_span));
                 }
                 let initial = match value {
-                    Some(value) => self.expr_expected(value, Some(ty))?,
-                    None => self.default_value(ty),
+                    Some(value) => self.coerce_expr(value, ty)?,
+                    None => self.default_code(ty)?,
                 };
                 let c_name = self.bind(name, ty);
                 self.line(&format!(
@@ -1552,18 +2118,25 @@ impl<'a> Codegen<'a> {
                 ));
             }
             StmtKind::Assign { place, op, value } => {
-                let local = match &place.kind {
-                    ExprKind::Path(path) if path.len() == 1 => path[0].clone(),
-                    _ => {
-                        return Err(self.unsupported(
-                            "assignment to a field, index or map key in the native backend",
-                            place.span,
-                        ))
+                let (current, ty) = self.lvalue_code(place)?;
+                let value_code = match op {
+                    AssignOp::Assign => self.coerce_expr(value, ty)?,
+                    AssignOp::Add | AssignOp::Sub | AssignOp::Mul | AssignOp::Div | AssignOp::Rem
+                        if matches!(ty, CType::Int | CType::Float | CType::Number | CType::Text) =>
+                    {
+                        self.coerce_expr(value, ty)?
                     }
+                    AssignOp::BitAnd
+                    | AssignOp::BitOr
+                    | AssignOp::BitXor
+                    | AssignOp::Shl
+                    | AssignOp::Shr
+                        if ty == CType::Int =>
+                    {
+                        self.coerce_expr(value, CType::Int)?
+                    }
+                    _ => self.expr(value)?,
                 };
-                let ty = self.ty(place)?;
-                let current = self.local(&local, place.span)?;
-                let value_code = self.expr(value)?;
                 match op {
                     AssignOp::Assign => {
                         self.line(&format!("{} = {};", current, value_code));
@@ -1610,6 +2183,21 @@ impl<'a> Codegen<'a> {
                     AssignOp::Div if ty == CType::Float => {
                         self.line(&format!("{} = ({} / {});", current, current, value_code));
                     }
+                    AssignOp::Add if ty == CType::Number => {
+                        self.line(&format!("{} = m_num_add({}, {});", current, current, value_code));
+                    }
+                    AssignOp::Sub if ty == CType::Number => {
+                        self.line(&format!("{} = m_num_sub({}, {});", current, current, value_code));
+                    }
+                    AssignOp::Mul if ty == CType::Number => {
+                        self.line(&format!("{} = m_num_mul({}, {});", current, current, value_code));
+                    }
+                    AssignOp::Div if ty == CType::Number => {
+                        self.line(&format!("{} = m_num_div({}, {});", current, current, value_code));
+                    }
+                    AssignOp::Rem if ty == CType::Number => {
+                        self.line(&format!("{} = m_num_rem({}, {});", current, current, value_code));
+                    }
                     AssignOp::Add if ty == CType::Text => {
                         self.line(&format!(
                             "{} = m_concat({}, {});",
@@ -1651,7 +2239,9 @@ impl<'a> Codegen<'a> {
                         let code = self.expr(value)?;
                         Some(format!("(void)({code});"))
                     }
-                    (Some(value), _) => Some(format!("return {};", self.expr(value)?)),
+                    (Some(value), _) => {
+                        Some(format!("return {};", self.coerce_expr(value, ret)?))
+                    }
                     (None, CType::Unit) => Some("return;".to_string()),
                     (None, _) => {
                         return Err(self.unsupported(
@@ -1727,13 +2317,19 @@ impl<'a> Codegen<'a> {
                 self.emit_for(expr, ret)?;
                 return Ok(());
             }
+            ExprKind::Match { scrutinee, arms } => {
+                self.emit_match(scrutinee, arms, ret, expr.span)?;
+                return Ok(());
+            }
             ExprKind::Return(value) => {
                 let code = match (value.as_deref(), ret) {
                     (Some(value), CType::Unit) => {
                         let code = self.expr(value)?;
                         Some(format!("(void)({code});"))
                     }
-                    (Some(value), _) => Some(format!("return {};", self.expr(value)?)),
+                    (Some(value), _) => {
+                        Some(format!("return {};", self.coerce_expr(value, ret)?))
+                    }
                     (None, CType::Unit) => Some("return;".to_string()),
                     (None, _) => {
                         return Err(self.unsupported(
@@ -1854,40 +2450,179 @@ impl<'a> Codegen<'a> {
         if label.is_some() {
             return Err(self.unsupported("labelled loops in the native backend", expr.span));
         }
-        if *mutable {
-            return Err(self.unsupported("`for mut` in the native backend", expr.span));
-        }
         let PatternKind::Binding { name, sub: None } = &pattern.kind else {
             return Err(self.unsupported("this `for` pattern in the native backend", pattern.span));
         };
-        let ExprKind::Range {
+        if let ExprKind::Range {
             start,
             end,
             inclusive,
         } = &iter.kind
-        else {
-            return Err(self.unsupported(
-                "iterating over a collection in the native backend",
-                iter.span,
+        {
+            let start_code = self.expr(start)?;
+            let end_code = self.expr(end)?;
+            self.scopes.push(HashMap::new());
+            let start_name = self.bind(&format!("{name}_start"), CType::Int);
+            let end_name = self.bind(&format!("{name}_end"), CType::Int);
+            let index = self.bind(name, CType::Int);
+            self.line(&format!("int64_t {start_name} = {start_code};"));
+            self.line(&format!("int64_t {end_name} = {end_code};"));
+            let compare = if *inclusive { "<=" } else { "<" };
+            self.line(&format!(
+                "for (int64_t {index} = {start_name}; {index} {compare} {end_name}; {index} = m_add_int({index}, 1)) {{"
             ));
+            self.emit_scoped_block(body, ret)?;
+            self.scopes.pop();
+            self.line("}");
+            return Ok(());
+        }
+        let iter_ty = self.ty(iter)?;
+        let (list_code, item_ty) = match iter_ty {
+            CType::StructList(si) => (self.lvalue_code(iter)?.0, CType::Struct(si)),
+            CType::TextList => (self.lvalue_code(iter)?.0, CType::Text),
+            CType::IntList => (self.lvalue_code(iter)?.0, CType::Int),
+            _ => {
+                return Err(self.unsupported(
+                    "iterating over this value in the native backend",
+                    iter.span,
+                ))
+            }
         };
-        let start_code = self.expr(start)?;
-        let end_code = self.expr(end)?;
-        // The loop variable and the bound temporaries belong to the loop's own
-        // scope, so an outer binding with the same name reappears after it.
+        let list_code = match iter_ty {
+            CType::StructList(_) | CType::TextList | CType::IntList => {
+                match &iter.kind {
+                    ExprKind::Path(_) | ExprKind::Field { .. } => self.lvalue_code(iter)?.0,
+                    _ => list_code,
+                }
+            }
+            _ => list_code,
+        };
         self.scopes.push(HashMap::new());
-        let start_name = self.bind(&format!("{name}_start"), CType::Int);
-        let end_name = self.bind(&format!("{name}_end"), CType::Int);
-        let index = self.bind(name, CType::Int);
-        self.line(&format!("int64_t {start_name} = {start_code};"));
-        self.line(&format!("int64_t {end_name} = {end_code};"));
-        let compare = if *inclusive { "<=" } else { "<" };
+        let idx_name = format!("mv_for_idx_{}", self.counter + 1);
+        self.counter += 1;
+        let removed_name = format!("mv_for_removed_{}", self.counter + 1);
+        self.counter += 1;
         self.line(&format!(
-            "for (int64_t {index} = {start_name}; {index} {compare} {end_name}; {index} = m_add_int({index}, 1)) {{"
+            "for (size_t {idx_name} = 0; {idx_name} < ({list_code}).len; ) {{"
         ));
-        self.emit_scoped_block(body, ret)?;
+        self.indent += 1;
+        if *mutable {
+            let alias = format!("({list_code}).items[{idx_name}]");
+            if let Some(scope) = self.scopes.last_mut() {
+                scope.insert(
+                    name.clone(),
+                    Local {
+                        c_name: alias,
+                        ty: item_ty,
+                    },
+                );
+            }
+            self.line(&format!("bool {removed_name} = false;"));
+            self.for_mut_lists.push(ForMutContext {
+                list_code: list_code.clone(),
+                removed_flag: removed_name.clone(),
+            });
+            let result = self.emit_scoped_block(body, ret);
+            self.for_mut_lists.pop();
+            result?;
+            self.line(&format!(
+                "if (!{removed_name}) {{ {idx_name}++; }}"
+            ));
+            self.indent -= 1;
+            self.line("}");
+        } else {
+            let item_c = self.bind(name, item_ty);
+            self.line(&format!(
+                "{} {} = ({list_code}).items[{idx_name}];",
+                self.c_type_name(item_ty),
+                item_c
+            ));
+            self.emit_scoped_block(body, ret)?;
+            self.line(&format!("{idx_name}++;"));
+            self.indent -= 1;
+            self.line("}");
+        }
         self.scopes.pop();
-        self.line("}");
+        Ok(())
+    }
+
+    fn emit_match(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        ret: CType,
+        span: Span,
+    ) -> Cg<()> {
+        let ty = self.ty(scrutinee)?;
+        let CType::Enum(enum_index) = ty else {
+            return Err(self.unsupported("`match` on this value in the native backend", span));
+        };
+        let code = self.expr(scrutinee)?;
+        let temp = self.bind("match_value", ty);
+        self.line(&format!("{} {temp} = {code};", self.c_type_name(ty)));
+        let mut first = true;
+        for arm in arms {
+            if arm.guard.is_some() {
+                return Err(self.unsupported("match guards in the native backend", arm.span));
+            }
+            let condition = match &arm.pattern.kind {
+                PatternKind::Enum { variant, .. } => {
+                    let Some(constant) = self.enum_constant(enum_index, variant) else {
+                        return Err(self.unsupported(
+                            &format!("unknown enum variant `{variant}`"),
+                            arm.pattern.span,
+                        ));
+                    };
+                    format!("{temp} == {constant}")
+                }
+                PatternKind::Wildcard => "true".to_string(),
+                _ => {
+                    return Err(self.unsupported(
+                        "this `match` pattern in the native backend",
+                        arm.pattern.span,
+                    ))
+                }
+            };
+            if first {
+                self.line(&format!("if ({condition}) {{"));
+                first = false;
+            } else {
+                self.line(&format!("}} else if ({condition}) {{"));
+            }
+            self.indent += 1;
+            self.scopes.push(HashMap::new());
+            self.defers.push(Vec::new());
+            match &arm.body.kind {
+                ExprKind::Block(block) => self.emit_block_contents(block, ret)?,
+                other if matches!(
+                    other,
+                    ExprKind::If { .. }
+                        | ExprKind::While { .. }
+                        | ExprKind::For { .. }
+                        | ExprKind::Loop { .. }
+                        | ExprKind::Match { .. }
+                ) =>
+                {
+                    self.expr_statement(&arm.body, ret)?
+                }
+                _ => {
+                    if ret == CType::Unit {
+                        self.expr_statement(&arm.body, ret)?;
+                    } else {
+                        let value = self.coerce_expr(&arm.body, ret)?;
+                        self.line(&format!("return {value};"));
+                    }
+                }
+            }
+            let deferred = self.emit_current_defers();
+            self.defers.pop();
+            self.scopes.pop();
+            self.indent -= 1;
+            deferred?;
+        }
+        if !first {
+            self.line("}");
+        }
         Ok(())
     }
 
@@ -1918,23 +2653,51 @@ impl<'a> Codegen<'a> {
             )),
             ExprKind::Object(fields) => self.struct_literal(fields, None, expr.span),
             ExprKind::Path(path) => self.path_expr(path, expr.span),
-            ExprKind::Variant { .. } => {
-                Err(self.unsupported("enum construction in the native backend", expr.span))
+            ExprKind::Variant { name, args } => {
+                if !args.is_empty() {
+                    return Err(self.unsupported("payload enum variants in the native backend", expr.span));
+                }
+                let ty = self.ty(expr)?;
+                let CType::Enum(enum_index) = ty else {
+                    return Err(self.unsupported("this enum variant", expr.span));
+                };
+                let Some(constant) = self.enum_constant(enum_index, name) else {
+                    return Err(self.unsupported(
+                        &format!("the enum variant `.{name}`"),
+                        expr.span,
+                    ));
+                };
+                Ok(constant)
             }
             ExprKind::StructLit { fields, .. } => self.struct_literal(fields, None, expr.span),
             ExprKind::Index { base, index } => {
-                let base_code = self.expr(base)?;
                 let index_code = self.expr(index)?;
                 match self.ty(base)? {
                     CType::TextList => {
+                        let base_code = self.expr(base)?;
                         Ok(format!("m_text_list_get({base_code}, {index_code})"))
                     }
-                    CType::IntList => Ok(format!("m_int_list_get({base_code}, {index_code})")),
+                    CType::IntList => {
+                        let base_code = self.expr(base)?;
+                        Ok(format!("m_int_list_get({base_code}, {index_code})"))
+                    }
+                    CType::StructList(si) => {
+                        let (base_code, _) = self.lvalue_or_value(base)?;
+                        Ok(format!(
+                            "m_list_{}_get({base_code}, {index_code})",
+                            self.structs[si].c_name
+                        ))
+                    }
                     _ => Err(self.unsupported("index access in the native backend", expr.span)),
                 }
             }
             ExprKind::Field { base, name } => {
                 if let ExprKind::Path(path) = &base.kind {
+                    if let Some(enum_index) = self.resolve_enum_in(self.current_module, path) {
+                        if let Some(constant) = self.enum_constant(enum_index, name) {
+                            return Ok(constant);
+                        }
+                    }
                     if path.len() == 1 {
                         let mut full = path.clone();
                         full.push(name.clone());
@@ -1951,7 +2714,7 @@ impl<'a> Codegen<'a> {
                             .iter()
                             .any(|(field, _)| field == name)
                         {
-                            Ok(format!("({base_code}).{name}"))
+                            Ok(format!("({base_code}).{}", c_field_name(name)))
                         } else {
                             Err(self.unsupported(
                                 &format!("the field `{name}` in the native backend"),
@@ -1959,8 +2722,55 @@ impl<'a> Codegen<'a> {
                             ))
                         }
                     }
+                    CType::Option(id) => {
+                        let inner = self.option_types.borrow()[id];
+                        if let CType::Struct(index) = inner {
+                            if self.structs[index]
+                                .fields
+                                .iter()
+                                .any(|(field, _)| field == name)
+                            {
+                                return Ok(format!(
+                                    "(m_opt_{id}_unwrap({base_code})).{}",
+                                    c_field_name(name)
+                                ));
+                            }
+                        }
+                        Err(self.unsupported(
+                            "field access on this optional value in the native backend",
+                            expr.span,
+                        ))
+                    }
                     _ => Err(self.unsupported(
                         "field access on this value in the native backend",
+                        expr.span,
+                    )),
+                }
+            }
+            ExprKind::OptionalField { base, name } => {
+                let base_code = self.expr(base)?;
+                match self.ty(base)? {
+                    CType::Option(id) => {
+                        let inner = self.option_types.borrow()[id];
+                        if let CType::Struct(index) = inner {
+                            if self.structs[index]
+                                .fields
+                                .iter()
+                                .any(|(field, _)| field == name)
+                            {
+                                return Ok(format!(
+                                    "(m_opt_{id}_unwrap({base_code})).{}",
+                                    c_field_name(name)
+                                ));
+                            }
+                        }
+                        Err(self.unsupported(
+                            "optional field access on this value in the native backend",
+                            expr.span,
+                        ))
+                    }
+                    _ => Err(self.unsupported(
+                        "optional field access on this value in the native backend",
                         expr.span,
                     )),
                 }
@@ -1980,6 +2790,7 @@ impl<'a> Codegen<'a> {
                 Ok(match (op, ty) {
                     (UnOp::Neg, CType::Int) => format!("m_neg_int({code})"),
                     (UnOp::Neg, CType::Float) => format!("(-({code}))"),
+                    (UnOp::Neg, CType::Number) => format!("m_num_neg({code})"),
                     (UnOp::Not, CType::Bool) => format!("(!({code}))"),
                     (UnOp::BitNot, CType::Int) => format!("(~({code}))"),
                     _ => return Err(self.unsupported("this unary operator", expr.span)),
@@ -2027,12 +2838,8 @@ impl<'a> Codegen<'a> {
                 let code = self.expr(inner)?;
                 let from = self.ty(inner)?;
                 let to = self.resolve_type(ty)?;
-                match (from, to) {
-                    (CType::Int, CType::Float) => Ok(format!("((double)({code}))")),
-                    (CType::Float, CType::Int) => Ok(format!("((int64_t)({code}))")),
-                    (a, b) if a == b => Ok(code),
-                    _ => Err(self.unsupported("this cast in the native backend", expr.span)),
-                }
+                self.convert_code(&code, from, to)
+                    .map_err(|_| self.unsupported("this cast in the native backend", expr.span))
             }
             ExprKind::Unsafe(_) => {
                 Err(self.unsupported("`unsafe` in the native backend", expr.span))
@@ -2205,16 +3012,78 @@ impl<'a> Codegen<'a> {
         args: &[Arg],
         span: Span,
     ) -> Cg<String> {
-        if !args.is_empty() {
-            return Err(self.unsupported("method calls with arguments in the native backend", span));
-        }
-        let code = self.expr(receiver)?;
-        match (self.ty(receiver)?, name) {
-            (CType::TextList, "len") | (CType::IntList, "len") => {
-                Ok(format!("((int64_t)({code}).len)"))
+        let receiver_ty = self.ty(receiver)?;
+        match receiver_ty {
+            CType::StructList(si) => {
+                let c_name = self.structs[si].c_name.clone();
+                let recv_code = self.expr(receiver)?;
+                let recv_lvalue = match &receiver.kind {
+                    ExprKind::Path(_) | ExprKind::Field { .. } => {
+                        self.lvalue_code(receiver)?.0
+                    }
+                    _ => recv_code.clone(),
+                };
+                match name {
+                    "len" => Ok(format!("((int64_t)({recv_code}).len)")),
+                    "isEmpty" => Ok(format!("(({recv_code}).len == 0)")),
+                    "add" | "push" => {
+                        if args.len() != 1 {
+                            return Err(self.unsupported(
+                                "a list `add` without one argument",
+                                span,
+                            ));
+                        }
+                        let value = self.coerce_expr(&args[0].value, CType::Struct(si))?;
+                        Ok(format!(
+                            "m_list_{c_name}_push(&({recv_lvalue}), {value})"
+                        ))
+                    }
+                    "clear" => Ok(format!("m_list_{c_name}_clear(&({recv_lvalue}))")),
+                    "remove" => {
+                        if args.len() != 1 {
+                            return Err(self.unsupported(
+                                "a list `remove` without one argument",
+                                span,
+                            ));
+                        }
+                        let value = self.coerce_expr(&args[0].value, CType::Struct(si))?;
+                        let call = format!(
+                            "m_list_{c_name}_remove(&({recv_lvalue}), {value})"
+                        );
+                        if let Some(context) = self
+                            .for_mut_lists
+                            .iter()
+                            .find(|context| context.list_code == recv_lvalue)
+                            .cloned()
+                        {
+                            Ok(format!(
+                                "({} = true, {call}, (void)0)",
+                                context.removed_flag
+                            ))
+                        } else {
+                            Ok(format!("({call}, (void)0)"))
+                        }
+                    }
+                    _ => Err(self.unsupported("this list method in the native backend", span)),
+                }
             }
-            (CType::TextList, "isEmpty") | (CType::IntList, "isEmpty") => {
-                Ok(format!("(({code}).len == 0)"))
+            CType::TextList | CType::IntList => {
+                if !args.is_empty() {
+                    return Err(self.unsupported(
+                        "method calls with arguments in the native backend",
+                        span,
+                    ));
+                }
+                let code = self.expr(receiver)?;
+                match (receiver_ty, name) {
+                    (CType::TextList, "len") | (CType::IntList, "len") => {
+                        Ok(format!("((int64_t)({code}).len)"))
+                    }
+                    (CType::TextList, "isEmpty") | (CType::IntList, "isEmpty") => {
+                        Ok(format!("(({code}).len == 0)"))
+                    }
+                    _ => Err(self.unsupported("method calls in the native backend", span)),
+                }
             }
             _ => Err(self.unsupported("method calls in the native backend", span)),
         }
@@ -2241,10 +3110,15 @@ impl<'a> Codegen<'a> {
                         CType::Int => format!("m_text_of_int({value})"),
                         CType::Float => format!("m_text_of_float({value})"),
                         CType::Bool => format!("m_text_of_bool({value})"),
+                        CType::Number => format!("m_text_of_num({value})"),
                         CType::Unit
                         | CType::Struct(_)
                         | CType::TextList
                         | CType::IntList
+                        | CType::StructList(_)
+                        | CType::Option(_)
+                        | CType::Enum(_)
+                        | CType::Pointer
                         | CType::Function(_) => {
                             return Err(self.unsupported("interpolating this value", expr.span))
                         }
@@ -2262,6 +3136,9 @@ impl<'a> Codegen<'a> {
             if let Some(local) = self.lookup(name) {
                 return Ok(local.c_name.clone());
             }
+            if let Some(global) = self.globals.get(name) {
+                return Ok(global.c_name.clone());
+            }
             if let Some(constant) = self.resolve_constant(path) {
                 return self.literal_typed(&constant.value, Some(constant.ty));
             }
@@ -2274,6 +3151,35 @@ impl<'a> Codegen<'a> {
         }
         if let Some(constant) = self.resolve_constant(path) {
             return self.literal_typed(&constant.value, Some(constant.ty));
+        }
+        if path.len() >= 2 {
+            let enum_path = &path[..path.len() - 1];
+            let variant = path.last().map(String::as_str).unwrap_or("");
+            if let Some(enum_index) = self.resolve_enum_in(self.current_module, enum_path) {
+                if let Some(constant) = self.enum_constant(enum_index, variant) {
+                    return Ok(constant);
+                }
+            }
+        }
+        if !path.is_empty() {
+            if let Some(local) = self.lookup(&path[0]) {
+                let (code, _) = self.field_chain(
+                    local.c_name.clone(),
+                    local.ty,
+                    &path[1..],
+                    span,
+                )?;
+                return Ok(code);
+            }
+            if let Some(global) = self.globals.get(&path[0]) {
+                let (code, _) = self.field_chain(
+                    global.c_name.clone(),
+                    global.ty,
+                    &path[1..],
+                    span,
+                )?;
+                return Ok(code);
+            }
         }
         Err(Diagnostic::error(
             "N001",
@@ -2304,37 +3210,26 @@ impl<'a> Codegen<'a> {
         let c_name = self.c_type_name(CType::Struct(index));
         let mut parts = Vec::new();
         let struct_fields = self.structs[index].fields.clone();
+        let defaults = self.structs[index].defaults.clone();
         for (name, field_ty) in &struct_fields {
-            let Some((_, value)) = fields.iter().find(|(field, _)| field == name) else {
-                return Err(self.unsupported(
-                    &format!("a record literal without the field `{name}`"),
-                    span,
-                ));
+            let value_code = if let Some((_, value)) = fields.iter().find(|(field, _)| field == name) {
+                self.coerce_expr(value, *field_ty)?
+            } else if let Some(default) = defaults.get(name) {
+                let default = default.clone();
+                self.coerce_expr(&default, *field_ty)?
+            } else {
+                self.default_code(*field_ty)?
             };
-            let value_code = self.literal_or_expr(value, Some(*field_ty))?;
-            parts.push(format!(".{name} = {value_code}"));
+            parts.push(format!(".{} = {value_code}", c_field_name(name)));
         }
         Ok(format!("({c_name}){{ {} }}", parts.join(", ")))
     }
 
     fn literal_or_expr(&mut self, expr: &Expr, expected: Option<CType>) -> Cg<String> {
-        if matches!(
-            &expr.kind,
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_)
-        ) || matches!(&expr.kind, ExprKind::Text(parts) if parts.iter().all(|p| matches!(p, TextPart::Literal(_))))
-        {
-            return self.literal_typed(expr, expected);
+        match expected {
+            Some(expected) => self.coerce_expr(expr, expected),
+            None => self.expr(expr),
         }
-        if let ExprKind::Object(fields) = &expr.kind {
-            return self.struct_literal(fields, expected, expr.span);
-        }
-        if let ExprKind::StructLit { fields, .. } = &expr.kind {
-            return self.struct_literal(fields, expected, expr.span);
-        }
-        if let ExprKind::Array(items) = &expr.kind {
-            return self.emit_array(items, expected, expr.span);
-        }
-        self.expr(expr)
     }
 
     fn literal_typed(&mut self, expr: &Expr, expected: Option<CType>) -> Cg<String> {
@@ -2349,6 +3244,61 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    fn helper_constructor(&self, name: &str) -> Option<(&'static str, Vec<&'static str>)> {
+        match name {
+            "vector2" => Some(("Vector2", vec!["x", "y"])),
+            "rectangle" => Some(("Rectangle", vec!["x", "y", "width", "height"])),
+            "color" => Some(("Color", vec!["r", "g", "b", "a"])),
+            _ => None,
+        }
+    }
+
+    fn call_helper_constructor(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> Cg<Option<String>> {
+        let Some((struct_name, fields)) = self.helper_constructor(name) else {
+            return Ok(None);
+        };
+        if self.resolve_function(&[name.to_string()]).is_some() {
+            return Ok(None);
+        }
+        let Some(index) = self.resolve_struct_in(None, &[struct_name.to_string()]) else {
+            return Ok(None);
+        };
+        let struct_fields = self.structs[index].fields.clone();
+        if args.len() > fields.len() || args.is_empty() {
+            return Err(self.unsupported("this helper constructor call", span));
+        }
+        let mut parts = Vec::new();
+        for (field_name, field_ty) in struct_fields {
+            if let Some(arg) = args
+                .iter()
+                .zip(fields.iter())
+                .find(|(_, expected)| **expected == field_name)
+                .map(|(arg, _)| arg)
+            {
+                let value = self.coerce_expr(&arg.value, field_ty)?;
+                parts.push(format!(".{} = {value}", c_field_name(&field_name)));
+            } else if field_name == "a" && struct_name == "Color" {
+                parts.push(format!(".a = {}", self.default_code(field_ty)?));
+            } else {
+                parts.push(format!(
+                    ".{} = {}",
+                    c_field_name(&field_name),
+                    self.default_code(field_ty)?
+                ));
+            }
+        }
+        Ok(Some(format!(
+            "({}){{ {} }}",
+            self.structs[index].c_name,
+            parts.join(", ")
+        )))
+    }
+
     fn call(&mut self, callee: &Expr, args: &[Arg], expr: &Expr) -> Cg<String> {
         let Some(path) = callee_path(callee) else {
             return Err(self.unsupported(
@@ -2360,6 +3310,14 @@ impl<'a> Codegen<'a> {
             return self.call_user(&path, args, expr);
         }
         let name = &path[0];
+        if let Some(code) = self.call_helper_constructor(name, args, expr.span)? {
+            return Ok(code);
+        }
+        if !matches!(name.as_str(), "print" | "eprintln" | "panic" | "assert")
+            && self.resolve_function(&path).is_some()
+        {
+            return self.call_user(&path, args, expr);
+        }
         match name.as_str() {
             "print" | "eprintln" => {
                 if args.len() != 1 {
@@ -2372,10 +3330,12 @@ impl<'a> Codegen<'a> {
                     ("print", CType::Int) => "m_print_int",
                     ("print", CType::Float) => "m_print_float",
                     ("print", CType::Bool) => "m_print_bool",
+                    ("print", CType::Number) => "m_print_num",
                     ("eprintln", CType::Text) => "m_eprint_text",
                     ("eprintln", CType::Int) => "m_eprint_int",
                     ("eprintln", CType::Float) => "m_eprint_float",
                     ("eprintln", CType::Bool) => "m_eprint_bool",
+                    ("eprintln", CType::Number) => "m_eprint_num",
                     _ => {
                         return Err(self.unsupported(
                             "printing this value type in the native backend",
@@ -2446,18 +3406,7 @@ impl<'a> Codegen<'a> {
                     self.unsupported("named arguments in the native backend", arg.value.span)
                 );
             }
-            let code = self.expr_expected(&arg.value, Some(*expected))?;
-            let actual = match (&arg.value.kind, expected) {
-                (ExprKind::Array(_), CType::TextList | CType::IntList) => *expected,
-                _ => self.ty(&arg.value)?,
-            };
-            if actual != *expected {
-                return Err(Diagnostic::error(
-                    "N001",
-                    format!("argument type mismatch: expected {expected:?}, found {actual:?}"),
-                    arg.value.span,
-                ));
-            }
+            let code = self.coerce_expr(&arg.value, *expected)?;
             values.push(code);
         }
         Ok(format!("{}({})", signature.c_name, values.join(", ")))
@@ -2489,18 +3438,7 @@ impl<'a> Codegen<'a> {
                     self.unsupported("named arguments in the native backend", arg.value.span)
                 );
             }
-            let code = self.expr_expected(&arg.value, Some(*expected))?;
-            let actual = match (&arg.value.kind, expected) {
-                (ExprKind::Array(_), CType::TextList | CType::IntList) => *expected,
-                _ => self.ty(&arg.value)?,
-            };
-            if actual != *expected {
-                return Err(Diagnostic::error(
-                    "N001",
-                    format!("argument type mismatch: expected {expected:?}, found {actual:?}"),
-                    arg.value.span,
-                ));
-            }
+            let code = self.coerce_expr(&arg.value, *expected)?;
             values.push(code);
         }
         let mut param_types = vec!["void *".to_string()];
@@ -2527,10 +3465,15 @@ impl<'a> Codegen<'a> {
             CType::Int => format!("m_text_of_int({code})"),
             CType::Float => format!("m_text_of_float({code})"),
             CType::Bool => format!("m_text_of_bool({code})"),
+            CType::Number => format!("m_text_of_num({code})"),
             CType::Unit
             | CType::Struct(_)
             | CType::TextList
             | CType::IntList
+            | CType::StructList(_)
+            | CType::Option(_)
+            | CType::Enum(_)
+            | CType::Pointer
             | CType::Function(_) => {
                 return Err(self.unsupported("this value as text", expr.span))
             }
@@ -2538,15 +3481,43 @@ impl<'a> Codegen<'a> {
     }
 
     fn binary(&mut self, op: BinOp, left: &Expr, right: &Expr, span: Span) -> Cg<String> {
-        let left_code = self.expr(left)?;
-        let right_code = self.expr(right)?;
-        let left_ty = self.ty(left)?;
-        let right_ty = self.ty(right)?;
+        let mut left_code = self.expr(left)?;
+        let mut right_code = self.expr(right)?;
+        let mut left_ty = self.ty(left)?;
+        let mut right_ty = self.ty(right)?;
         if left_ty != right_ty {
-            return Err(self.unsupported(
-                "mixed operand types in the native backend (Morrow has no implicit numeric conversion)",
-                span,
-            ));
+            let (new_left, new_right, new_ty) = match (left_ty, right_ty) {
+                (CType::Number, other)
+                    if matches!(other, CType::Int | CType::Float | CType::Number) =>
+                {
+                    let converted = self.convert_code(&right_code, right_ty, CType::Number)?;
+                    (left_code.clone(), converted, CType::Number)
+                }
+                (other, CType::Number)
+                    if matches!(other, CType::Int | CType::Float | CType::Number) =>
+                {
+                    let converted = self.convert_code(&left_code, left_ty, CType::Number)?;
+                    (converted, right_code.clone(), CType::Number)
+                }
+                (CType::Int, CType::Float) => {
+                    let converted = self.convert_code(&left_code, left_ty, CType::Float)?;
+                    (converted, right_code.clone(), CType::Float)
+                }
+                (CType::Float, CType::Int) => {
+                    let converted = self.convert_code(&right_code, right_ty, CType::Float)?;
+                    (left_code.clone(), converted, CType::Float)
+                }
+                _ => {
+                    return Err(self.unsupported(
+                        "mixed operand types in the native backend (Morrow has no implicit numeric conversion)",
+                        span,
+                    ))
+                }
+            };
+            left_code = new_left;
+            right_code = new_right;
+            left_ty = new_ty;
+            right_ty = new_ty;
         }
         let ty = left_ty;
         if matches!(ty, CType::Struct(_)) && !matches!(op, BinOp::Eq | BinOp::NotEq) {
@@ -2563,6 +3534,11 @@ impl<'a> Codegen<'a> {
             (BinOp::Mul, CType::Float) => format!("({left_code} * {right_code})"),
             (BinOp::Div, CType::Float) => format!("({left_code} / {right_code})"),
             (BinOp::Rem, CType::Float) => format!("fmod({left_code}, {right_code})"),
+            (BinOp::Add, CType::Number) => format!("m_num_add({left_code}, {right_code})"),
+            (BinOp::Sub, CType::Number) => format!("m_num_sub({left_code}, {right_code})"),
+            (BinOp::Mul, CType::Number) => format!("m_num_mul({left_code}, {right_code})"),
+            (BinOp::Div, CType::Number) => format!("m_num_div({left_code}, {right_code})"),
+            (BinOp::Rem, CType::Number) => format!("m_num_rem({left_code}, {right_code})"),
             (BinOp::Add, CType::Text) => format!("m_concat({left_code}, {right_code})"),
             (BinOp::Eq, CType::Text) => format!("m_text_eq({left_code}, {right_code})"),
             (BinOp::NotEq, CType::Text) => format!("(!m_text_eq({left_code}, {right_code}))"),
@@ -2570,6 +3546,24 @@ impl<'a> Codegen<'a> {
             (BinOp::LtEq, CType::Text) => format!("(!m_text_lt({right_code}, {left_code}))"),
             (BinOp::Gt, CType::Text) => format!("m_text_lt({right_code}, {left_code})"),
             (BinOp::GtEq, CType::Text) => format!("(!m_text_lt({left_code}, {right_code}))"),
+            (BinOp::Eq, CType::Number) => format!("m_num_eq({left_code}, {right_code})"),
+            (BinOp::NotEq, CType::Number) => format!("(!m_num_eq({left_code}, {right_code}))"),
+            (BinOp::Lt, CType::Number) => format!("m_num_cmp({left_code}, {right_code}) < 0"),
+            (BinOp::LtEq, CType::Number) => format!("m_num_cmp({left_code}, {right_code}) <= 0"),
+            (BinOp::Gt, CType::Number) => format!("m_num_cmp({left_code}, {right_code}) > 0"),
+            (BinOp::GtEq, CType::Number) => format!("m_num_cmp({left_code}, {right_code}) >= 0"),
+            (BinOp::Eq, CType::Enum(_)) => format!("({left_code} == {right_code})"),
+            (BinOp::NotEq, CType::Enum(_)) => format!("({left_code} != {right_code})"),
+            (BinOp::Eq, CType::Option(_)) => {
+                self.eq_code(ty, &left_code, &right_code)
+            }
+            (BinOp::NotEq, CType::Option(_)) => {
+                format!("(!{})", self.eq_code(ty, &left_code, &right_code))
+            }
+            (BinOp::Eq, CType::Struct(_)) => self.eq_code(ty, &left_code, &right_code),
+            (BinOp::NotEq, CType::Struct(_)) => {
+                format!("(!{})", self.eq_code(ty, &left_code, &right_code))
+            }
             (BinOp::Eq, _) => format!("({left_code} == {right_code})"),
             (BinOp::NotEq, _) => format!("({left_code} != {right_code})"),
             (BinOp::Lt, _) => format!("({left_code} < {right_code})"),
@@ -2608,11 +3602,40 @@ impl<'a> Codegen<'a> {
                     if let Some(local) = self.lookup(&path[0]) {
                         return Ok(local.ty);
                     }
+                    if let Some(global) = self.globals.get(&path[0]) {
+                        return Ok(global.ty);
+                    }
+                }
+                if path.len() >= 2 {
+                    let enum_path = &path[..path.len() - 1];
+                    let variant = path.last().map(String::as_str).unwrap_or("");
+                    if let Some(enum_index) = self.resolve_enum_in(self.current_module, enum_path) {
+                        if self.enum_constant(enum_index, variant).is_some() {
+                            return Ok(CType::Enum(enum_index));
+                        }
+                    }
+                }
+                if path.len() > 1 {
+                    let base = if let Some(local) = self.lookup(&path[0]) {
+                        Some(local.ty)
+                    } else {
+                        self.globals.get(&path[0]).map(|global| global.ty)
+                    };
+                    if let Some(ty) = base {
+                        if let Ok((_, ty)) = self.field_chain(String::new(), ty, &path[1..], expr.span) {
+                            return Ok(ty);
+                        }
+                    }
                 }
                 self.resolve_constant(path).map(|constant| constant.ty)
             }
             ExprKind::Field { base, name } => {
                 if let ExprKind::Path(path) = &base.kind {
+                    if let Some(enum_index) = self.resolve_enum_in(self.current_module, path) {
+                        if self.enum_constant(enum_index, name).is_some() {
+                            return Ok(CType::Enum(enum_index));
+                        }
+                    }
                     if path.len() == 1 {
                         let mut full = path.clone();
                         full.push(name.clone());
@@ -2621,32 +3644,76 @@ impl<'a> Codegen<'a> {
                         }
                     }
                 }
-                if let Ok(CType::Struct(index)) = self.ty(base) {
-                    self.structs[index]
+                match self.ty(base) {
+                    Ok(CType::Struct(index)) => self.structs[index]
                         .fields
                         .iter()
                         .find(|(field, _)| field == name)
-                        .map(|(_, ty)| *ty)
-                } else {
-                    None
+                        .map(|(_, ty)| *ty),
+                    Ok(CType::Option(id)) => {
+                        let inner = self.option_types.borrow()[id];
+                        if let CType::Struct(index) = inner {
+                            self.structs[index]
+                                .fields
+                                .iter()
+                                .find(|(field, _)| field == name)
+                                .map(|(_, ty)| *ty)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
                 }
+            }
+            ExprKind::OptionalField { base, name } => match self.ty(base) {
+                Ok(CType::Option(id)) => {
+                    let inner = self.option_types.borrow()[id];
+                    if let CType::Struct(index) = inner {
+                        self.structs[index]
+                            .fields
+                            .iter()
+                            .find(|(field, _)| field == name)
+                            .map(|(_, ty)| *ty)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            },
+            ExprKind::StructLit { path, .. } => {
+                self.resolve_struct_in(self.current_module, path).map(CType::Struct)
             }
             ExprKind::Object(fields) => {
                 let _ = fields;
                 None
             }
-            ExprKind::StructLit { .. } => None,
             ExprKind::Array(items) => {
                 if let Some(first) = items.first() {
                     match self.ty(first) {
                         Ok(CType::Text) => Some(CType::TextList),
                         Ok(CType::Int) => Some(CType::IntList),
+                        Ok(CType::Struct(index)) => Some(CType::StructList(index)),
                         _ => None,
                     }
                 } else {
                     None
                 }
             }
+            ExprKind::Variant { name, .. } => match self.types.get(&expr.span.start) {
+                Some(Ty::Named(type_name)) => {
+                    let path: Vec<String> = type_name.split('.').map(str::to_string).collect();
+                    if let Some(index) = self.resolve_enum_in(self.current_module, &path) {
+                        if self.enum_constant(index, name).is_some() {
+                            Some(CType::Enum(index))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            },
             ExprKind::Call { callee, .. } => match callee_path(callee) {
                 Some(path) if path.len() == 1 => match path[0].as_str() {
                     "print" | "eprintln" | "panic" | "assert" => Some(CType::Unit),
@@ -2656,14 +3723,32 @@ impl<'a> Codegen<'a> {
                                 return Ok(self.fn_type(id).ret);
                             }
                         }
+                        if let Some((struct_name, _)) = self.helper_constructor(&path[0]) {
+                            if self.resolve_function(&path).is_none() {
+                                if let Some(index) =
+                                    self.resolve_struct_in(None, &[struct_name.to_string()])
+                                {
+                                    return Ok(CType::Struct(index));
+                                }
+                            }
+                        }
                         self.resolve_function(&path).map(|signature| signature.ret)
                     }
                 },
                 Some(path) => self.resolve_function(&path).map(|signature| signature.ret),
                 None => None,
             },
-            ExprKind::Unary { expr: inner, .. } => self.ty(inner).ok(),
-            ExprKind::Binary { op, left, .. } => match op {
+            ExprKind::MethodCall { name, .. } => match name.as_str() {
+                "len" => Some(CType::Int),
+                "isEmpty" => Some(CType::Bool),
+                "add" | "push" | "clear" | "remove" => Some(CType::Unit),
+                _ => None,
+            },
+            ExprKind::Unary { op, expr: inner } => match op {
+                UnOp::Not => Some(CType::Bool),
+                _ => self.ty(inner).ok(),
+            },
+            ExprKind::Binary { op, left, right } => match op {
                 BinOp::Eq
                 | BinOp::NotEq
                 | BinOp::Lt
@@ -2675,38 +3760,42 @@ impl<'a> Codegen<'a> {
                 BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
                     Some(CType::Int)
                 }
-                _ => self.ty(left).ok(),
+                _ => {
+                    let left_ty = self.ty(left).ok();
+                    let right_ty = self.ty(right).ok();
+                    match (left_ty, right_ty) {
+                        (Some(CType::Number), Some(other))
+                            if matches!(other, CType::Int | CType::Float | CType::Number) =>
+                        {
+                            Some(CType::Number)
+                        }
+                        (Some(other), Some(CType::Number))
+                            if matches!(other, CType::Int | CType::Float | CType::Number) =>
+                        {
+                            Some(CType::Number)
+                        }
+                        (Some(CType::Int), Some(CType::Float))
+                        | (Some(CType::Float), Some(CType::Int)) => Some(CType::Float),
+                        (Some(ty), _) => Some(ty),
+                        _ => None,
+                    }
+                }
             },
             ExprKind::Cast { ty, .. } => self.resolve_type(ty).ok(),
+            ExprKind::Index { base, .. } => match self.ty(base) {
+                Ok(CType::TextList) => Some(CType::Text),
+                Ok(CType::IntList) => Some(CType::Int),
+                Ok(CType::StructList(si)) => Some(CType::Struct(si)),
+                _ => None,
+            },
             _ => None,
         };
         if let Some(ty) = inferred {
             return Ok(ty);
         }
         match self.types.get(&expr.span.start) {
-            Some(Ty::Int) => Ok(CType::Int),
-            Some(Ty::Float) => Ok(CType::Float),
-            Some(Ty::Bool) => Ok(CType::Bool),
-            Some(Ty::Text) => Ok(CType::Text),
-            Some(Ty::List(inner)) => match inner.as_ref() {
-                Ty::Text => Ok(CType::TextList),
-                Ty::Int => Ok(CType::IntList),
-                _ => Err(self.unsupported("this collection type in the native backend", expr.span)),
-            },
-            Some(Ty::Unit) => Ok(CType::Unit),
-            Some(Ty::Named(name)) => {
-                let path: Vec<String> = name.split('.').map(str::to_string).collect();
-                if let Some(index) = self.resolve_struct_in(self.current_module, &path) {
-                    Ok(CType::Struct(index))
-                } else if let Some(ty) = self.resolve_alias_in(self.current_module, &path) {
-                    Ok(ty)
-                } else {
-                    Err(self.unsupported("this value type in the native backend", expr.span))
-                }
-            }
-            Some(ty @ Ty::Function(_, _, _)) => self.c_type_from_ty(ty, expr.span),
-            Some(_) => Err(self.unsupported("this value type in the native backend", expr.span)),
-            None => Err(Diagnostic::error(
+            Some(ty) if !matches!(ty, Ty::Unknown) => self.c_type_from_ty(ty, expr.span),
+            _ => Err(Diagnostic::error(
                 "N003",
                 "the native backend has no type for this expression",
                 expr.span,
@@ -2726,6 +3815,11 @@ impl<'a> Codegen<'a> {
             CType::Unit => "0".into(),
             CType::Struct(index) => format!("({}){{0}}", self.c_type_name(CType::Struct(index))),
             CType::Function(_) => "((MClosure){NULL, NULL})".into(),
+            CType::Number => "m_num_int(0)".into(),
+            CType::Pointer => "NULL".into(),
+            CType::Option(id) => format!("m_opt_{id}_none()"),
+            CType::StructList(index) => format!("m_list_{}_empty()", self.structs[index].c_name),
+            CType::Enum(index) => format!("(({})0)", self.enums[index].c_name),
         }
     }
 
@@ -3189,6 +4283,97 @@ static MStr *m_text_of_float(double value) {
     }
     out[length] = '\0';
     return m_text_n(out, (size_t)length);
+}
+
+typedef struct MNum {
+    bool is_float;
+    int64_t i;
+    double f;
+} MNum;
+
+static MNum m_num_int(int64_t value) {
+    MNum result;
+    result.is_float = false;
+    result.i = value;
+    result.f = (double)value;
+    return result;
+}
+
+static MNum m_num_float(double value) {
+    MNum result;
+    result.is_float = true;
+    result.i = 0;
+    result.f = value;
+    return result;
+}
+
+static double m_num_as_float(MNum value) {
+    return value.is_float ? value.f : (double)value.i;
+}
+
+static int64_t m_num_to_int(MNum value) {
+    return value.is_float ? (int64_t)value.f : value.i;
+}
+
+static double m_num_to_float(MNum value) {
+    return m_num_as_float(value);
+}
+
+static MNum m_num_add(MNum a, MNum b) {
+    if (a.is_float || b.is_float) return m_num_float(m_num_as_float(a) + m_num_as_float(b));
+    return m_num_int(m_add_int(a.i, b.i));
+}
+
+static MNum m_num_sub(MNum a, MNum b) {
+    if (a.is_float || b.is_float) return m_num_float(m_num_as_float(a) - m_num_as_float(b));
+    return m_num_int(m_sub_int(a.i, b.i));
+}
+
+static MNum m_num_mul(MNum a, MNum b) {
+    if (a.is_float || b.is_float) return m_num_float(m_num_as_float(a) * m_num_as_float(b));
+    return m_num_int(m_mul_int(a.i, b.i));
+}
+
+static MNum m_num_div(MNum a, MNum b) {
+    if (a.is_float || b.is_float) return m_num_float(m_num_as_float(a) / m_num_as_float(b));
+    return m_num_int(m_div_int(a.i, b.i));
+}
+
+static MNum m_num_rem(MNum a, MNum b) {
+    if (a.is_float || b.is_float) return m_num_float(fmod(m_num_as_float(a), m_num_as_float(b)));
+    return m_num_int(m_rem_int(a.i, b.i));
+}
+
+static MNum m_num_neg(MNum a) {
+    if (a.is_float) return m_num_float(-a.f);
+    return m_num_int(m_neg_int(a.i));
+}
+
+static int m_num_cmp(MNum a, MNum b) {
+    if (!a.is_float && !b.is_float) return a.i < b.i ? -1 : (a.i > b.i ? 1 : 0);
+    double x = m_num_as_float(a);
+    double y = m_num_as_float(b);
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+static bool m_num_eq(MNum a, MNum b) {
+    if (!a.is_float && !b.is_float) return a.i == b.i;
+    return m_num_as_float(a) == m_num_as_float(b);
+}
+
+static MStr *m_text_of_num(MNum value) {
+    return value.is_float ? m_text_of_float(value.f) : m_text_of_int(value.i);
+}
+
+static void m_print_text(MStr *text);
+static void m_eprint_text(MStr *text);
+
+static void m_print_num(MNum value) {
+    m_print_text(m_text_of_num(value));
+}
+
+static void m_eprint_num(MNum value) {
+    m_eprint_text(m_text_of_num(value));
 }
 
 static void m_print_text(MStr *text) {

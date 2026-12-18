@@ -102,6 +102,7 @@ impl Item {
         match &self.kind {
             ItemKind::Function(function) => Some(&function.name),
             ItemKind::Constant(constant) => Some(&constant.name),
+            ItemKind::GlobalVar(variable) => Some(&variable.name),
             ItemKind::Struct(decl) => Some(&decl.name),
             ItemKind::Enum(decl) => Some(&decl.name),
             ItemKind::Trait(decl) => Some(&decl.name),
@@ -114,6 +115,7 @@ impl Item {
 pub enum ItemKind {
     Function(FnDecl),
     Constant(ConstDecl),
+    GlobalVar(GlobalVarDecl),
     Struct(StructDecl),
     Enum(EnumDecl),
     Extend(ExtendDecl),
@@ -194,6 +196,15 @@ pub struct ConstDecl {
     pub name_span: Span,
     pub ty: Option<TypeExpr>,
     pub value: Expr,
+}
+
+/// A top-level mutable binding: `var score: Number = 0`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GlobalVarDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub ty: Option<TypeExpr>,
+    pub value: Option<Expr>,
 }
 
 /// Layout guarantee requested for a product type (`@struct`, `@cstruct`).
@@ -457,6 +468,11 @@ pub enum ExprKind {
         args: Vec<Expr>,
     },
     Field {
+        base: Box<Expr>,
+        name: String,
+    },
+    /// `value?.field`: read a field through an `Option` and unwrap it.
+    OptionalField {
         base: Box<Expr>,
         name: String,
     },

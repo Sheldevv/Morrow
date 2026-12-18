@@ -20,7 +20,9 @@ pub enum Punct {
     DotDotLess,
     DotDotEq,
     Plus,
+    PlusPlus,
     Minus,
+    MinusMinus,
     Star,
     Slash,
     Percent,
@@ -75,7 +77,9 @@ impl Punct {
             DotDotLess => "..<",
             DotDotEq => "..=",
             Plus => "+",
+            PlusPlus => "++",
             Minus => "-",
+            MinusMinus => "--",
             Star => "*",
             Slash => "/",
             Percent => "%",
@@ -611,6 +615,10 @@ impl<'a> Lexer<'a> {
             (Shl, 2)
         } else if rest.starts_with(b">>") {
             (Shr, 2)
+        } else if rest.starts_with(b"++") {
+            (PlusPlus, 2)
+        } else if rest.starts_with(b"--") {
+            (MinusMinus, 2)
         } else if rest.starts_with(b"+=") {
             (PlusEq, 2)
         } else if rest.starts_with(b"-=") {
