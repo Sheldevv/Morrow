@@ -222,9 +222,9 @@ The language server uses the same project loader and checker as the CLI:
 Native, bytecode and fused `morrow build` include multi-file project sources.
 Bytecode builds reject C-library imports with an explicit message; native builds
 link C libraries, and fused builds for C-library programs use the native
-standalone executable or refuse foreign explicit targets that would link host
-libraries. Pure-Morrow `--fused --target NAME`/`--target all` builds compile
-multi-file projects once to MPK and fuse with prebuilt MorrowVM runtimes.
+standalone executable with each dependency's library for the requested target.
+Pure-Morrow `--fused --target NAME`/`--target all` builds compile multi-file
+projects once to MPK and fuse with prebuilt MorrowVM runtimes.
 Library packaging also packages one `src/lib.morrow`. Transitive dependencies
 and go-to-definition inside external dependency archives or C headers are not
 loaded.

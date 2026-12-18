@@ -545,6 +545,16 @@ fn morrow(
     server: Option<&MockReleaseServer>,
     args: &[&str],
 ) -> Output {
+    morrow_with_env(project, home, server, args, &[])
+}
+
+fn morrow_with_env(
+    project: &Path,
+    home: &Path,
+    server: Option<&MockReleaseServer>,
+    args: &[&str],
+    envs: &[(&str, &str)],
+) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_morrow"));
     command
         .args(args)
@@ -555,6 +565,12 @@ fn morrow(
         .env_remove("MORROW_OFFLINE")
         .env_remove("MORROW_NO_DOWNLOAD")
         .env_remove("MORROW_RUNTIME_METADATA");
+    for target in morrow_native::target::TARGETS {
+        command.env_remove(target.cc_env());
+    }
+    for (key, value) in envs {
+        command.env(key, value);
+    }
     match server {
         Some(server) => {
             command.env("MORROW_RELEASE_API_BASE", server.base_url());
@@ -1679,6 +1695,75 @@ fn c_compiler_available() -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(all(unix, target_os = "linux"))]
+#[test]
+fn c_library_static_link_failure_falls_back_to_shared_library_with_soname_alias() {
+    if !c_compiler_available() {
+        return;
+    }
+    let base = temp_dir("c-fallback");
+    let home = base.join("home");
+    let library = base.join("fallback-lib");
+    write(
+        &library.join("morrow.toml"),
+        "[package]\nname = \"fallback\"\nversion = \"1.0.0\"\nkind = \"native-library\"\n",
+    );
+    write(
+        &library.join("headers/fallback.h"),
+        "#ifndef FALLBACK_H\n#define FALLBACK_H\nint SampleValue(void);\n#endif\n",
+    );
+    let c_source = base.join("fallback.c");
+    write(&c_source, "int SampleValue(void) { return 42; }\n");
+    let native = library.join("native/linux-x86_64");
+    std::fs::create_dir_all(&native).unwrap();
+    let shared = native.join("libfallback.so.6.2.0");
+    let compiled = Command::new("cc")
+        .args(["-shared", "-fPIC", "-Wl,-soname,libfallback.so.620", "-o"])
+        .arg(&shared)
+        .arg(&c_source)
+        .output()
+        .expect("compile shared library fixture");
+    assert!(
+        compiled.status.success(),
+        "shared fixture compile failed: {}",
+        stderr(&compiled)
+    );
+    // The preferred static archive is deliberately invalid so linking retries
+    // with the packaged shared library.
+    write(&native.join("libfallback.a"), b"not a valid archive");
+    let project = base.join("app");
+    write(
+        &project.join("morrow.toml"),
+        &format!(
+            "[package]\nname = \"FallbackApp\"\nversion = \"0.1.0\"\nkind = \"application\"\n\n[dependencies]\nfallback = {{ path = \"{}\" }}\n",
+            library.display().to_string().replace('\\', "/")
+        ),
+    );
+    write(
+        &project.join("src/main.morrow"),
+        "use fallback\n\nfn main() {\n    print(SampleValue())\n}\n",
+    );
+    let target = host_target();
+    let output = morrow(
+        &project,
+        &home,
+        None,
+        &["build", "--fused", "--target", target.id, "src/main.morrow"],
+    );
+    ok(&output, "shared-library fallback build");
+    let executable = output_name(&project.join("dist"), target, "FallbackApp");
+    let output_dir = executable.parent().unwrap();
+    assert!(output_dir.join("libfallback.so.6.2.0").is_file());
+    assert!(
+        output_dir.join("libfallback.so.620").is_file(),
+        "SONAME alias was not copied beside the executable"
+    );
+    let run = Command::new(&executable).output().unwrap();
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "42\n");
+    let _ = std::fs::remove_dir_all(base);
+}
+
 #[test]
 fn native_build_and_c_library_modes_do_not_leak_host_libraries_or_replace_compilers() {
     let base = temp_dir("native");
@@ -1828,8 +1913,8 @@ fn native_build_and_c_library_modes_do_not_leak_host_libraries_or_replace_compil
         assert_eq!(stdout(&run), "42\n");
     }
 
-    // Packaged C libraries are host-native. A foreign target must be refused
-    // with an explanation, never silently built as a host native executable.
+    // A foreign target without packaged target libraries must fail clearly,
+    // never link the host archive and never silently build a host executable.
     let foreign = other_targets()[0];
     let foreign_result = morrow(
         &c_project,
@@ -1845,9 +1930,179 @@ fn native_build_and_c_library_modes_do_not_leak_host_libraries_or_replace_compil
     );
     assert_eq!(foreign_result.status.code(), Some(1));
     let message = stderr(&foreign_result);
-    assert!(message.contains("host-native"), "{message}");
+    assert!(
+        message.contains("no native libraries for target"),
+        "{message}"
+    );
     assert!(message.contains(foreign.id), "{message}");
-    assert!(message.contains("pure-Morrow application"), "{message}");
+    assert!(message.contains("native/"), "{message}");
     assert!(!output_name(&c_project.join("dist"), foreign, "capp").exists());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[cfg(unix)]
+#[test]
+fn c_library_cross_targets_select_target_packaged_libraries_and_cross_compilers() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = temp_dir("c-cross");
+    let home = base.join("home");
+    let library = base.join("sample-lib");
+    write(
+        &library.join("morrow.toml"),
+        "[package]\nname = \"sample\"\nversion = \"1.0.0\"\nkind = \"native-library\"\n",
+    );
+    write(
+        &library.join("headers/sample.h"),
+        "#ifndef SAMPLE_H\n#define SAMPLE_H\nint SampleValue(void);\n#endif\n",
+    );
+    let targets = [
+        ("linux-x86_64", "x86_64-linux-gnu", "linux-x86_64"),
+        ("linux-aarch64", "aarch64-linux-gnu", "linux-aarch64"),
+        ("macos-x86_64", "x86_64-macos", "macos-x86_64"),
+        ("macos-aarch64", "aarch64-macos", "macos-aarch64"),
+        (
+            "windows-x86_64",
+            "x86_64-windows-gnu",
+            "windows-x86_64-mingw",
+        ),
+    ];
+    for (_, _, platform) in targets {
+        write(
+            &library.join("native").join(platform).join("libsample.a"),
+            format!("PACKAGED-{platform}"),
+        );
+    }
+    let project = base.join("app");
+    write(
+        &project.join("morrow.toml"),
+        &format!(
+            "[package]\nname = \"CrossApp\"\nversion = \"0.1.0\"\nkind = \"application\"\n\n[dependencies]\nsample = {{ path = \"{}\" }}\n",
+            library.display().to_string().replace('\\', "/")
+        ),
+    );
+    write(
+        &project.join("src/main.morrow"),
+        "use sample\n\nfn main() {\n    print(SampleValue())\n}\n",
+    );
+    let fake_bin = base.join("fake-cc");
+    std::fs::create_dir_all(&fake_bin).unwrap();
+    let log = base.join("compiler.log");
+    let mut env_pairs: Vec<(String, String)> = Vec::new();
+    for (runtime_id, native_name, _) in targets {
+        let script = fake_bin.join(format!("cc-{native_name}"));
+        write(
+            &script,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'fake cross compiler'; exit 0; fi\nout=''\nlib=''\nprev=''\nfor arg in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then out=\"$arg\"; fi\n  case \"$arg\" in */lib/*) lib=\"$arg\" ;; esac\n  prev=\"$arg\"\ndone\n[ -n \"$out\" ] || exit 98\n[ -f \"$lib\" ] || exit 99\ncontent=$(cat \"$lib\")\nprintf '%s:%s\\n' '{native_name}' \"$content\" >> '{}'\nprintf 'FAKE:%s' '{runtime_id}' > \"$out\"\n",
+                log.display()
+            ),
+        );
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env_name = format!(
+            "MORROW_CC_{}",
+            native_name.to_uppercase().replace(['-', '.'], "_")
+        );
+        env_pairs.push((env_name, script.display().to_string()));
+    }
+    let env_refs: Vec<(&str, &str)> = env_pairs
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let output = morrow_with_env(
+        &project,
+        &home,
+        None,
+        &["build", "--fused", "--target", "all", "src/main.morrow"],
+        &env_refs,
+    );
+    let text = ok(&output, "C-library all-target build");
+    assert_eq!(
+        text.matches("C-library application: standalone native executable, not VM-fused")
+            .count(),
+        targets.len(),
+        "{text}"
+    );
+    let dist = project.join("dist");
+    for (runtime_id, native_name, platform) in targets {
+        let target = runtime::resolve_runtime_target(runtime_id).unwrap();
+        let path = output_name(&dist, target, "CrossApp");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            format!("FAKE:{runtime_id}").as_bytes(),
+            "{runtime_id}"
+        );
+        assert!(
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .any(|line| line == format!("{native_name}:PACKAGED-{platform}")),
+            "{runtime_id} did not use native/{platform}/libsample.a"
+        );
+    }
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(text.lines().count(), targets.len(), "{text}");
+    assert!(
+        !text.contains("macos-aarch64:PACKAGED-macos-x86_64"),
+        "macOS targets reused the wrong packaged library: {text}"
+    );
+
+    // A packaged .mpk dependency keeps every platform directory and selects
+    // the target library in the same way as a directory dependency.
+    let package_path = base.join("sample-1.0.0.mpk");
+    let packaged = morrow(
+        &project,
+        &home,
+        None,
+        &[
+            "package",
+            library.to_str().unwrap(),
+            "-o",
+            package_path.to_str().unwrap(),
+        ],
+    );
+    ok(&packaged, "package multi-platform C library");
+    assert!(package_path.is_file());
+    let packaged_project = base.join("packaged-app");
+    write(
+        &packaged_project.join("morrow.toml"),
+        &format!(
+            "[package]\nname = \"PackagedApp\"\nversion = \"0.1.0\"\nkind = \"application\"\n\n[dependencies]\nsample = {{ path = \"{}\" }}\n",
+            package_path.display().to_string().replace('\\', "/")
+        ),
+    );
+    write(
+        &packaged_project.join("src/main.morrow"),
+        "use sample\n\nfn main() {\n    print(SampleValue())\n}\n",
+    );
+    let windows_only: Vec<(&str, &str)> = env_refs
+        .iter()
+        .filter(|(key, _)| *key == "MORROW_CC_X86_64_WINDOWS_GNU")
+        .copied()
+        .collect();
+    let packaged_output = morrow_with_env(
+        &packaged_project,
+        &home,
+        None,
+        &[
+            "build",
+            "--fused",
+            "--target",
+            "windows-x86_64",
+            "src/main.morrow",
+        ],
+        &windows_only,
+    );
+    let packaged_text = ok(&packaged_output, "packaged C-library target build");
+    assert!(packaged_text.contains("not VM-fused"), "{packaged_text}");
+    let windows = runtime::resolve_runtime_target("windows-x86_64").unwrap();
+    let output = output_name(&packaged_project.join("dist"), windows, "PackagedApp");
+    assert_eq!(std::fs::read(&output).unwrap(), b"FAKE:windows-x86_64");
+    let log_text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(log_text.lines().count(), targets.len() + 1, "{log_text}");
+    assert!(
+        log_text.ends_with("x86_64-windows-gnu:PACKAGED-windows-x86_64-mingw\n"),
+        "{log_text}"
+    );
     let _ = std::fs::remove_dir_all(base);
 }

@@ -30,10 +30,10 @@ Check `[language] oop_mode` in `morrow.toml` and the diagnostic code:
 `morrow build` includes multi-file project sources in native, bytecode and
 fused builds. Bytecode builds and VM-fused target builds reject C-library
 imports; native builds link them, and C-library `--fused` programs use the
-native standalone executable (with explicit foreign targets refused when host
-packaged libraries would be linked). Pure-Morrow `--fused --target NAME` and
-`--target all` builds use prebuilt MorrowVM runtimes and accept multiple
-targets.
+native standalone executable. Explicit targets select each dependency's
+matching `native/<platform>/` library and require a C compiler for that target.
+Pure-Morrow `--fused --target NAME` and `--target all` builds use prebuilt
+MorrowVM runtimes and accept multiple targets.
 
 ## A native build fails with `N001`
 
@@ -113,16 +113,29 @@ directory removes cached runtimes. A shared mirror can use
 If a release publishes no checksum metadata at all, the build warns and still
 validates the archive by safe extraction, executable hash and marker.
 
-## A C-library build refuses a foreign target
+## A C-library cross-target build fails
 
-Packaged C libraries live under `native/<platform>/` and are host-native.
-`--fused --target` for a C-library application refuses foreign targets with
-`packaged C libraries are host-native and must not be linked into a foreign
-executable`; it never links host archives into a foreign binary and never
-silently builds for the host. Build on the target platform with target
-libraries, or use a pure-Morrow application for multi-target VM fusion. A host
-runtime target builds the native executable and reports that it is not
-VM-fused; a missing cross compiler is reported by the native backend.
+Packaged C libraries live under `native/<platform>/`. Each `--target` selects
+the directory that matches its platform and architecture, such as
+`native/linux-aarch64/`, `native/macos-aarch64/`, or
+`native/windows-x86_64-mingw/`. If the dependency has no directory for the
+target, the error lists the checked paths:
+
+```text
+packaged C library `sample` has no native libraries for target `aarch64-linux-gnu`
+(checked native/linux-aarch64/)
+```
+
+Add the target library under the matching directory. If the directory exists
+but the build reports `no C compiler found for target ...`, install a cross
+compiler (`aarch64-linux-gnu-gcc`, `x86_64-w64-mingw32-gcc`, or `clang` with the
+target SDK), set `MORROW_CC_<TARGET>` (for example `MORROW_CC_WINDOWS_X86_64_GNU`
+to `x86_64-w64-mingw32-gcc`), or pass `--cc PATH`. A static archive is tried
+first; if linking fails and a shared library is packaged too, the build retries
+with the shared library. Cross-compiling raylib also needs the target system
+libraries or SDK that raylib uses (X11/GL on Linux, frameworks on macOS, and
+MinGW system libraries on Windows). The compiler never links another
+platform's archived library into the output.
 
 ## "completed with errors" in a package or doc command
 

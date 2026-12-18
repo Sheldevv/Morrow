@@ -78,6 +78,9 @@ pub struct NativeLibrary {
     pub headers: Vec<(String, Vec<u8>)>,
     pub libraries: Vec<(String, Vec<u8>)>,
     pub dynamic: bool,
+    /// Alternate runtime library used when linking the preferred one fails.
+    /// For example, a packaged shared library beside a static archive.
+    pub fallback: Option<Box<NativeLibrary>>,
 }
 
 #[derive(Clone, Debug)]

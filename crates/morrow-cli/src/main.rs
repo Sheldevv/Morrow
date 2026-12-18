@@ -760,7 +760,15 @@ fn run_native_temporary(
         emit_c: None,
         assets: Vec::new(),
     };
-    let (native_modules, libraries) = loaded_modules.native_modules();
+    let (native_modules, libraries) =
+        match loaded_modules.native_modules_for_target(&options.target) {
+            Ok(modules) => modules,
+            Err(error) => {
+                eprintln!("morrow run: {error}");
+                let _ = std::fs::remove_dir_all(&directory);
+                return ExitCode::from(1);
+            }
+        };
     let report = match morrow_native::build_with_modules(
         &analysis.program,
         &analysis.types,
@@ -880,21 +888,6 @@ fn resolve_c_library_runtime_targets(
         ));
     }
     runtime::expand_runtime_targets(names).map(Some)
-}
-
-fn foreign_c_library_error(
-    runtime_id: &str,
-    native_name: &str,
-    library_names: &[String],
-) -> String {
-    let detail = if library_names.is_empty() {
-        String::new()
-    } else {
-        format!(" (packaged: {})", library_names.join(", "))
-    };
-    format!(
-        "cannot cross-build C-library application for `{runtime_id}` ({native_name}){detail}: packaged C libraries are host-native and must not be linked into a foreign executable. Build on the target platform with target libraries, or use a pure-Morrow application with `morrow build --fused --target {runtime_id}`"
-    )
 }
 
 fn command_build(arguments: &[String]) -> ExitCode {
@@ -1238,7 +1231,14 @@ fn command_build(arguments: &[String]) -> ExitCode {
             emit_c: emit_c.clone(),
             assets,
         };
-        let (native_modules, libraries) = loaded_modules.native_modules();
+        let (native_modules, libraries) =
+            match loaded_modules.native_modules_for_target(&options.target) {
+                Ok(modules) => modules,
+                Err(error) => {
+                    eprintln!("morrow build: {error}");
+                    return ExitCode::from(1);
+                }
+            };
         return match morrow_native::build_with_modules(
             &analysis.program,
             &analysis.types,
@@ -1277,9 +1277,9 @@ fn command_build(arguments: &[String]) -> ExitCode {
 
     // C-library applications never use the VM runtime. With explicit targets,
     // map MorrowVM target names to the matching native target and compile with
-    // the native backend. Cross-target builds are refused when packaged
-    // libraries are host-native, and missing cross compilers are reported by
-    // the native backend instead of falling back to the host compiler.
+    // the native backend using each dependency's packaged libraries for that
+    // target. Missing target libraries and missing cross compilers are reported
+    // instead of falling back to host libraries or the host compiler.
     if mode == BuildMode::Fused && uses_native_library && !target_names.is_empty() {
         let assets = match collect_native_assets(&asset_files, &asset_directories) {
             Ok(assets) => assets,
@@ -1288,18 +1288,6 @@ fn command_build(arguments: &[String]) -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-        let (native_modules, libraries) = loaded_modules.native_modules();
-        let library_names: Vec<String> = loaded_modules
-            .native
-            .iter()
-            .filter(|dep| {
-                dep.library
-                    .as_ref()
-                    .is_some_and(|library| !library.libraries.is_empty())
-            })
-            .filter_map(|dep| dep.names.first().cloned())
-            .collect();
-        let has_packaged_libraries = !library_names.is_empty();
         let runtime_targets = match resolve_c_library_runtime_targets(&target_names) {
             Ok(targets) => targets,
             Err(error) => {
@@ -1325,19 +1313,6 @@ fn command_build(arguments: &[String]) -> ExitCode {
                     failures += 1;
                     continue;
                 };
-                if !morrow_native::target::is_host(&native_target) && has_packaged_libraries {
-                    eprintln!(
-                        "morrow build: target {}: {}",
-                        runtime_target.id,
-                        foreign_c_library_error(
-                            runtime_target.id,
-                            &native_target.name,
-                            &library_names
-                        )
-                    );
-                    failures += 1;
-                    continue;
-                }
                 let executable =
                     format!("{app_name}{}", runtime::executable_suffix(runtime_target));
                 let output_path = if multiple {
@@ -1361,6 +1336,15 @@ fn command_build(arguments: &[String]) -> ExitCode {
                     emit_c: emit_c.clone(),
                     assets: assets.clone(),
                 };
+                let (native_modules, libraries) =
+                    match loaded_modules.native_modules_for_target(&options.target) {
+                        Ok(modules) => modules,
+                        Err(error) => {
+                            eprintln!("morrow build: target {}: {error}", runtime_target.id);
+                            failures += 1;
+                            continue;
+                        }
+                    };
                 match morrow_native::build_with_modules(
                     &analysis.program,
                     &analysis.types,
@@ -1404,7 +1388,7 @@ fn command_build(arguments: &[String]) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         if target_names.len() > 1 {
-            return usage("morrow build: C-library native builds accept one native target; use MorrowVM target names such as linux-x86_64 or windows-x86_64 for a multi-target C-library attempt");
+            return usage("morrow build: C-library native builds accept one native target name; use MorrowVM target names such as linux-x86_64 or windows-x86_64 (or `--target all`) for multiple targets");
         }
         let Some(native_target) = morrow_native::resolve(&target_name) else {
             eprintln!(
@@ -1412,20 +1396,6 @@ fn command_build(arguments: &[String]) -> ExitCode {
             );
             return ExitCode::from(2);
         };
-        if !morrow_native::target::is_host(&native_target) && has_packaged_libraries {
-            let runtime_id = runtime::runtime_targets()
-                .iter()
-                .find(|target| {
-                    runtime::native_target_for_runtime(target.id) == Some(native_target.name)
-                })
-                .map(|target| target.id)
-                .unwrap_or(native_target.name);
-            eprintln!(
-                "morrow build: {}",
-                foreign_c_library_error(runtime_id, &native_target.name, &library_names)
-            );
-            return ExitCode::from(1);
-        }
         let output = output.unwrap_or_else(|| {
             let stem = morrow_native::output_name(Path::new(&path));
             PathBuf::from(stem)
@@ -1438,6 +1408,14 @@ fn command_build(arguments: &[String]) -> ExitCode {
             emit_c: emit_c.clone(),
             assets,
         };
+        let (native_modules, libraries) =
+            match loaded_modules.native_modules_for_target(&options.target) {
+                Ok(modules) => modules,
+                Err(error) => {
+                    eprintln!("morrow build: {error}");
+                    return ExitCode::from(1);
+                }
+            };
         return match morrow_native::build_with_modules(
             &analysis.program,
             &analysis.types,

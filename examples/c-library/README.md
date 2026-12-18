@@ -65,10 +65,11 @@ fn main() {
 Native `morrow build` links `native/<platform>/libmorrowmath.a` for the target
 platform, `morrow run` uses a temporary native build, and `morrow build --fused`
 without explicit targets uses the same native standalone fallback. The
-bytecode VM and VM-fused builds cannot call C, and packaged libraries are
-host-native: `--fused --target` for a foreign target refuses the build instead
-of linking the host archive. Build on the target platform with target libraries
-for a cross-target C-library application. See
+bytecode VM and VM-fused builds cannot call C. With explicit targets,
+`morrow build --fused --target NAME` selects `native/<platform>/` for that
+target and needs a matching C compiler or cross compiler; if this example has
+no directory for the target, the build reports the checked paths instead of
+linking another platform's library. See
 [spec/26](../../spec/26-ecosystem.md#263-project-types),
 [spec/11](../../spec/11-ffi.md#119-packaged-c-libraries) and
 [docs/libraries.md](../../docs/libraries.md).

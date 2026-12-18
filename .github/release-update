@@ -1,1 +1,1 @@
-Release v0.6.0 with multi-target prebuilt MorrowVM fused builds, runtime download and cache management, and updated documentation and tooling (18 December 2026).
+Update v0.6.0 release assets: C-library cross-target builds use target-specific packaged native libraries and cross compilers (18 December 2026).

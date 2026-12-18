@@ -52,12 +52,17 @@
   the loss), while stripping before fusion remains supported.
 - **Explicit C-library target handling**: C-library applications keep the
   native standalone executable path. `--fused` without explicit targets keeps
-  the legacy native fallback; with explicit runtime targets, a host runtime
-  target maps to the matching native target and reports that the output is not
-  VM-fused. Foreign targets refuse host-native packaged libraries with an
-  actionable error, never link host libraries into a foreign executable and
-  never silently build for the host. Missing cross compilers are reported by
-  the native backend.
+  the legacy native fallback; with explicit runtime targets, each runtime
+  target maps to the matching native target, selects that dependency's
+  packaged library from `native/<platform>/` (for example
+  `native/windows-x86_64-mingw/` or `native/macos-aarch64/`), and reports that
+  the output is not VM-fused. Output uses the target layout
+  `dist/<target>/<app>[.exe]`. If a target library is missing, the error names
+  the checked `native/<platform>/` directories; the compiler never links host
+  libraries into a foreign executable. Shared libraries are used as a link
+  fallback when the static archive fails, and are copied beside the executable
+  with the Linux SONAME alias. Missing cross compilers are reported by the
+  native backend.
 - **CLI and target discovery**: `morrow target list` now lists MorrowVM runtime
   targets and archives beside native targets; `morrow target show NAME`
   describes runtime targets; `morrow clean` reports the runtime cache path;
@@ -69,7 +74,9 @@
   verification, corrupt archives, checksum mismatches, malicious archives,
   partial failures, unsupported targets, foreign-runtime non-execution, pure
   fusion without a C compiler, multi-file projects with assets, payload
-  corruption, and native/C-library compatibility. New
+  corruption, executable format headers, and native/C-library compatibility
+  including per-target packaged library selection for directory and `.mpk`
+  dependencies. New
   `crates/morrow-vm/tests/fused_runtime.rs` covers fused `morrowvm` execution,
   arguments, assets, multi-file modules, malformed/truncated payloads and
   stripping. The release workflow checks the fused-host marker and runs a real
@@ -93,10 +100,10 @@
   target registry and release pipeline.
 - Runtime releases older than v0.6.0 lack the fused-host marker and are rejected
   by target fusion.
-- Cross-building C-library applications with packaged host-native libraries is
-  refused; build on the target platform with target libraries instead.
-- Foreign target executables are format/payload checked but not executed in the
-  test environment.
+- Cross-building C-library applications needs packaged libraries for the
+  target platform and a matching C compiler or cross compiler. Foreign target
+  executables are format/payload checked but not executed in the test
+  environment.
 
 ## 0.5.2 — 17 December 2026
 

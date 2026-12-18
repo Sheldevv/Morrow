@@ -157,25 +157,83 @@ pub fn build_with_modules(
         }
     }
 
-    // C headers and native libraries travel with the package. Write them to a
-    // private directory so the C compiler sees one stable include and link set.
+    let mut attempt = compile_attempt(options, &compiler, &c_path, libraries, false)?;
+    if !attempt.output.status.success()
+        && libraries.iter().any(|library| library.fallback.is_some())
+    {
+        attempt = compile_attempt(options, &compiler, &c_path, libraries, true)?;
+    }
+    if let Some(path) = &temporary {
+        let _ = std::fs::remove_file(path);
+    }
+    if !attempt.output.status.success() {
+        let stderr = String::from_utf8_lossy(&attempt.output.stderr);
+        return Err(NativeError::Toolchain(format!(
+            "the C compiler failed:\n{stderr}"
+        )));
+    }
+    // A dynamic library must sit next to the executable to be found at run time.
+    if !attempt.dynamic_files.is_empty() {
+        let parent = options
+            .output
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        for (name, bytes) in &attempt.dynamic_files {
+            let _ = std::fs::write(parent.join(name), bytes);
+            if let Some(soname) = elf_soname(bytes) {
+                if soname != *name && !soname.contains('/') && !soname.contains('\\') {
+                    let _ = std::fs::write(parent.join(soname), bytes);
+                }
+            }
+        }
+    }
+    Ok(BuildReport {
+        output: options.output.clone(),
+        compiler: compiler.description,
+        c_source: options.emit_c.clone(),
+    })
+}
+
+struct CompileAttempt {
+    output: std::process::Output,
+    dynamic_files: Vec<(String, Vec<u8>)>,
+}
+
+/// Write package headers and libraries to a private directory and invoke the
+/// C compiler. With `use_fallback`, each library that has an alternate shared
+/// library uses that alternate instead of its preferred archive.
+fn compile_attempt(
+    options: &BuildOptions,
+    compiler: &target::Compiler,
+    c_path: &Path,
+    libraries: &[NativeLibrary],
+    use_fallback: bool,
+) -> Result<CompileAttempt, NativeError> {
     let ffi_dir = std::env::temp_dir().join(format!(
-        "morrow-native-libs-{}-{}",
+        "morrow-native-libs-{}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|value| value.as_nanos())
-            .unwrap_or(0)
+            .unwrap_or(0),
+        if use_fallback { 1 } else { 0 }
     ));
     let mut include_dir: Option<PathBuf> = None;
     let mut link_paths: Vec<PathBuf> = Vec::new();
-    let mut dynamic_files: Vec<(PathBuf, String)> = Vec::new();
+    let mut dynamic_files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut any_library = false;
     let mut any_dynamic = false;
     for library in libraries {
-        if !library.headers.is_empty() {
+        let selected = if use_fallback {
+            library.fallback.as_deref().unwrap_or(library)
+        } else {
+            library
+        };
+        if !selected.headers.is_empty() {
             let dir = ffi_dir.join("include");
-            for (name, bytes) in &library.headers {
+            for (name, bytes) in &selected.headers {
                 let path = dir.join(name);
                 if let Some(parent) = path.parent() {
                     let _ = std::fs::create_dir_all(parent);
@@ -184,15 +242,15 @@ pub fn build_with_modules(
             }
             include_dir = Some(dir);
         }
-        for (name, bytes) in &library.libraries {
+        for (name, bytes) in &selected.libraries {
             let dir = ffi_dir.join("lib");
             let _ = std::fs::create_dir_all(&dir);
             let path = dir.join(name);
             let _ = std::fs::write(&path, bytes);
-            link_paths.push(path.clone());
-            if library.dynamic {
+            link_paths.push(path);
+            if selected.dynamic {
                 any_dynamic = true;
-                dynamic_files.push((path, name.clone()));
+                dynamic_files.push((name.clone(), bytes.clone()));
             }
             any_library = true;
         }
@@ -203,7 +261,7 @@ pub fn build_with_modules(
     if let Some(dir) = &include_dir {
         command.arg("-I").arg(dir);
     }
-    command.arg("-o").arg(&options.output).arg(&c_path);
+    command.arg("-o").arg(&options.output).arg(c_path);
     for path in &link_paths {
         command.arg(path);
     }
@@ -213,10 +271,10 @@ pub fn build_with_modules(
                 command.arg("-lopengl32").arg("-lgdi32").arg("-lwinmm");
             }
             "linux" => {
-                if compiler_has_library(&compiler, "libX11.so") {
+                if compiler_has_library(compiler, "libX11.so") {
                     command.arg("-lX11");
                 }
-                if compiler_has_library(&compiler, "libGL.so") {
+                if compiler_has_library(compiler, "libGL.so") {
                     command.arg("-lGL");
                 }
                 command.arg("-lpthread").arg("-ldl").arg("-lrt");
@@ -231,6 +289,7 @@ pub fn build_with_modules(
     }
     if any_dynamic {
         if options.target.os == "linux" {
+            command.arg("-Wl,--allow-shlib-undefined");
             command.arg("-Wl,-rpath,$ORIGIN");
         } else if options.target.os == "macos" {
             command.arg("-Wl,-rpath,@executable_path");
@@ -240,39 +299,86 @@ pub fn build_with_modules(
     let output = command
         .output()
         .map_err(|error| NativeError::Toolchain(format!("cannot run the C compiler: {error}")))?;
-    if let Some(path) = &temporary {
-        let _ = std::fs::remove_file(path);
-    }
     let _ = std::fs::remove_dir_all(&ffi_dir);
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(NativeError::Toolchain(format!(
-            "the C compiler failed:\n{stderr}"
-        )));
+    Ok(CompileAttempt {
+        output,
+        dynamic_files,
+    })
+}
+
+/// Read the `DT_SONAME` string from a little-endian ELF64 shared library, so
+/// the packaged file can also be copied under the name the linker records.
+fn elf_soname(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 64 || &bytes[..4] != b"\x7fELF" || bytes[4] != 2 || bytes[5] != 1 {
+        return None;
     }
-    // A dynamic library must sit next to the executable to be found at run time.
-    if !dynamic_files.is_empty() {
-        let parent = options
-            .output
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        let _ = &dynamic_files;
-        for library in libraries {
-            if !library.dynamic {
-                continue;
+    let u16_at = |offset: usize| -> Option<usize> {
+        Some(u16::from_le_bytes(bytes.get(offset..offset + 2)?.try_into().ok()?) as usize)
+    };
+    let u32_at = |offset: usize| -> Option<usize> {
+        Some(u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?) as usize)
+    };
+    let u64_at = |offset: usize| -> Option<usize> {
+        usize::try_from(u64::from_le_bytes(
+            bytes.get(offset..offset + 8)?.try_into().ok()?,
+        ))
+        .ok()
+    };
+    let section_offset = u64_at(0x28)?;
+    let section_entry_size = u16_at(0x3a)?;
+    let section_count = u16_at(0x3c)?;
+    if section_entry_size < 0x40 {
+        return None;
+    }
+    let section = |index: usize| -> Option<usize> {
+        let offset = section_offset.checked_add(index.checked_mul(section_entry_size)?)?;
+        if offset.checked_add(section_entry_size)? <= bytes.len() {
+            Some(offset)
+        } else {
+            None
+        }
+    };
+    for index in 0..section_count {
+        let header = section(index)?;
+        if u32_at(header + 4)? != 6 {
+            continue;
+        }
+        let dynamic_offset = u64_at(header + 0x18)?;
+        let dynamic_size = u64_at(header + 0x20)?;
+        let string_index = u32_at(header + 0x28)?;
+        let strings = section(string_index)?;
+        let strings_offset = u64_at(strings + 0x18)?;
+        let strings_size = u64_at(strings + 0x20)?;
+        let strings_end = strings_offset.checked_add(strings_size)?;
+        if strings_end > bytes.len() {
+            return None;
+        }
+        let mut offset = dynamic_offset;
+        let dynamic_end = dynamic_offset.checked_add(dynamic_size)?;
+        if dynamic_end > bytes.len() {
+            return None;
+        }
+        while offset + 16 <= dynamic_end {
+            let tag = u64_at(offset)?;
+            let value = u64_at(offset + 8)?;
+            if tag == 14 {
+                let start = strings_offset.checked_add(value)?;
+                if start >= strings_end {
+                    return None;
+                }
+                let end = bytes[start..strings_end]
+                    .iter()
+                    .position(|byte| *byte == 0)?
+                    + start;
+                return String::from_utf8(bytes[start..end].to_vec()).ok();
             }
-            for (name, bytes) in &library.libraries {
-                let _ = std::fs::write(parent.join(name), bytes);
+            if tag == 0 {
+                break;
             }
+            offset += 16;
         }
     }
-    Ok(BuildReport {
-        output: options.output.clone(),
-        compiler: compiler.description,
-        c_source: options.emit_c.clone(),
-    })
+    None
 }
 
 fn compiler_has_library(compiler: &target::Compiler, name: &str) -> bool {

@@ -201,16 +201,24 @@ passed to the host `strip` tool before the payload is appended.
 not a VM bytecode image. `morrow build --fused` without explicit targets keeps
 that legacy native standalone fallback. With explicit runtime targets:
 
-- A target matching the host platform maps to the matching native target and
-  builds natively. The output is a native executable, not VM-fused, and the
-  build message says so.
-- A foreign target is refused when any packaged native library would be linked
-  (`packaged C libraries are host-native and must not be linked into a foreign
-executable`). The compiler never links host libraries into a foreign build and
-  never turns a foreign target request into a host build.
-- A host runtime target without required cross tools reports the native
-  backend's missing C compiler error (for example `no C compiler found for
-target ...`).
+- Each runtime target maps to its matching native target and selects each
+dependency's packaged library from `native/<platform>/` (Linux by
+architecture, macOS by architecture, Windows `-mingw` then native). The
+output is a native executable, not VM-fused, and the build message says so.
+Output follows the target layout: `dist/<target>/<app>[.exe]`, or
+`<root>/<target>/<app>[.exe]` for multiple targets with `-o DIR`.
+- If a dependency carries libraries but no directory for the selected target,
+the build fails with `packaged C library NAME has no native libraries for
+target TRIPLE (checked native/.../)`. The compiler never links host libraries
+into a foreign build and never turns a foreign target request into a host
+build.
+- The target needs a C compiler: `--cc`, `MORROW_CC_<TARGET>`,
+`<triple>-gcc` or `clang --target=<triple>`. A missing compiler reports the
+native backend's error (for example `no C compiler found for target ...`).
+- A static archive is preferred. If linking it fails and the package also
+provides a shared library, the build retries with the shared library and
+copies it beside the executable (with the Linux SONAME alias and
+`$ORIGIN`/`@executable_path` run path).
 
 Pure-Morrow `--fused --target` builds never invoke a C compiler, including
 when no compiler is installed on `PATH`.

@@ -266,11 +266,20 @@ through X-14 and is published as `dist/<target>/<app>[.exe]` by default, or
 **X-21.** Pure-Morrow targeted fusion MUST NOT invoke a C compiler. An
 application that imports a packaged C library is a native build: `--fused`
 without explicit targets keeps the legacy native standalone fallback; with
-explicit runtime targets, a host target maps to the native backend and reports
-that the output is not VM-fused, while a foreign target with host-native
-packaged libraries MUST be refused with an actionable error and MUST NOT link
-host libraries or silently build for the host. Missing cross compilers MUST be
-reported as native backend errors.
+explicit runtime targets, each target maps to the native backend, selects only
+the dependency's matching `native/<platform>/` library, and reports that the
+output is not VM-fused. A target with no matching packaged library MUST fail
+with an error that names the checked directories and MUST NOT link another
+platform's archive or silently build for the host. A missing cross compiler
+MUST be reported as a native backend error. A packaged shared library MAY be
+used when the static archive fails to link; shared libraries copied beside the
+executable MUST remain usable through the target run path and, on Linux, its
+SONAME alias.
+
+**X-22.** The conformance suite MUST cover per-target C-library selection for
+directories and `.mpk` packages, including all five official targets, and MUST
+verify that each target receives only its own packaged library and that a
+missing target library is an error.
 
 ## 25.7 Conformance
 

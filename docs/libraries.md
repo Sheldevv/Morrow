@@ -40,13 +40,11 @@ Morrow modules and links a packaged C library for the target platform. Bytecode
 builds embed pure-Morrow modules; they refuse modules that bind C functions.
 For a C-library program, `morrow build --fused` without explicit targets builds
 a standalone native executable with the same assets. With explicit runtime
-targets, a host target selects the matching native target and reports that the
-output is not VM-fused, while a foreign target is refused when a packaged C
-library would be linked because packaged libraries are host-native. A
-pure-Morrow program uses `morrow build --fused --target NAME` to fuse with a
-prebuilt target `morrowvm` runtime and does not need a C compiler. When a
-program imports a C library, `morrow run` builds natively in a temporary folder
-and runs the result. `morrow-gfx` and `morrow-gui` do not
+targets, each target selects the packaged library for its platform and builds
+a native executable that is not VM-fused. A pure-Morrow program uses
+`morrow build --fused --target NAME` to fuse with a prebuilt target `morrowvm`
+runtime and does not need a C compiler. When a program imports a C library,
+`morrow run` builds natively in a temporary folder and runs the result. `morrow-gfx` and `morrow-gui` do not
 have native window or GPU backends. These packages are also complete
 distribution artifacts for the registry; their README files state the same
 limits.
@@ -165,7 +163,8 @@ morrow inspect morrowmath-1.0.0.mpk --list --verify
 ```
 
 The package then contains `native/linux-x86_64/libmorrowmath.a` and the public
-header. A consumer must select the directory for its own platform.
+header. Publish files for each supported platform under `native/<platform>/`;
+the consumer selects the directory for its build target.
 
 ### Calling the library
 
@@ -173,18 +172,21 @@ Native `morrow build` includes the packaged C header and links the packaged
 library for the target platform, so C functions declared in the header can be
 called directly. `morrow run` detects a program that imports a native library,
 builds a native executable in a temporary folder, runs it and removes the
-folder. If no packaged library exists for the target platform, the C compiler
-reports the missing symbols. The bytecode VM and interpreter cannot call C:
-bytecode builds refuse modules with C bindings, fused builds for C-library
-programs use the native standalone executable (`--fused` without targets, or
-an explicit host target; the output message says it is not VM-fused), and
-calling a C function in the interpreter reports an explicit error. A packaged
-library is host-native: targeting `--fused --target linux-aarch64` (or another
-foreign target) with `use morrowmath` is refused with an explanation instead of
-linking the host archive. Cross-compiling C-library applications needs target
-libraries and a matching C cross compiler; the compiler reports missing cross
-toolchains from the native backend. The C library itself is real and its test
-runs with `cc`. See [spec/11](../spec/11-ffi.md#119-packaged-c-libraries).
+folder. The bytecode VM and interpreter cannot call C: bytecode builds refuse
+modules with C bindings, fused builds for C-library programs use the native
+standalone executable (`--fused` without targets, or explicit targets; the
+output message says it is not VM-fused), and calling a C function in the
+interpreter reports an explicit error. With explicit targets, each target uses
+only its matching `native/<platform>/` directory. If a dependency has no
+library for that target, the build fails with an error that lists the checked
+directories instead of linking another platform's archive. Cross-building a
+C-library application needs target libraries, a matching C compiler or cross
+compiler (`MORROW_CC_<TARGET>`, `<triple>-gcc`, `clang --target=<triple>` or
+`--cc`), and any target system libraries the archive references. A static
+archive is preferred; if its link fails, a packaged shared library is used as
+the fallback and copied beside the output executable. The C library itself is
+real and its test runs with `cc`. See
+[spec/11](../spec/11-ffi.md#119-packaged-c-libraries).
 
 ## Dependencies
 

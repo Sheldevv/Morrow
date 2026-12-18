@@ -7,7 +7,7 @@
 //! `.mh` or C headers) becomes a `ModuleApi` for the checker and a
 //! `RuntimeModule` for the interpreter.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use morrow_interpreter::RuntimeModule;
@@ -32,7 +32,10 @@ pub struct LoadedModules {
 
 pub struct NativeDependency {
     pub names: Vec<String>,
+    /// Host-selected headers and libraries. `Some` marks a C-library dependency.
     pub library: Option<morrow_native::NativeLibrary>,
+    /// Packaged native libraries keyed by `native/<platform>/` directory name.
+    pub platforms: BTreeMap<String, morrow_native::NativeLibrary>,
 }
 
 impl LoadedModules {
@@ -58,20 +61,55 @@ impl LoadedModules {
         })
     }
 
-    /// Native modules and the C libraries they link, ready for the native backend.
-    pub fn native_modules(
+    /// Native modules and the C libraries they link for one native target.
+    ///
+    /// Each packaged dependency contributes the library from its matching
+    /// `native/<platform>/` directory. A dependency that carries libraries for
+    /// other platforms but none for `target` returns an actionable error.
+    pub fn native_modules_for_target(
         &self,
-    ) -> (
-        Vec<morrow_native::NativeModule>,
-        Vec<morrow_native::NativeLibrary>,
-    ) {
+        target: &morrow_native::Target,
+    ) -> Result<
+        (
+            Vec<morrow_native::NativeModule>,
+            Vec<morrow_native::NativeLibrary>,
+        ),
+        String,
+    > {
+        let platform_dirs = native_platform_dirs_for_target(target);
         let mut libraries = Vec::new();
         let mut dep_library = Vec::new();
         for dep in &self.native {
             match &dep.library {
                 Some(library) => {
+                    let selected = if dep.platforms.is_empty() {
+                        library.clone()
+                    } else {
+                        match platform_dirs
+                            .iter()
+                            .find_map(|platform| dep.platforms.get(platform))
+                        {
+                            Some(selected) => selected.clone(),
+                            None => {
+                                let name = dep
+                                    .names
+                                    .first()
+                                    .cloned()
+                                    .unwrap_or_else(|| "native library".to_string());
+                                let checked = platform_dirs
+                                    .iter()
+                                    .map(|platform| format!("native/{platform}/"))
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                return Err(format!(
+                                    "packaged C library `{name}` has no native libraries for target `{}` (checked {checked}); add target libraries under native/<platform>/ or build with a matching packaged library",
+                                    target.name
+                                ));
+                            }
+                        }
+                    };
                     dep_library.push(Some(libraries.len()));
-                    libraries.push(library.clone());
+                    libraries.push(selected);
                 }
                 None => dep_library.push(None),
             }
@@ -99,7 +137,7 @@ impl LoadedModules {
                 project,
             });
         }
-        (modules, libraries)
+        Ok((modules, libraries))
     }
 
     /// Imported modules in the form the bytecode image embeds.
@@ -124,16 +162,21 @@ struct RuntimeSource {
     conversions: HashMap<(usize, usize), Ty>,
 }
 
+type NativeCollection = (
+    Option<morrow_native::NativeLibrary>,
+    BTreeMap<String, morrow_native::NativeLibrary>,
+);
+
 enum Dependency {
     Directory {
         surface: PackageSurface,
-        native: Option<morrow_native::NativeLibrary>,
+        native: Option<NativeCollection>,
     },
     Package {
         surface: PackageSurface,
         canonical: Option<String>,
         bytecode: Option<RuntimeSource>,
-        native: Option<morrow_native::NativeLibrary>,
+        native: Option<NativeCollection>,
     },
 }
 
@@ -174,14 +217,20 @@ pub fn load_project_modules(path: &str, source: &str) -> LoadedModules {
                 continue;
             }
         };
-        let (surface, canonical, bytecode, native) = match dependency {
-            Dependency::Directory { surface, native } => (surface, None, None, native),
+        let (surface, canonical, bytecode, native, native_platforms) = match dependency {
+            Dependency::Directory { surface, native } => {
+                let (library, platforms) = native.unwrap_or_default();
+                (surface, None, None, library, platforms)
+            }
             Dependency::Package {
                 surface,
                 canonical,
                 bytecode,
                 native,
-            } => (surface, canonical, bytecode, native),
+            } => {
+                let (library, platforms) = native.unwrap_or_default();
+                (surface, canonical, bytecode, library, platforms)
+            }
         };
         let primary = surface.name.clone();
         if primary.is_empty() {
@@ -241,6 +290,7 @@ pub fn load_project_modules(path: &str, source: &str) -> LoadedModules {
         loaded.native.push(NativeDependency {
             names: names.clone(),
             library: native,
+            platforms: native_platforms,
         });
         loaded.runtime.push(RuntimeModule {
             names,
@@ -416,8 +466,7 @@ fn package_dependency(reader: PackageReader) -> Result<Dependency, String> {
     })
 }
 
-fn native_platform_dirs() -> Vec<String> {
-    let target = morrow_native::host_target();
+fn native_platform_dirs_for_target(target: &morrow_native::Target) -> Vec<String> {
     let architecture = match target.architecture {
         "x86" | "i686" => "x86",
         other => other,
@@ -428,9 +477,65 @@ fn native_platform_dirs() -> Vec<String> {
             format!("windows-{architecture}"),
         ],
         "macos" => vec![format!("macos-{architecture}")],
-        "linux" => vec![format!("linux-{architecture}")],
         other => vec![format!("{other}-{architecture}")],
     }
+}
+
+fn native_platform_dirs() -> Vec<String> {
+    native_platform_dirs_for_target(&morrow_native::host_target())
+}
+
+#[derive(Clone, Default)]
+struct PlatformBundle {
+    libraries: Vec<(String, Vec<u8>)>,
+    dynamic: bool,
+    fallback: Option<(Vec<(String, Vec<u8>)>, bool)>,
+}
+
+fn build_native_library(
+    headers: Vec<(String, Vec<u8>)>,
+    bundle: PlatformBundle,
+) -> morrow_native::NativeLibrary {
+    let fallback = bundle.fallback.map(|(libraries, dynamic)| {
+        Box::new(morrow_native::NativeLibrary {
+            headers: headers.clone(),
+            libraries,
+            dynamic,
+            fallback: None,
+        })
+    });
+    morrow_native::NativeLibrary {
+        headers,
+        libraries: bundle.libraries,
+        dynamic: bundle.dynamic,
+        fallback,
+    }
+}
+
+fn finish_native_collection(
+    headers: Vec<(String, Vec<u8>)>,
+    platform_libs: BTreeMap<String, PlatformBundle>,
+) -> Option<NativeCollection> {
+    if headers.is_empty() && platform_libs.is_empty() {
+        return None;
+    }
+    let host_platform = native_platform_dirs()
+        .into_iter()
+        .find(|platform| platform_libs.contains_key(platform));
+    let host_bundle = host_platform
+        .and_then(|platform| platform_libs.get(&platform).cloned())
+        .unwrap_or_default();
+    let library = build_native_library(headers.clone(), host_bundle);
+    let platforms = platform_libs
+        .into_iter()
+        .map(|(platform, bundle)| (platform, build_native_library(headers.clone(), bundle)))
+        .collect();
+    Some((Some(library), platforms))
+}
+
+fn is_dynamic_library_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.ends_with(".dll") || lower.ends_with(".dylib") || lower.contains(".so")
 }
 
 fn pick_library<'a>(candidates: &'a [(String, String)]) -> Option<(&'a str, &'a str, bool)> {
@@ -443,23 +548,52 @@ fn pick_library<'a>(candidates: &'a [(String, String)]) -> Option<(&'a str, &'a 
     }
     candidates
         .iter()
-        .find(|(name, _)| {
-            let lower = name.to_lowercase();
-            lower.ends_with(".dll") || lower.ends_with(".dylib") || lower.contains(".so")
-        })
+        .find(|(name, _)| is_dynamic_library_name(name))
         .map(|(name, path)| (name.as_str(), path.as_str(), true))
 }
 
-fn collect_directory_native(directory: &Path) -> Option<morrow_native::NativeLibrary> {
+fn platform_bundle_from_candidates(
+    candidates: &[(String, String)],
+    mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Option<PlatformBundle> {
+    let (name, path, is_dynamic) = pick_library(candidates)?;
+    let bytes = read(path)?;
+    let mut bundle = PlatformBundle {
+        libraries: vec![(name.to_string(), bytes)],
+        dynamic: is_dynamic,
+        fallback: None,
+    };
+    if !is_dynamic {
+        if let Some((fallback_name, fallback_path)) = candidates
+            .iter()
+            .find(|(name, _)| is_dynamic_library_name(name))
+        {
+            if let Some(fallback_bytes) = read(fallback_path) {
+                bundle.fallback = Some((vec![(fallback_name.clone(), fallback_bytes)], true));
+            }
+        }
+    }
+    Some(bundle)
+}
+
+fn collect_directory_native(directory: &Path) -> Option<NativeCollection> {
     let header_dir = directory.join("headers");
     let mut headers = Vec::new();
     if header_dir.is_dir() {
         collect_header_files(&header_dir, &header_dir, &mut headers);
         headers.sort_by(|left, right| left.0.cmp(&right.0));
     }
-    let mut libraries = Vec::new();
-    let mut dynamic = false;
-    for platform in native_platform_dirs() {
+    let mut platform_names: Vec<String> = std::fs::read_dir(directory.join("native"))
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .collect();
+    platform_names.sort();
+    let mut platform_libs = BTreeMap::new();
+    for platform in platform_names {
         let dir = directory.join("native").join(&platform);
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
@@ -479,22 +613,13 @@ fn collect_directory_native(directory: &Path) -> Option<morrow_native::NativeLib
             .iter()
             .map(|(name, path)| (name.clone(), path.display().to_string()))
             .collect();
-        if let Some((name, path, is_dynamic)) = pick_library(&candidates) {
-            if let Ok(bytes) = std::fs::read(path) {
-                libraries.push((name.to_string(), bytes));
-                dynamic = is_dynamic;
-                break;
-            }
+        if let Some(bundle) =
+            platform_bundle_from_candidates(&candidates, |path| std::fs::read(path).ok())
+        {
+            platform_libs.insert(platform, bundle);
         }
     }
-    if headers.is_empty() && libraries.is_empty() {
-        return None;
-    }
-    Some(morrow_native::NativeLibrary {
-        headers,
-        libraries,
-        dynamic,
-    })
+    finish_native_collection(headers, platform_libs)
 }
 
 fn collect_header_files(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
@@ -517,7 +642,7 @@ fn collect_header_files(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)
     }
 }
 
-fn collect_package_native(reader: &PackageReader) -> Option<morrow_native::NativeLibrary> {
+fn collect_package_native(reader: &PackageReader) -> Option<NativeCollection> {
     let mut paths = reader.entry_paths();
     paths.sort();
     let mut headers = Vec::new();
@@ -530,37 +655,36 @@ fn collect_package_native(reader: &PackageReader) -> Option<morrow_native::Nativ
             }
         }
     }
-    let mut libraries = Vec::new();
-    let mut dynamic = false;
-    for platform in native_platform_dirs() {
-        let prefix = format!("native/{platform}/");
-        let mut candidates: Vec<(String, String)> = paths
-            .iter()
-            .filter_map(|path| {
-                let rest = path.strip_prefix(&prefix)?;
-                if rest.contains('/') {
-                    return None;
-                }
-                Some((rest.to_string(), path.clone()))
-            })
-            .collect();
+    let mut platform_candidates: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for path in &paths {
+        let Some(rest) = path.strip_prefix("native/") else {
+            continue;
+        };
+        let mut parts = rest.splitn(2, '/');
+        let Some(platform) = parts.next() else {
+            continue;
+        };
+        let Some(file) = parts.next() else {
+            continue;
+        };
+        if file.is_empty() || file.contains('/') {
+            continue;
+        }
+        platform_candidates
+            .entry(platform.to_string())
+            .or_default()
+            .push((file.to_string(), path.clone()));
+    }
+    let mut platform_libs = BTreeMap::new();
+    for (platform, mut candidates) in platform_candidates {
         candidates.sort_by(|left, right| left.0.cmp(&right.0));
-        if let Some((name, path, is_dynamic)) = pick_library(&candidates) {
-            if let Ok(bytes) = reader.read(&path) {
-                libraries.push((name.to_string(), bytes));
-                dynamic = is_dynamic;
-                break;
-            }
+        if let Some(bundle) =
+            platform_bundle_from_candidates(&candidates, |path| reader.read(path).ok())
+        {
+            platform_libs.insert(platform, bundle);
         }
     }
-    if headers.is_empty() && libraries.is_empty() {
-        return None;
-    }
-    Some(morrow_native::NativeLibrary {
-        headers,
-        libraries,
-        dynamic,
-    })
+    finish_native_collection(headers, platform_libs)
 }
 
 fn candidate_names(name: &str) -> Vec<String> {

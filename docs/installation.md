@@ -139,9 +139,10 @@ builds. Use `--offline` or `--no-download` for controlled environments, and
 [cli.md](cli.md#prebuilt-morrowvm-targets-and-fused-builds) for the target
 table, checksum rules, cache layout and errors.
 
-C-library applications are different: packaged C libraries are host-native, so
-`--fused` without explicit targets uses the native standalone fallback. See
-[libraries.md](libraries.md) for the exact cross-target limits.
+C-library applications are different: `--fused` builds use the native backend
+and select each dependency's library for the requested target. Cross-target
+builds need the target library and a matching C compiler or cross compiler.
+See [libraries.md](libraries.md) for details.
 
 ## First program
 

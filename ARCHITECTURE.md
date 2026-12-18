@@ -144,9 +144,11 @@ runtime, and appends the same payload and footer. Foreign runtimes are never
 executed or stripped. Multi-target output defaults to
 `dist/<target>/<app>[.exe]`; a single failed target does not stop the others.
 This path invokes no C compiler for pure-Morrow applications. C-library
-projects remain native: explicit host targets report a non-VM-fused native
-build, and foreign targets with packaged host libraries are refused instead of
-linking host archives.
+projects remain native: explicit targets report a non-VM-fused native build,
+select each dependency's library from its matching `native/<platform>/`
+directory, and fail clearly when that directory is missing instead of linking
+another platform's archive. Missing cross compilers are native backend errors;
+a packaged shared library is used as a fallback when a static link fails.
 
 The fused image is the same VM and the same `.mbc` payload as the standalone
 model, so there is no third execution engine. The host copy is stripped of debug
