@@ -13,6 +13,7 @@
 //! The generated C carries its own runtime at the top of the file. There is no
 //! Mangling: `mfn_<name>` for functions, `mv_<name>_<n>` for locals.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use morrow_diagnostics::{Diagnostic, Span};
@@ -31,6 +32,21 @@ pub enum CType {
     IntList,
     Unit,
     Struct(usize),
+    /// A closure or function value. The index refers to `Codegen::fn_types`.
+    Function(usize),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FnType {
+    params: Vec<CType>,
+    ret: CType,
+}
+
+struct ClosureThunk {
+    name: String,
+    params: Vec<CType>,
+    ret: CType,
+    body: String,
 }
 
 /// One imported library module available through `use`.
@@ -115,6 +131,9 @@ struct Codegen<'a> {
     indent: usize,
     scopes: Vec<HashMap<String, Local>>,
     counter: usize,
+    fn_types: RefCell<Vec<FnType>>,
+    closures: Vec<ClosureThunk>,
+    closure_counter: usize,
 }
 
 type Cg<T> = Result<T, Diagnostic>;
@@ -145,6 +164,9 @@ pub fn generate_with_modules(
         indent: 0,
         scopes: Vec::new(),
         counter: 0,
+        fn_types: RefCell::new(Vec::new()),
+        closures: Vec::new(),
+        closure_counter: 0,
     };
     match generator.compile(program, modules, libraries) {
         Ok(()) => Ok(generator.out),
@@ -421,6 +443,16 @@ impl<'a> Codegen<'a> {
             out.push_str(&self.prototype(&item.signature));
             out.push('\n');
         }
+        for thunk in &self.closures {
+            let mut params = vec!["void *".to_string()];
+            params.extend(thunk.params.iter().map(|ty| self.c_type_name(*ty)));
+            out.push_str(&format!(
+                "static {} {}({});\n",
+                self.c_type_name(thunk.ret),
+                thunk.name,
+                params.join(", ")
+            ));
+        }
         out.push('\n');
         for item in pending {
             if let Some(body) = bodies.get(&item.signature.c_name) {
@@ -436,6 +468,10 @@ impl<'a> Codegen<'a> {
         }
         for item in externals {
             out.push_str(&self.external_wrapper(item));
+            out.push('\n');
+        }
+        for thunk in &self.closures {
+            out.push_str(&thunk.body);
             out.push('\n');
         }
         out.push_str("int main(void) {\n");
@@ -504,6 +540,63 @@ impl<'a> Codegen<'a> {
             CType::IntList => "MIntList".into(),
             CType::Unit => "void".into(),
             CType::Struct(index) => self.structs[index].c_name.clone(),
+            CType::Function(_) => "MClosure".into(),
+        }
+    }
+
+    fn intern_fn_type(&self, params: Vec<CType>, ret: CType) -> usize {
+        let mut types = self.fn_types.borrow_mut();
+        if let Some(index) = types
+            .iter()
+            .position(|function| function.params == params && function.ret == ret)
+        {
+            return index;
+        }
+        types.push(FnType { params, ret });
+        types.len() - 1
+    }
+
+    fn fn_type(&self, index: usize) -> FnType {
+        self.fn_types.borrow()[index].clone()
+    }
+
+    fn c_type_from_ty(&self, ty: &Ty, span: Span) -> Cg<CType> {
+        match ty {
+            Ty::Int => Ok(CType::Int),
+            Ty::Float => Ok(CType::Float),
+            Ty::Bool => Ok(CType::Bool),
+            Ty::Text => Ok(CType::Text),
+            Ty::Unit => Ok(CType::Unit),
+            Ty::List(inner) => match inner.as_ref() {
+                Ty::Text => Ok(CType::TextList),
+                Ty::Int => Ok(CType::IntList),
+                _ => Err(self.unsupported("this collection type in the native backend", span)),
+            },
+            Ty::Named(name) => {
+                let path: Vec<String> = name.split('.').map(str::to_string).collect();
+                if let Some(index) = self.resolve_struct_in(self.current_module, &path) {
+                    Ok(CType::Struct(index))
+                } else if let Some(ty) = self.resolve_alias_in(self.current_module, &path) {
+                    Ok(ty)
+                } else {
+                    Err(self.unsupported("this value type in the native backend", span))
+                }
+            }
+            Ty::Function(params, ret, errors) => {
+                if !errors.is_empty() {
+                    return Err(self.unsupported(
+                        "throwing function values in the native backend",
+                        span,
+                    ));
+                }
+                let params = params
+                    .iter()
+                    .map(|param| self.c_type_from_ty(param, span))
+                    .collect::<Cg<Vec<_>>>()?;
+                let ret = self.c_type_from_ty(ret, span)?;
+                Ok(CType::Function(self.intern_fn_type(params, ret)))
+            }
+            _ => Err(self.unsupported("this value type in the native backend", span)),
         }
     }
 
@@ -575,6 +668,7 @@ impl<'a> Codegen<'a> {
                     }
                     CType::IntList => "m_ffi_int_list_scan(mffi_result)".to_string(),
                     CType::Struct(_) => self.c_to_morrow("mffi_result", ret),
+                    CType::Function(_) => unreachable!(),
                     CType::Unit => unreachable!(),
                 };
                 body.push_str(&format!("    return {converted};\n"));
@@ -1172,6 +1266,27 @@ impl<'a> Codegen<'a> {
                     _ => Err(self.unsupported("this list element type in the native backend", ty.span)),
                 }
             }
+            TypeKind::Function {
+                params,
+                ret,
+                throws,
+            } => {
+                if !throws.is_empty() {
+                    return Err(self.unsupported(
+                        "throwing function types in the native backend",
+                        ty.span,
+                    ));
+                }
+                let params = params
+                    .iter()
+                    .map(|param| self.resolve_type_in(module, param))
+                    .collect::<Cg<Vec<_>>>()?;
+                if params.contains(&CType::Unit) {
+                    return Err(self.unsupported("`Unit` parameters", ty.span));
+                }
+                let ret = self.resolve_type_in(module, ret)?;
+                Ok(CType::Function(self.intern_fn_type(params, ret)))
+            }
             TypeKind::Read(inner) | TypeKind::Write(inner) => self
                 .resolve_type_in(module, inner)
                 .map_err(|_| self.unsupported("view types in the native backend", ty.span)),
@@ -1195,6 +1310,7 @@ impl<'a> Codegen<'a> {
         let saved_scopes = std::mem::take(&mut self.scopes);
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_counter = self.counter;
+        let saved_closures = self.closures.len();
         self.indent = 0;
         self.counter = 0;
         let result = self.emit_function(function, signature);
@@ -1203,6 +1319,9 @@ impl<'a> Codegen<'a> {
         self.scopes = saved_scopes;
         self.defers = saved_defers;
         self.counter = saved_counter;
+        if result.is_err() {
+            self.closures.truncate(saved_closures);
+        }
         result.map(|()| body)
     }
 
@@ -1886,8 +2005,14 @@ impl<'a> Codegen<'a> {
             ExprKind::Block(_) => {
                 Err(self.unsupported("a block expression in the native backend", expr.span))
             }
-            ExprKind::Closure { .. } => {
-                Err(self.unsupported("closures in the native backend", expr.span))
+            ExprKind::Closure { params, body, .. } => {
+                let CType::Function(id) = self.ty(expr)? else {
+                    return Err(self.unsupported("this closure", expr.span));
+                };
+                let name = self.register_closure(id, params, body)?;
+                Ok(format!(
+                    "(MClosure){{ .invoke = (void (*)(void)){name}, .env = NULL }}"
+                ))
             }
             ExprKind::Try(_) => Err(self.unsupported("`?` in the native backend", expr.span)),
             ExprKind::Catch { .. } => {
@@ -1913,6 +2038,81 @@ impl<'a> Codegen<'a> {
                 Err(self.unsupported("`unsafe` in the native backend", expr.span))
             }
         }
+    }
+
+    fn register_closure(
+        &mut self,
+        id: usize,
+        params: &[Param],
+        body: &Expr,
+    ) -> Cg<String> {
+        let signature = self.fn_type(id);
+        if params.len() != signature.params.len() {
+            return Err(Diagnostic::error(
+                "N001",
+                "closure parameter count does not match its type",
+                body.span,
+            ));
+        }
+        let name = format!("mclosure_{}", self.closure_counter);
+        self.closure_counter += 1;
+        let saved_out = std::mem::take(&mut self.out);
+        let saved_indent = self.indent;
+        let saved_scopes = std::mem::take(&mut self.scopes);
+        let saved_defers = std::mem::take(&mut self.defers);
+        let saved_counter = self.counter;
+        self.indent = 0;
+        self.counter = 0;
+        self.scopes.push(HashMap::new());
+        let mut c_params = vec!["void *env".to_string()];
+        for (param, ty) in params.iter().zip(&signature.params) {
+            let c_name = self.bind(&param.name, *ty);
+            c_params.push(format!("{} {}", self.c_type_name(*ty), c_name));
+        }
+        let result = (|| -> Cg<()> {
+            self.line(&format!(
+                "static {} {}({}) {{",
+                self.c_type_name(signature.ret),
+                name,
+                c_params.join(", ")
+            ));
+            self.indent += 1;
+            self.line("(void)env;");
+            self.defers.push(Vec::new());
+            let body_result = match &body.kind {
+                ExprKind::Block(block) => self.emit_block_contents(block, signature.ret),
+                _ => {
+                    let value = self.expr(body)?;
+                    if signature.ret == CType::Unit {
+                        self.line(&format!("(void)({value});"));
+                    } else {
+                        self.line(&format!("return {value};"));
+                    }
+                    Ok(())
+                }
+            };
+            if body_result.is_ok() {
+                self.emit_current_defers()?;
+            }
+            self.defers.pop();
+            body_result?;
+            self.indent -= 1;
+            self.line("}");
+            Ok(())
+        })();
+        let thunk_body = std::mem::replace(&mut self.out, saved_out);
+        self.indent = saved_indent;
+        self.scopes = saved_scopes;
+        self.defers = saved_defers;
+        self.counter = saved_counter;
+        result?;
+        self.closures.push(ClosureThunk {
+            name: name.clone(),
+            params: signature.params,
+            ret: signature.ret,
+            body: thunk_body,
+        });
+        Ok(name)
     }
 
     fn expr_expected(&mut self, expr: &Expr, expected: Option<CType>) -> Cg<String> {
@@ -2044,7 +2244,8 @@ impl<'a> Codegen<'a> {
                         CType::Unit
                         | CType::Struct(_)
                         | CType::TextList
-                        | CType::IntList => {
+                        | CType::IntList
+                        | CType::Function(_) => {
                             return Err(self.unsupported("interpolating this value", expr.span))
                         }
                     }
@@ -2212,6 +2413,13 @@ impl<'a> Codegen<'a> {
 
     fn call_user(&mut self, path: &[String], args: &[Arg], expr: &Expr) -> Cg<String> {
         let label = path.join(".");
+        if path.len() == 1 {
+            if let Some(local) = self.lookup(&path[0]).cloned() {
+                if let CType::Function(id) = local.ty {
+                    return self.call_closure_value(&local.c_name, id, args, expr);
+                }
+            }
+        }
         let Some(signature) = self.resolve_function(path) else {
             return Err(Diagnostic::error(
                 "N001",
@@ -2255,6 +2463,63 @@ impl<'a> Codegen<'a> {
         Ok(format!("{}({})", signature.c_name, values.join(", ")))
     }
 
+    fn call_closure_value(
+        &mut self,
+        closure: &str,
+        id: usize,
+        args: &[Arg],
+        expr: &Expr,
+    ) -> Cg<String> {
+        let signature = self.fn_type(id);
+        if args.len() != signature.params.len() {
+            return Err(Diagnostic::error(
+                "N001",
+                format!(
+                    "function value takes {} argument(s), found {}",
+                    signature.params.len(),
+                    args.len()
+                ),
+                expr.span,
+            ));
+        }
+        let mut values = Vec::new();
+        for (arg, expected) in args.iter().zip(&signature.params) {
+            if arg.name.is_some() {
+                return Err(
+                    self.unsupported("named arguments in the native backend", arg.value.span)
+                );
+            }
+            let code = self.expr_expected(&arg.value, Some(*expected))?;
+            let actual = match (&arg.value.kind, expected) {
+                (ExprKind::Array(_), CType::TextList | CType::IntList) => *expected,
+                _ => self.ty(&arg.value)?,
+            };
+            if actual != *expected {
+                return Err(Diagnostic::error(
+                    "N001",
+                    format!("argument type mismatch: expected {expected:?}, found {actual:?}"),
+                    arg.value.span,
+                ));
+            }
+            values.push(code);
+        }
+        let mut param_types = vec!["void *".to_string()];
+        param_types.extend(
+            signature
+                .params
+                .iter()
+                .map(|ty| self.c_type_name(*ty)),
+        );
+        let mut call_args = vec![format!("({closure}).env")];
+        call_args.extend(values);
+        Ok(format!(
+            "(({} (*)({}))({closure}).invoke)({})",
+            self.c_type_name(signature.ret),
+            param_types.join(", "),
+            call_args.join(", ")
+        ))
+    }
+
     fn as_text(&mut self, expr: &Expr) -> Cg<String> {
         let code = self.expr(expr)?;
         Ok(match self.ty(expr)? {
@@ -2262,7 +2527,11 @@ impl<'a> Codegen<'a> {
             CType::Int => format!("m_text_of_int({code})"),
             CType::Float => format!("m_text_of_float({code})"),
             CType::Bool => format!("m_text_of_bool({code})"),
-            CType::Unit | CType::Struct(_) | CType::TextList | CType::IntList => {
+            CType::Unit
+            | CType::Struct(_)
+            | CType::TextList
+            | CType::IntList
+            | CType::Function(_) => {
                 return Err(self.unsupported("this value as text", expr.span))
             }
         })
@@ -2381,7 +2650,14 @@ impl<'a> Codegen<'a> {
             ExprKind::Call { callee, .. } => match callee_path(callee) {
                 Some(path) if path.len() == 1 => match path[0].as_str() {
                     "print" | "eprintln" | "panic" | "assert" => Some(CType::Unit),
-                    _ => self.resolve_function(&path).map(|signature| signature.ret),
+                    _ => {
+                        if let Some(local) = self.lookup(&path[0]) {
+                            if let CType::Function(id) = local.ty {
+                                return Ok(self.fn_type(id).ret);
+                            }
+                        }
+                        self.resolve_function(&path).map(|signature| signature.ret)
+                    }
                 },
                 Some(path) => self.resolve_function(&path).map(|signature| signature.ret),
                 None => None,
@@ -2428,6 +2704,7 @@ impl<'a> Codegen<'a> {
                     Err(self.unsupported("this value type in the native backend", expr.span))
                 }
             }
+            Some(ty @ Ty::Function(_, _, _)) => self.c_type_from_ty(ty, expr.span),
             Some(_) => Err(self.unsupported("this value type in the native backend", expr.span)),
             None => Err(Diagnostic::error(
                 "N003",
@@ -2448,6 +2725,7 @@ impl<'a> Codegen<'a> {
             CType::IntList => "m_int_list(0, NULL)".into(),
             CType::Unit => "0".into(),
             CType::Struct(index) => format!("({}){{0}}", self.c_type_name(CType::Struct(index))),
+            CType::Function(_) => "((MClosure){NULL, NULL})".into(),
         }
     }
 
@@ -2660,6 +2938,11 @@ static MStr *m_ffi_text(const char *text) {
     if (!text) return m_text("");
     return m_text_n(text, strlen(text));
 }
+
+typedef struct MClosure {
+    void (*invoke)(void);
+    void *env;
+} MClosure;
 
 typedef struct MStrList {
     size_t len;

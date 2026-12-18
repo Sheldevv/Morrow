@@ -22,6 +22,7 @@ pub fn parse_program(source: &str) -> ParseResult {
         tokens: lexed.tokens,
         pos: 0,
         diagnostics: lexed.diagnostics,
+        allow_trailing_lambda: true,
         nesting: 0,
     };
     let program = parser.parse_items();
@@ -90,6 +91,7 @@ struct Parser<'a> {
     tokens: Vec<Token>,
     pos: usize,
     diagnostics: Vec<Diagnostic>,
+    allow_trailing_lambda: bool,
     /// Greater than zero inside `(...)` and `[...]`, where newlines are
     /// insignificant.
     nesting: usize,
@@ -2632,6 +2634,9 @@ impl<'a> Parser<'a> {
                 if path.len() >= 2
                     && !path[0].chars().next().is_some_and(char::is_uppercase)
                     && path[0] != "std"
+                    && path
+                        .last()
+                        .is_some_and(|name| name.chars().next().is_some_and(char::is_uppercase))
                 {
                     let fields = self.parse_struct_literal_fields();
                     let span = Span::new(expr.span.start, self.span().end);
@@ -2639,7 +2644,63 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        if self.allow_trailing_lambda
+            && self.at_punct(Punct::LBrace)
+            && matches!(
+                expr.kind,
+                ExprKind::Path(_)
+                    | ExprKind::Field { .. }
+                    | ExprKind::MethodCall { .. }
+                    | ExprKind::Call { .. }
+            )
+        {
+            let closure = self.parse_trailing_lambda();
+            let span = Span::new(expr.span.start, self.span().end);
+            expr = match expr.kind {
+                ExprKind::Call { callee, mut args } => {
+                    args.push(Arg {
+                        name: None,
+                        value: closure,
+                    });
+                    Expr::new(ExprKind::Call { callee, args }, span)
+                }
+                _ => Expr::new(
+                    ExprKind::Call {
+                        callee: Box::new(expr),
+                        args: vec![Arg {
+                            name: None,
+                            value: closure,
+                        }],
+                    },
+                    span,
+                ),
+            };
+        }
         expr
+    }
+
+    fn parse_header_expr(&mut self) -> Expr {
+        let saved = self.allow_trailing_lambda;
+        self.allow_trailing_lambda = false;
+        let expr = self.parse_expr();
+        self.allow_trailing_lambda = saved;
+        expr
+    }
+
+    fn parse_trailing_lambda(&mut self) -> Expr {
+        let start = self.span().start;
+        let block = self.parse_block();
+        let span = Span::new(start, self.span().end);
+        let body = Expr::new(ExprKind::Block(block), span);
+        Expr::new(
+            ExprKind::Closure {
+                params: Vec::new(),
+                ret: None,
+                body: Box::new(body),
+                is_move: false,
+            },
+            span,
+        )
     }
 
     /// A line that starts with `.` continues the previous expression only when
@@ -2991,7 +3052,12 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        if self.at_punct(Punct::LBrace) && self.looks_like_struct_literal() {
+        let path_is_type = path[0]
+            .chars()
+            .next()
+            .is_some_and(char::is_uppercase)
+            || path[0] == "std";
+        if path_is_type && self.at_punct(Punct::LBrace) && self.looks_like_struct_literal() {
             let fields = self.parse_struct_literal_fields();
             let span = Span::new(start, self.span().end);
             return Expr::new(ExprKind::StructLit { path, fields }, span);
@@ -3265,7 +3331,7 @@ impl<'a> Parser<'a> {
         if self.eat_kw("let") {
             let pattern = self.parse_pattern();
             self.expect_punct(Punct::Eq);
-            let value = self.parse_expr();
+            let value = self.parse_header_expr();
             self.skip_newlines();
             let then_block = self.parse_block();
             let else_branch = self.parse_else();
@@ -3279,7 +3345,7 @@ impl<'a> Parser<'a> {
                 Span::new(start, self.span().end),
             );
         }
-        let cond = self.parse_expr();
+        let cond = self.parse_header_expr();
         self.skip_newlines();
         let then_block = self.parse_block();
         let else_branch = self.parse_else();
@@ -3324,7 +3390,7 @@ impl<'a> Parser<'a> {
     fn parse_while(&mut self, label: Option<String>) -> Expr {
         let start = self.span().start;
         self.bump(); // while
-        let cond = self.parse_expr();
+        let cond = self.parse_header_expr();
         self.skip_newlines();
         let body = self.parse_block();
         Expr::new(
@@ -3345,7 +3411,7 @@ impl<'a> Parser<'a> {
         if !self.eat_kw("in") {
             self.error("P0016", "expected `in` in a `for` loop", self.span());
         }
-        let iter = self.parse_expr();
+        let iter = self.parse_header_expr();
         self.skip_newlines();
         let body = self.parse_block();
         Expr::new(
@@ -3363,7 +3429,7 @@ impl<'a> Parser<'a> {
     fn parse_match(&mut self) -> Expr {
         let start = self.span().start;
         self.bump(); // match
-        let scrutinee = self.parse_expr();
+        let scrutinee = self.parse_header_expr();
         self.skip_newlines();
         self.expect_punct(Punct::LBrace);
         let mut arms = Vec::new();
@@ -3872,6 +3938,7 @@ impl<'a> Parser<'a> {
             tokens,
             pos: 0,
             diagnostics: Vec::new(),
+            allow_trailing_lambda: true,
             nesting: 1,
         };
         let expr = sub.parse_expr();
@@ -4027,6 +4094,41 @@ fn area(shape: &Shape) -> Float {
         let source = "fn main() {\n    var total = 0\n    for i in 0..<10 {\n        total += i\n    }\n    let add = |a: Int, b: Int| a + b\n}\n";
         let result = parse(source);
         assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    }
+
+    #[test]
+    fn parses_trailing_lambda_calls() {
+        let source = "fn drawing(draw: fn() -> Unit) {\n    draw()\n}\nfn main() {\n    drawing {\n        print(\"inside\")\n    }\n    while ready() {\n        drawing {}\n    }\n}\n";
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let ItemKind::Function(main) = &result.program.items[1].kind else {
+            panic!("expected main");
+        };
+        let FnBody::Block(block) = &main.body else {
+            panic!("expected a block");
+        };
+        let StmtKind::Expr(expr) = &block.statements[0].kind else {
+            panic!("expected a call");
+        };
+        let ExprKind::Call { args, .. } = &expr.kind else {
+            panic!("expected a call expression");
+        };
+        assert_eq!(args.len(), 1);
+        assert!(matches!(args[0].value.kind, ExprKind::Closure { .. }));
+        let while_expr = block
+            .tail
+            .as_deref()
+            .or_else(|| {
+                block
+                    .statements
+                    .get(1)
+                    .and_then(|statement| match &statement.kind {
+                        StmtKind::Expr(expr) => Some(expr),
+                        _ => None,
+                    })
+            })
+            .expect("expected a while loop");
+        assert!(matches!(while_expr.kind, ExprKind::While { .. }));
     }
 
     #[test]

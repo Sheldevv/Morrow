@@ -321,6 +321,44 @@ mod tests {
     }
 
     #[test]
+    fn builds_and_runs_trailing_lambdas_when_a_compiler_exists() {
+        if !host_toolchain_available() {
+            return;
+        }
+        let (program, types) = checked(
+            "fn drawing(draw: fn() -> Unit) {\n    print(\"before\")\n    draw()\n    print(\"after\")\n}\nfn map2(x: Int, f: fn(Int) -> Int) -> Int {\n    return f(x)\n}\nfn main() {\n    drawing {\n        print(\"inside\")\n    }\n    print(map2(3, |x| x * 2))\n}\n",
+        );
+        let c = generate_c(&program, &types).expect("generate");
+        assert!(c.contains("MClosure"), "{c}");
+        let directory = std::env::temp_dir().join(format!(
+            "morrow-native-closure-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let output = directory.join("app");
+        build(
+            &program,
+            &types,
+            &BuildOptions {
+                output: output.clone(),
+                optimize: OptLevel::O0,
+                target: host_target(),
+                cc: None,
+                emit_c: Some(directory.join("app.c")),
+            },
+        )
+        .expect("build");
+        let result = Command::new(&output).output().expect("run");
+        assert!(result.status.success(), "exit {:?}", result.status.code());
+        assert_eq!(
+            String::from_utf8_lossy(&result.stdout),
+            "before\ninside\nafter\n6\n"
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
     fn builds_and_runs_a_native_program_when_a_compiler_exists() {
         if !host_toolchain_available() {
             return;

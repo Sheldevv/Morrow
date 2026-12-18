@@ -1,1 +1,1 @@
-Update the existing v0.5.2 release with the native C FFI string-array fix (18 December 2026).
+Update the existing v0.5.2 release with trailing-lambda and native closure support plus the LSP Windows project-URI fix (18 December 2026).

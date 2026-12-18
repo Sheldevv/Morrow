@@ -589,21 +589,31 @@ fn read_message<R: BufRead>(reader: &mut R) -> std::io::Result<Option<Json>> {
 
 fn uri_path(uri: &str) -> Option<String> {
     let path = uri.strip_prefix("file://")?;
-    let mut decoded = String::new();
-    let mut chars = path.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '%' {
-            let hex = format!(
-                "{}{}",
-                chars.next().unwrap_or_default(),
-                chars.next().unwrap_or_default()
-            );
-            if let Ok(byte) = u8::from_str_radix(&hex, 16) {
-                decoded.push(byte as char);
+    let mut bytes = Vec::new();
+    let raw = path.as_bytes();
+    let mut index = 0;
+    while index < raw.len() {
+        if raw[index] == b'%' && index + 2 < raw.len() {
+            let hex = std::str::from_utf8(&raw[index + 1..index + 3]).ok()?;
+            if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                bytes.push(byte);
+                index += 3;
                 continue;
             }
         }
-        decoded.push(ch);
+        bytes.push(raw[index]);
+        index += 1;
+    }
+    let mut decoded = String::from_utf8(bytes).ok()?;
+    // Windows file URIs are `file:///C:/...`; the path must not keep the
+    // leading slash before the drive letter, or project lookup fails.
+    let bytes = decoded.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+    {
+        decoded.remove(0);
     }
     Some(decoded)
 }
@@ -638,6 +648,22 @@ mod tests {
             ("method", Json::text(method)),
             ("params", params),
         ])
+    }
+
+    #[test]
+    fn decodes_windows_file_uris_for_project_lookup() {
+        assert_eq!(
+            uri_path("file:///C%3A/Users/Dev/MorrowGame/src/main.morrow").as_deref(),
+            Some("C:/Users/Dev/MorrowGame/src/main.morrow")
+        );
+        assert_eq!(
+            uri_path("file:///c:/Users/Dev/MorrowGame/src/main.morrow").as_deref(),
+            Some("c:/Users/Dev/MorrowGame/src/main.morrow")
+        );
+        assert_eq!(
+            uri_path("file:///home/dev/MorrowGame/src/main.morrow").as_deref(),
+            Some("/home/dev/MorrowGame/src/main.morrow")
+        );
     }
 
     #[test]

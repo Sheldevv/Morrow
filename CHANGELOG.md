@@ -4,6 +4,16 @@
 
 ### Added
 
+- **Lambdas and trailing lambdas**: calls accept a trailing block as sugar for
+  a zero-parameter closure argument, so `drawing { ... }` calls
+  `drawing(|| { ... })`. The parser keeps control-flow headers (`if`, `while`,
+  `for`, `match`) separate from trailing lambdas. The native direct backend now
+  supports function-typed parameters, function values, closure parameters,
+  nested closure calls and non-capturing closures; capturing closures still use
+  `morrow run`, `--fused` or bytecode builds. The language server decodes
+  Windows `file:///C:/...` URIs correctly, so project dependencies and C-library
+  completion and hover load on Windows.
+
 - **Language feature expansion**: `Number` is a first-class numeric type that
   keeps an `Int` or `Float` runtime representation and interoperates with
   `Int`/`Float`/`Double` in strict mode; narrowing requires `as Int` or
