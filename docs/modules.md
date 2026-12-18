@@ -220,8 +220,9 @@ The language server uses the same project loader and checker as the CLI:
   resolved imports. Go-to-definition works for project files and package members.
 
 Native, bytecode and fused `morrow build` include multi-file project sources.
-Bytecode and fused builds reject C-library imports with an explicit message;
-use native builds for C libraries. Library packaging also packages one
+Bytecode builds reject C-library imports with an explicit message; native builds
+link C libraries, and fused builds for C-library programs use the native
+standalone executable. Library packaging also packages one
 `src/lib.morrow`. Transitive dependencies and go-to-definition inside external
 dependency archives or C headers are not loaded.
 

@@ -12,7 +12,8 @@ use std::process::ExitCode;
 
 use morrow_cli::{
     analyze_with_check_config, bytecode_image_with_modules, collect_assets,
-    current_executable_has_fused_footer, current_fused_payload, execute_tests_with_modules,
+    collect_native_assets, current_executable_has_fused_footer, current_fused_payload,
+    execute_tests_with_modules,
     execute_with_modules, fuse_current_executable, fused_host_marked, human_size,
     project_template_for, read_source, resolve_main_path, write_executable, Analysis,
     RelatedFileDiagnostics, HELLO_TEMPLATE, LIBRARY_TEMPLATE,
@@ -181,8 +182,8 @@ fn print_help() {
            --toolchain NAME    build or run with an installed toolchain\n\
            --cc PATH           C compiler for the built-in native backend\n\
            --emit-c PATH       keep the generated C source\n\
-           --asset PATH        embed one asset (repeatable; fused/bytecode)\n\
-           --assets DIR        embed a directory tree (repeatable; fused/bytecode)\n\n\
+           --asset PATH        embed one asset (repeatable; native/fused/bytecode)\n\
+           --assets DIR        embed a directory tree (repeatable; native/fused/bytecode)\n\n\
          Package options:\n\
            --registry URL|DIR  local registry directory or http(s) registry URL\n\
            --offline           install only from caches\n\
@@ -747,6 +748,7 @@ fn run_native_temporary(
         target,
         cc: cc.map(str::to_string),
         emit_c: None,
+        assets: Vec::new(),
     };
     let (native_modules, libraries) = loaded_modules.native_modules();
     let report = match morrow_native::build_with_modules(
@@ -969,7 +971,7 @@ fn command_build(arguments: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
         if !asset_files.is_empty() || !asset_directories.is_empty() {
-            eprintln!("morrow build: native builds do not embed assets; use --fused or --bytecode");
+            eprintln!("morrow build: toolchain builds do not embed assets; use the built-in native backend");
             return ExitCode::from(2);
         }
         if cc.is_some() || emit_c.is_some() || optimize != morrow_native::OptLevel::O0 || release {
@@ -1048,11 +1050,16 @@ fn command_build(arguments: &[String]) -> ExitCode {
         };
     }
 
-    if mode == BuildMode::Native {
-        if !asset_files.is_empty() || !asset_directories.is_empty() {
-            eprintln!("morrow build: native builds do not embed assets; use --fused or --bytecode");
-            return ExitCode::from(2);
-        }
+    let uses_native_library = loaded_modules.program_uses_native_library(&analysis.program);
+    let native_build = mode == BuildMode::Native || (mode == BuildMode::Fused && uses_native_library);
+    if native_build {
+        let assets = match collect_native_assets(&asset_files, &asset_directories) {
+            Ok(assets) => assets,
+            Err(error) => {
+                eprintln!("morrow build: {error}");
+                return ExitCode::from(1);
+            }
+        };
         let output = output.unwrap_or_else(|| {
             let stem = morrow_native::output_name(Path::new(&path));
             PathBuf::from(stem)
@@ -1067,6 +1074,7 @@ fn command_build(arguments: &[String]) -> ExitCode {
             target,
             cc,
             emit_c,
+            assets,
         };
         let (native_modules, libraries) = loaded_modules.native_modules();
         return match morrow_native::build_with_modules(
@@ -1115,8 +1123,8 @@ fn command_build(arguments: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    if loaded_modules.program_uses_native_library(&analysis.program) {
-        eprintln!("morrow build: this program uses a C library through `use`; C functions need a native executable. Build without --bytecode/--fused, or run it with `morrow run`.");
+    if uses_native_library {
+        eprintln!("morrow build: bytecode images cannot call C functions through `use`; build a native executable with `morrow build` or use `morrow run`.");
         return ExitCode::from(2);
     }
     let payload = match bytecode_image_with_modules(

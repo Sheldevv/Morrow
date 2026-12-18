@@ -70,14 +70,14 @@ packages come from `.morrow/packages`, the shared cache, or the registry, which
 is queried and cached on demand.
 
 Native `morrow build` compiles imported library modules and links packaged C
-libraries (headers and the library for the target platform). Bytecode and fused
-builds embed pure-Morrow library modules; they refuse modules that bind C
-functions, because the VM cannot call C. When a program imports a C library,
-`morrow run` builds a native executable in a temporary folder, runs it and
-removes the folder. `morrow run --native` and `morrow run --bytecode` force a
-mode; `--release`, `--opt`, `--cc` and `--target` customize the temporary
-native build. Multi-file project builds still need `morrow run` or
-`morrow check`. See [libraries.md](libraries.md).
+libraries (headers and the library for the target platform). Bytecode builds
+embed pure-Morrow library modules; they refuse modules that bind C functions,
+because the VM cannot call C. For a C-library program, `morrow build --fused`
+builds a standalone native executable with the same sources and assets. When a
+program imports a C library, `morrow run` builds a native executable in a
+temporary folder, runs it and removes the folder. `morrow run --native` and
+`morrow run --bytecode` force a mode; `--release`, `--opt`, `--cc` and
+`--target` customize the temporary native build. See [libraries.md](libraries.md).
 
 ## Build options
 
@@ -90,12 +90,14 @@ native build. Multi-file project builds still need `morrow run` or
 | `--toolchain NAME[@VERSION]` | use an installed toolchain for this build or run |
 | `--cc PATH` | C compiler for the native backend |
 | `--emit-c PATH` | keep the generated C source |
-| `--asset PATH` | embed one asset (repeatable; fused or bytecode) |
-| `--assets DIR` | embed a directory (repeatable; fused or bytecode) |
+| `--asset PATH` | embed one asset (repeatable; native, fused or bytecode) |
+| `--assets DIR` | embed a directory (repeatable; native, fused or bytecode) |
 
-Native builds reject assets. Bytecode is target independent, so `--target` and
-`--cc` apply to native builds only. A native build needs a C11 compiler. It
-writes nothing when it refuses a construct with `N001`.
+Native builds embed assets and extract them to a temporary folder at startup,
+so the executable does not need the asset folder beside it. Bytecode images
+expose assets through the `Assets` capability. Bytecode is target independent,
+so `--target` and `--cc` apply to native builds only. A native build needs a C11
+compiler. It writes nothing when it refuses a construct with `N001`.
 
 `--toolchain` on `morrow build` applies to native builds and calls the
 toolchain's compiler. On `morrow run` it calls the toolchain's VM with a

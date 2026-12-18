@@ -207,8 +207,9 @@ Rules:
   signature help and go-to-definition consume the checker's resolved imports,
   visibility, package modules and project discovery.
 - Native, bytecode and fused `morrow build` include multi-file project sources
-  and packages. Bytecode and fused builds reject C-library imports; use a native
-  build for those programs. `morrow package` packages a single library source
+  and packages. Native builds link C libraries, fused builds for C-library
+  programs use the native standalone executable, and bytecode builds reject
+  C-library imports. `morrow package` packages a single library source
   file today.
 - Transitive package dependencies are not loaded, and go-to-definition jumps to
   project source files and project packages, not into external dependency

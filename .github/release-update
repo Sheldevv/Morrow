@@ -1,1 +1,1 @@
-Update the existing v0.5.2 release with multi-file native/bytecode/fused builds and the LSP fix that stops reporting T001 on non-entry project files (18 December 2026).
+Update the existing v0.5.2 release with embedded native assets (`--asset`/`--assets`) and standalone `--fused` builds for C-library programs (18 December 2026).

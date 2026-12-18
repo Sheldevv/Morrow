@@ -88,7 +88,8 @@ shared checker; the language server does not implement its own import rules.
   dependency archives or C headers.
 - **Bytecode or fused C-library builds.** `morrow build` supports multi-file
   project sources in native, bytecode and fused modes. Bytecode and fused
-  builds still reject C-library imports; use a native build for those programs.
+  builds still reject C-library imports; native builds link them, and fused
+  builds for C-library programs use the native standalone executable.
 - **C function bodies.** C headers provide declarations and docs only; calling
   a C function in the interpreter panics with an explicit message.
 - **Completion in broken files.** Diagnostics still arrive, and completion falls

@@ -964,8 +964,9 @@ myapp/
   file imports are allowed there. Project-wide discovery adds no implicit import
   edges.
 - Multi-file project check, run, test, language-server analysis and native,
-  bytecode and fused builds are implemented. Bytecode and fused builds reject
-  C-library imports with an explicit message.
+  bytecode and fused builds are implemented. Native builds link C libraries,
+  fused builds for C-library programs use the native standalone executable, and
+  bytecode builds reject C-library imports with an explicit message.
 
 ## 1.10 What the syntax refuses to do
 

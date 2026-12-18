@@ -32,6 +32,8 @@ pub struct BuildOptions {
     pub cc: Option<String>,
     /// Keep the generated C at this path.
     pub emit_c: Option<PathBuf>,
+    /// Files embedded into the executable and extracted at startup.
+    pub assets: Vec<(String, Vec<u8>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -81,6 +83,18 @@ pub fn generate_c_with_modules(
         .map_err(NativeError::Diagnostics)
 }
 
+/// Generate C source with imported library modules and embedded assets.
+pub fn generate_c_with_modules_and_assets(
+    program: &Program,
+    types: &HashMap<usize, Ty>,
+    modules: &[NativeModule],
+    libraries: &[NativeLibrary],
+    assets: &[(String, Vec<u8>)],
+) -> Result<String, NativeError> {
+    codegen::generate_with_modules_and_assets(program, types, modules, libraries, assets)
+        .map_err(NativeError::Diagnostics)
+}
+
 /// Compile a checked program to a native executable.
 pub fn build(
     program: &Program,
@@ -98,7 +112,7 @@ pub fn build_with_modules(
     modules: &[NativeModule],
     libraries: &[NativeLibrary],
 ) -> Result<BuildReport, NativeError> {
-    let source = generate_c_with_modules(program, types, modules, libraries)?;
+    let source = generate_c_with_modules_and_assets(program, types, modules, libraries, &options.assets)?;
     let compiler = find_compiler(&options.target, options.cc.as_deref()).ok_or_else(|| {
         NativeError::Toolchain(format!(
             "no C compiler found for target `{}`. Install `{}-gcc`, set {}, or pass --cc PATH.",
@@ -346,6 +360,7 @@ mod tests {
                 target: host_target(),
                 cc: None,
                 emit_c: Some(directory.join("app.c")),
+                assets: Vec::new(),
             },
         )
         .expect("build");
@@ -355,6 +370,46 @@ mod tests {
             String::from_utf8_lossy(&result.stdout),
             "before\ninside\nafter\n6\n"
         );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn builds_and_runs_with_embedded_assets_when_a_compiler_exists() {
+        if !host_toolchain_available() {
+            return;
+        }
+        let (program, types) = checked("fn main() {\n    print(\"assets ok\")\n}\n");
+        let directory = std::env::temp_dir().join(format!(
+            "morrow-native-assets-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let output = directory.join("app");
+        let report = build(
+            &program,
+            &types,
+            &BuildOptions {
+                output: output.clone(),
+                optimize: OptLevel::O0,
+                target: host_target(),
+                cc: None,
+                emit_c: Some(directory.join("app.c")),
+                assets: vec![("assets/hello.txt".to_string(), b"hello asset".to_vec())],
+            },
+        )
+        .expect("build");
+        let generated = std::fs::read_to_string(directory.join("app.c")).unwrap();
+        assert!(generated.contains("m_assets_prepare"), "{generated}");
+        assert!(generated.contains("assets/hello.txt"), "{generated}");
+        let result = Command::new(&report.output).output().expect("run");
+        assert!(
+            result.status.success(),
+            "exit {:?}, stderr {}",
+            result.status.code(),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&result.stdout), "assets ok\n");
         let _ = std::fs::remove_dir_all(directory);
     }
 
@@ -380,6 +435,7 @@ mod tests {
                 target: host_target(),
                 cc: None,
                 emit_c: Some(directory.join("app.c")),
+                assets: Vec::new(),
             },
         )
         .expect("build");

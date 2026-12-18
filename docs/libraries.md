@@ -37,9 +37,10 @@ Morrow source, `.mh` headers and C header declarations, so imported functions,
 types, constants, docs and parameter names reach the checker, interpreter,
 language server and native backend. Native `morrow build` compiles imported
 Morrow modules and links a packaged C library for the target platform. Bytecode
-and fused builds embed pure-Morrow modules; they refuse modules that bind C
-functions. When a program imports a C library, `morrow run` builds natively in
-a temporary folder and runs the result. `morrow-gfx` and `morrow-gui` do not
+builds embed pure-Morrow modules; they refuse modules that bind C functions.
+For a C-library program, `morrow build --fused` builds a standalone native
+executable with the same assets. When a program imports a C library, `morrow
+run` builds natively in a temporary folder and runs the result. `morrow-gfx` and `morrow-gui` do not
 have native window or GPU backends. These packages are also complete
 distribution artifacts for the registry; their README files state the same
 limits.
@@ -124,8 +125,9 @@ declarations, namespace aliases, brace groups and `*` globs. See
 resolution rules.
 
 Multi-file project sources build in native, bytecode and fused modes. Bytecode
-and fused builds reject C-library imports with an explicit message; native
-builds link packaged C libraries. Transitive dependencies are not loaded,
+builds reject C-library imports with an explicit message; native builds link
+packaged C libraries, and fused builds for C-library programs use the native
+standalone executable. Transitive dependencies are not loaded,
 `morrow package` packages a single `src/lib.morrow` today, and go-to-definition
 jumps to project source files and project package members, not into dependency
 archives or C headers.
@@ -165,8 +167,9 @@ called directly. `morrow run` detects a program that imports a native library,
 builds a native executable in a temporary folder, runs it and removes the
 folder. If no packaged library exists for the target platform, the C compiler
 reports the missing symbols. The bytecode VM and interpreter cannot call C:
-bytecode and fused builds refuse modules with C bindings, and calling a C
-function in the interpreter panics with an explicit message. The C library
+bytecode builds refuse modules with C bindings, fused builds for C-library
+programs use the native standalone executable, and calling a C function in the
+interpreter panics with an explicit message. The C library
 itself is real and its test runs with `cc`. See
 [spec/11](../spec/11-ffi.md#119-packaged-c-libraries).
 

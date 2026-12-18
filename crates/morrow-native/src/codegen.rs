@@ -175,6 +175,7 @@ struct Codegen<'a> {
     enums: Vec<EnumDef>,
     main_enums: HashMap<String, usize>,
     for_mut_lists: Vec<ForMutContext>,
+    assets: &'a [(String, Vec<u8>)],
 }
 
 type Cg<T> = Result<T, Diagnostic>;
@@ -188,6 +189,16 @@ pub fn generate_with_modules(
     types: &HashMap<usize, Ty>,
     modules: &[NativeModule],
     libraries: &[NativeLibrary],
+) -> Result<String, Vec<Diagnostic>> {
+    generate_with_modules_and_assets(program, types, modules, libraries, &[])
+}
+
+pub fn generate_with_modules_and_assets<'a>(
+    program: &Program,
+    types: &'a HashMap<usize, Ty>,
+    modules: &[NativeModule],
+    libraries: &[NativeLibrary],
+    assets: &'a [(String, Vec<u8>)],
 ) -> Result<String, Vec<Diagnostic>> {
     let mut generator = Codegen {
         types,
@@ -215,6 +226,7 @@ pub fn generate_with_modules(
         enums: Vec::new(),
         main_enums: HashMap::new(),
         for_mut_lists: Vec::new(),
+        assets,
     };
     match generator.compile(program, modules, libraries) {
         Ok(()) => Ok(generator.out),
@@ -458,6 +470,7 @@ impl<'a> Codegen<'a> {
         if !includes.is_empty() {
             out.push('\n');
         }
+        self.emit_assets(&mut out);
         for def in &self.enums {
             let variants = def
                 .variants
@@ -570,7 +583,11 @@ impl<'a> Codegen<'a> {
             out.push('\n');
         }
         out.push_str("}\n\n");
-        out.push_str("int main(void) {\n    m_globals_init();\n");
+        out.push_str("int main(void) {\n");
+        if !self.assets.is_empty() {
+            out.push_str("    m_assets_prepare();\n");
+        }
+        out.push_str("    m_globals_init();\n");
         let has_value = self
             .functions
             .get("main")
@@ -582,6 +599,142 @@ impl<'a> Codegen<'a> {
         }
         out.push_str("    return 0;\n}\n");
         self.out = out;
+    }
+
+    fn emit_assets(&self, out: &mut String) {
+        if self.assets.is_empty() {
+            return;
+        }
+        for (index, (_, bytes)) in self.assets.iter().enumerate() {
+            out.push_str(&format!("static const unsigned char m_asset_data_{index}[] = {{\n"));
+            for chunk in bytes.chunks(20) {
+                out.push_str("    ");
+                for byte in chunk {
+                    out.push_str(&format!("0x{byte:02x}, "));
+                }
+                out.push('\n');
+            }
+            if bytes.is_empty() {
+                out.push_str("    0\n");
+            }
+            out.push_str("};\n");
+        }
+        out.push_str("typedef struct { const char *name; const unsigned char *data; size_t len; } MAsset;\n");
+        out.push_str("static const MAsset m_assets[] = {\n");
+        for (index, (name, bytes)) in self.assets.iter().enumerate() {
+            let literal = c_string_literal(name);
+            let len = if bytes.is_empty() { 0 } else { bytes.len() };
+            out.push_str(&format!(
+                "    {{ {literal}, m_asset_data_{index}, (size_t){len} }},\n"
+            ));
+        }
+        out.push_str("};\n");
+        out.push_str(&format!(
+            "static const size_t m_asset_count = {};\n",
+            self.assets.len()
+        ));
+        out.push_str(r#"
+#ifdef _WIN32
+#define M_ASSET_MKDIR(path) _mkdir(path)
+#define M_ASSET_CHDIR(path) _chdir(path)
+#define M_ASSET_RMDIR(path) _rmdir(path)
+#define M_ASSET_GETCWD(buf, size) _getcwd((buf), (size))
+#else
+#define M_ASSET_MKDIR(path) mkdir((path), 0700)
+#define M_ASSET_CHDIR(path) chdir(path)
+#define M_ASSET_RMDIR(path) rmdir(path)
+#define M_ASSET_GETCWD(buf, size) getcwd((buf), (size))
+#endif
+
+static char m_asset_root[1024];
+static char m_asset_original_cwd[1024];
+
+static void m_assets_cleanup(void) {
+    if (!m_asset_root[0]) return;
+    if (m_asset_original_cwd[0]) {
+        int chdir_result = M_ASSET_CHDIR(m_asset_original_cwd);
+        (void)chdir_result;
+    }
+    for (size_t index = 0; index < m_asset_count; index++) {
+        char path[2048];
+        snprintf(path, sizeof(path), "%s/%s", m_asset_root, m_assets[index].name);
+        remove(path);
+    }
+    for (size_t index = 0; index < m_asset_count; index++) {
+        char relative[1024];
+        snprintf(relative, sizeof(relative), "%s", m_assets[index].name);
+        for (;;) {
+            char *slash = strrchr(relative, '/');
+            if (!slash) break;
+            *slash = '\0';
+            char path[2048];
+            snprintf(path, sizeof(path), "%s/%s", m_asset_root, relative);
+            M_ASSET_RMDIR(path);
+        }
+    }
+    M_ASSET_RMDIR(m_asset_root);
+    m_asset_root[0] = '\0';
+}
+
+static void m_assets_prepare(void) {
+    const char *base = getenv("TMPDIR");
+    if (!base || !*base) base = getenv("TEMP");
+    if (!base || !*base) base = getenv("TMP");
+#ifdef _WIN32
+    if (!base || !*base) base = ".";
+#else
+    if (!base || !*base) base = "/tmp";
+#endif
+    if (!M_ASSET_GETCWD(m_asset_original_cwd, sizeof(m_asset_original_cwd))) {
+        m_asset_original_cwd[0] = '\0';
+    }
+    unsigned long stamp = (unsigned long)time(NULL);
+    unsigned long pid = 0;
+#ifdef _WIN32
+    pid = (unsigned long)_getpid();
+#else
+    pid = (unsigned long)getpid();
+#endif
+    m_asset_root[0] = '\0';
+    for (unsigned attempt = 0; attempt < 1000; attempt++) {
+        snprintf(m_asset_root, sizeof(m_asset_root), "%s/morrow-assets-%lu-%lu-%u", base, pid, stamp, attempt);
+        if (M_ASSET_MKDIR(m_asset_root) == 0) break;
+        m_asset_root[0] = '\0';
+    }
+    if (!m_asset_root[0]) {
+        fputs("morrow: cannot create a temporary directory for embedded assets\n", stderr);
+        exit(1);
+    }
+    atexit(m_assets_cleanup);
+    for (size_t index = 0; index < m_asset_count; index++) {
+        char path[2048];
+        snprintf(path, sizeof(path), "%s/%s", m_asset_root, m_assets[index].name);
+        for (char *cursor = path + strlen(m_asset_root) + 1; *cursor; cursor++) {
+            if (*cursor == '/') {
+                *cursor = '\0';
+                M_ASSET_MKDIR(path);
+                *cursor = '/';
+            }
+        }
+        FILE *file = fopen(path, "wb");
+        if (!file) {
+            fprintf(stderr, "morrow: cannot write embedded asset `%s`\n", m_assets[index].name);
+            exit(1);
+        }
+        if (m_assets[index].len && fwrite(m_assets[index].data, 1, m_assets[index].len, file) != m_assets[index].len) {
+            fclose(file);
+            fprintf(stderr, "morrow: cannot write embedded asset `%s`\n", m_assets[index].name);
+            exit(1);
+        }
+        fclose(file);
+    }
+    if (M_ASSET_CHDIR(m_asset_root) != 0) {
+        fputs("morrow: cannot use the temporary directory for embedded assets\n", stderr);
+        exit(1);
+    }
+}
+
+"#);
     }
 
     fn eq_code(&self, ty: CType, left: &str, right: &str) -> String {
@@ -3878,6 +4031,23 @@ impl<'a> Codegen<'a> {
     }
 }
 
+fn c_string_literal(text: &str) -> String {
+    let mut output = String::from("\"");
+    for byte in text.bytes() {
+        match byte {
+            b'\\' => output.push_str("\\\\"),
+            b'\"' => output.push_str("\\\""),
+            b'\n' => output.push_str("\\n"),
+            b'\r' => output.push_str("\\r"),
+            b'\t' => output.push_str("\\t"),
+            0x20..=0x7e => output.push(byte as char),
+            other => output.push_str(&format!("\\{other:03o}")),
+        }
+    }
+    output.push('\"');
+    output
+}
+
 fn sanitize(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for ch in name.chars() {
@@ -4007,6 +4177,16 @@ const RUNTIME_C: &str = r#"/* Morrow native runtime (generated) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#ifdef _WIN32
+#include <direct.h>
+#include <io.h>
+#include <process.h>
+#else
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#endif
 
 typedef struct MStr {
     char *data;

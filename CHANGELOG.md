@@ -153,6 +153,17 @@
   and checks other project files as modules, so `T001` no longer appears on
   every file in `src`. Documentation and tests are updated.
 
+- **Embedded native assets and standalone C-library builds (18 December 2026
+  update)**: `morrow build --asset` and `--assets` now work for native builds.
+  Native executables embed the asset bytes, extract them to a private temporary
+  folder at startup, preserve their relative paths such as `assets/bird.png`,
+  change into that folder so raylib and other file APIs find the files, and
+  clean up on exit. The executable no longer needs the asset folder beside it.
+  For a program that imports a C library, `morrow build --fused` now builds a
+  standalone native executable with embedded assets instead of refusing.
+  Bytecode images still reject C-library programs. Tests cover native asset
+  generation and the release workflow is updated.
+
 - A separate beginner **Learn** area on the website (`#/learn`, `learn/*.md`)
   with nine short lessons that start from zero programming knowledge. Learn has
   its own sidebar, search and version selector. Docs remains the deeper

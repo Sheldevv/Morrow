@@ -130,9 +130,11 @@ constants, function prototypes, parameters and attached comments). C function
 bodies are not translated: calling one in the interpreter panics with an
 explicit message until FFI exists.
 
-Bytecode and native `morrow build` reject library imports with an explicit
-message; use `morrow run` or `morrow test`. Transitive dependencies are not
-loaded, and git dependencies must be installed into the cache first.
+Native `morrow build` links library imports, including C libraries. Bytecode
+builds reject C-library imports with an explicit message. Fused builds for
+C-library programs use the native standalone executable. Transitive
+dependencies are not loaded, and git dependencies must be installed into the
+cache first.
 
 ## Package names and official shorthand
 
@@ -297,9 +299,10 @@ and website, but they are not installed automatically yet.
 
 **Current limit:** `morrow check`, `morrow run`, `morrow test` and `morrow lsp`
 import direct project dependencies with `use` (Morrow libraries, `.mh` headers
-and C header declarations; see [libraries.md](libraries.md)). Bytecode and
-native `morrow build` do not link library imports yet. Transitive dependencies
-are recorded and installed only as described above, not loaded by `use`. This
+and C header declarations; see [libraries.md](libraries.md)). Native builds
+link C libraries, fused builds for C-library programs use the native standalone
+executable, and bytecode builds reject them. Transitive dependencies are
+recorded and installed only as described above, not loaded by `use`. This
 is listed in [IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md).
 
 ## Installation locations

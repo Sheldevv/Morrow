@@ -4,7 +4,7 @@
 //! exactly what the binary does: parse, check, then interpret.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use morrow_diagnostics::{has_errors, render_all, Diagnostic};
 use morrow_interpreter::{run, run_tests, RunResult, RuntimeModule, TestOutcome};
@@ -488,6 +488,116 @@ pub fn collect_assets(files: &[String], directories: &[String]) -> Result<Vec<As
         }
     }
     Ok(assets)
+}
+
+/// Collect `--asset` and `--assets` inputs for a native build. Asset names
+/// keep the relative path used at build time (for example `assets/bird.png`)
+/// so the executable extracts them where the program expects to load them.
+pub fn collect_native_assets(
+    files: &[String],
+    directories: &[String],
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let current = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let current = current.canonicalize().unwrap_or(current);
+    let mut assets: Vec<(String, Vec<u8>)> = Vec::new();
+    for file in files {
+        let path = Path::new(file);
+        let bytes =
+            std::fs::read(path).map_err(|error| format!("cannot read asset `{file}`: {error}"))?;
+        let name = native_asset_name(path, &current, None)?;
+        assets.push((name, bytes));
+    }
+    for directory in directories {
+        let root = Path::new(directory);
+        if !root.is_dir() {
+            return Err(format!("`{directory}` is not a directory"));
+        }
+        let base = native_asset_name(root, &current, None)?;
+        collect_native_directory(root, root, &base, &mut assets)?;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, _) in &assets {
+        if !seen.insert(name.clone()) {
+            return Err(format!(
+                "asset name `{name}` appears twice; give each asset a unique name"
+            ));
+        }
+    }
+    Ok(assets)
+}
+
+fn native_asset_name(
+    path: &Path,
+    current: &Path,
+    inner: Option<&Path>,
+) -> Result<String, String> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        current.join(path)
+    };
+    let resolved = absolute.canonicalize().unwrap_or(absolute);
+    let relative = if let Ok(rel) = resolved.strip_prefix(current) {
+        rel.to_string_lossy().replace('\\', "/")
+    } else if inner.is_none() && path.is_file() {
+        path.file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .ok_or_else(|| format!("`{}` has no file name", path.display()))?
+    } else {
+        let base = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .ok_or_else(|| format!("`{}` has no file name", path.display()))?;
+        let inner = inner
+            .map(|value| value.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        if inner.is_empty() {
+            base
+        } else {
+            format!("{base}/{inner}")
+        }
+    };
+    let name = relative.trim_start_matches("./").to_string();
+    if name.is_empty()
+        || name.starts_with('/')
+        || name.split('/').any(|part| part.is_empty() || part == ".." || part == ".")
+    {
+        return Err(format!(
+            "asset path `{}` is not a safe relative name",
+            path.display()
+        ));
+    }
+    Ok(name)
+}
+
+fn collect_native_directory(
+    root: &Path,
+    directory: &Path,
+    base: &str,
+    assets: &mut Vec<(String, Vec<u8>)>,
+) -> Result<(), String> {
+    let mut entries = std::fs::read_dir(directory)
+        .map_err(|error| format!("cannot read `{}`: {error}", directory.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    entries.sort_by_key(|entry| entry.path());
+    for entry in entries {
+        let path = entry.path();
+        let metadata = std::fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+        if metadata.is_dir() {
+            collect_native_directory(root, &path, base, assets)?;
+        } else if metadata.is_file() {
+            let inner = path
+                .strip_prefix(root)
+                .map_err(|_| format!("`{}` is outside `{}`", path.display(), root.display()))?;
+            let inner = inner.to_string_lossy().replace('\\', "/");
+            let name = format!("{base}/{inner}");
+            let bytes = std::fs::read(&path)
+                .map_err(|error| format!("cannot read asset `{}`: {error}", path.display()))?;
+            assets.push((name, bytes));
+        }
+    }
+    Ok(())
 }
 
 fn collect_directory(root: &Path, directory: &Path, assets: &mut Vec<Asset>) -> Result<(), String> {

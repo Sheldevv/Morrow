@@ -97,8 +97,9 @@ packages, selected declarations, namespace aliases, brace groups and `*`
 globs. Three project modes are selected with `[language] oop_mode = "project" |
 "file" | "hybrid"` (default `hybrid`). See [docs/modules.md](docs/modules.md)
 and [docs/libraries.md](docs/libraries.md). Native, bytecode and fused
-`morrow build` include multi-file project sources; bytecode and fused builds
-reject C-library imports, while native builds link them. Calling a C function
+`morrow build` include multi-file project sources; native builds link C
+libraries, fused builds for C-library programs use the native standalone
+executable, and bytecode builds reject C-library imports. Calling a C function
 in the interpreter panics with an explicit message.
 
 Not implemented yet: copy-on-write storage, regions, traits, user generic
@@ -219,9 +220,9 @@ function signatures with parameters and comments for checking, completion and
 hover; C function bodies are not translated.
 
 The interpreter, checker, test runner and language server load modules. Native,
-bytecode and fused `morrow build` include multi-file project sources. Bytecode
-and fused builds reject C-library imports; use a native build for those
-programs.
+bytecode and fused `morrow build` include multi-file project sources. Native
+builds link C libraries, fused builds for C-library programs use the native
+standalone executable, and bytecode builds reject C-library imports.
 
 Plugins are separate executables with `plugin.toml`, an API version and declared
 permissions. The CLI checks both before starting one, and installation never
