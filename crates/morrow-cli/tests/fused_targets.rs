@@ -144,6 +144,70 @@ fn fake_runtime_bytes(side_effect: Option<&Path>) -> Vec<u8> {
     }
 }
 
+/// Small marker-bearing fixture with the platform executable header of the
+/// target. It is used to check that fusion keeps the runtime format intact.
+fn fake_runtime_with_format(target: &RuntimeTarget) -> Vec<u8> {
+    let mut bytes = vec![0u8; 0x140];
+    match (target.platform, target.arch) {
+        ("linux", arch) => {
+            bytes[..4].copy_from_slice(b"\x7fELF");
+            bytes[4] = 2; // 64-bit
+            bytes[5] = 1; // little endian
+            bytes[6] = 1; // ELF version
+            let machine: u16 = if arch == "aarch64" { 183 } else { 62 };
+            bytes[18..20].copy_from_slice(&machine.to_le_bytes());
+        }
+        ("macos", arch) => {
+            bytes[..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]); // MH_MAGIC_64
+            let cpu: u32 = if arch == "aarch64" {
+                0x0100_000c
+            } else {
+                0x0100_0007
+            };
+            bytes[4..8].copy_from_slice(&cpu.to_le_bytes());
+        }
+        ("windows", _) => {
+            bytes[..2].copy_from_slice(b"MZ");
+            let pe_offset = 0x80usize;
+            bytes[0x3c..0x40].copy_from_slice(&(pe_offset as u32).to_le_bytes());
+            bytes[pe_offset..pe_offset + 4].copy_from_slice(b"PE\0\0");
+            bytes[pe_offset + 4..pe_offset + 6].copy_from_slice(&0x8664u16.to_le_bytes());
+        }
+        _ => {}
+    }
+    let marker = b"MORROW-FUSE-IDLE\0";
+    let start = bytes.len() - marker.len();
+    bytes[start..].copy_from_slice(marker);
+    bytes
+}
+
+fn assert_target_executable_format(bytes: &[u8], target: &RuntimeTarget) -> bool {
+    match (target.platform, target.arch) {
+        ("linux", arch) => {
+            let machine = u16::from_le_bytes([bytes[18], bytes[19]]);
+            bytes.starts_with(b"\x7fELF") && machine == if arch == "aarch64" { 183 } else { 62 }
+        }
+        ("macos", arch) => {
+            let cpu = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+            bytes[..4] == [0xcf, 0xfa, 0xed, 0xfe]
+                && cpu
+                    == if arch == "aarch64" {
+                        0x0100_000c
+                    } else {
+                        0x0100_0007
+                    }
+        }
+        ("windows", _) => {
+            let pe_offset =
+                u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]]) as usize;
+            bytes.starts_with(b"MZ")
+                && bytes.get(pe_offset..pe_offset + 4) == Some(b"PE\0\0".as_slice())
+                && u16::from_le_bytes([bytes[pe_offset + 4], bytes[pe_offset + 5]]) == 0x8664
+        }
+        _ => false,
+    }
+}
+
 fn tar_header(name: &str, size: usize, mode: u32) -> [u8; 512] {
     let mut header = [0u8; 512];
     header[..name.len()].copy_from_slice(name.as_bytes());
@@ -727,6 +791,56 @@ fn all_five_targets_build_with_correct_names_and_payloads() {
             "{}: {requests:?}",
             target.id
         );
+    }
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn every_target_output_keeps_its_platform_executable_format() {
+    let base = temp_dir("formats");
+    let home = base.join("home");
+    let project = base.join("app");
+    write(
+        &project.join("format.morrow"),
+        "fn main() {\n    print(\"formats\")\n}\n",
+    );
+    let mut archives = HashMap::new();
+    for target in runtime::runtime_targets() {
+        let runtime = fake_runtime_with_format(target);
+        archives.insert(
+            target.archive.to_string(),
+            archive_for_target(target, &runtime),
+        );
+    }
+    let server = MockReleaseServer::start(&release_tag(), archives, MockOptions::default());
+    let out = base.join("out");
+    let output = morrow(
+        &project,
+        &home,
+        Some(&server),
+        &[
+            "build",
+            "--fused",
+            "--target",
+            "all",
+            "-o",
+            out.to_str().unwrap(),
+            "format.morrow",
+        ],
+    );
+    ok(&output, "format-preserving all-target build");
+    for target in runtime::runtime_targets() {
+        let path = output_name(&out, target, "format");
+        let bytes = std::fs::read(&path)
+            .unwrap_or_else(|error| panic!("{target_id}: {error}", target_id = target.id));
+        assert!(
+            assert_target_executable_format(&bytes, target),
+            "target {} output does not preserve the target executable header (first bytes: {:02x?})",
+            target.id,
+            &bytes[..16.min(bytes.len())]
+        );
+        let payload = morrow_bytecode::embedded_payload(&bytes).expect("fused payload");
+        assert!(morrow_bytecode::decode(payload).is_ok());
     }
     let _ = std::fs::remove_dir_all(base);
 }

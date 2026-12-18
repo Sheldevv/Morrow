@@ -15,7 +15,7 @@ Parsing alone is not support.
 | Interpreter | `morrow run FILE [ARGS...]` | Implemented for the current language | 57 current programs; `cargo test --workspace` |
 | Bytecode + VM | `morrow build --bytecode` then `morrow vm IMAGE\|PKG [ARGS...]` | Implemented; format `MBC1`, version 1.0; packages are verified and run from `bytecode/main.mbc` | Every runnable manifest program produces the same exact output as the interpreter (`bytecode_vm_matches_the_interpreter_for_every_manifest_program`); `package_command_builds_*` runs an archive through the VM |
 | Native compiler | `morrow build FILE` | Implemented for a documented core; the rest is refused | `hello`, `fizzbuzz`, `functions`, `models` compare exactly with the interpreter; direct tests in `morrow-native` |
-| Fused VM + image | `morrow build --fused FILE` (legacy host) and `morrow build --fused --target NAME...` / `--target all` (prebuilt MorrowVM runtimes) | Implemented, with embedded assets, program arguments, multi-target output, checksum-verified runtime download/cache, offline and no-download modes, safe extraction and per-target reporting | `all_four_execution_models_print_the_same_output`, `fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`, `fused_executable_embeds_assets`; `fused_targets.rs` (12 tests); `fused_runtime.rs` (4 tests); runtime unit tests (8) |
+| Fused VM + image | `morrow build --fused FILE` (legacy host) and `morrow build --fused --target NAME...` / `--target all` (prebuilt MorrowVM runtimes) | Implemented, with embedded assets, program arguments, multi-target output, checksum-verified runtime download/cache, offline and no-download modes, safe extraction and per-target reporting | `all_four_execution_models_print_the_same_output`, `fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`, `fused_executable_embeds_assets`; `fused_targets.rs` (13 tests); `fused_runtime.rs` (4 tests); runtime unit tests (8) |
 
 The four models share the lexer, parser, checker, diagnostics and runtime.
 There is no second front end and no second error model.
@@ -285,7 +285,7 @@ New code should use the new spellings.
 - Every runnable manifest program is built as bytecode and compared with its
   expected output under `morrow vm`.
 - Targeted fused builds and runtime management are covered by
-  `crates/morrow-cli/tests/fused_targets.rs` (12 end-to-end tests with a local
+  `crates/morrow-cli/tests/fused_targets.rs` (13 end-to-end tests with a local
   release server and fixture tar.gz/ZIP archives), `crates/morrow-cli/src/runtime.rs`
   unit tests (8) and `crates/morrow-vm/tests/fused_runtime.rs` (4 tests for the
   standalone `morrowvm` fused loader).
@@ -308,7 +308,7 @@ New code should use the new spellings.
   (`fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`).
 - The type table's start-offset collision is regression-tested implicitly by
   interpolation; the parser now shifts inline expression spans.
-- The workspace runs 306 tests: unit tests for each crate, package/semver/
+- The workspace runs 307 tests: unit tests for each crate, package/semver/
   signature/registry/plugin tests, and end-to-end CLI tests that build and
   execute real artifacts. `crates/morrow-cli/tests/ecosystem_v05.rs` starts a
   real registry server over TCP, publishes, signs, searches, downloads,
