@@ -1,1 +1,1 @@
-Update v0.6.1 release assets: add true VM-fused build mode (--fused-vm) with prebuilt MorrowVM runtime + embedded MPK, packaged target shared libraries and runtime FFI, plus compiler-free release smoke tests (18 December 2026).
+Update v0.6.1 release assets and notes: add installation/verification instructions, runtime FFI scope and compiler-free --fused-vm usage to generated release notes (18 December 2026).
