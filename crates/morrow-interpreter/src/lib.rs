@@ -704,11 +704,14 @@ impl<'a> Interpreter<'a> {
                     Ok(some_value(value))
                 }
             }
-            (_, Value::Enum {
-                type_name,
-                variant,
-                fields,
-            }) if has_explicit && type_name == "Option" => {
+            (
+                _,
+                Value::Enum {
+                    type_name,
+                    variant,
+                    fields,
+                },
+            ) if has_explicit && type_name == "Option" => {
                 if variant == "Some" {
                     Ok(fields
                         .into_iter()

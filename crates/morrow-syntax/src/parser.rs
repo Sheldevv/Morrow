@@ -3127,11 +3127,8 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        let path_is_type = path[0]
-            .chars()
-            .next()
-            .is_some_and(char::is_uppercase)
-            || path[0] == "std";
+        let path_is_type =
+            path[0].chars().next().is_some_and(char::is_uppercase) || path[0] == "std";
         if path_is_type && self.at_punct(Punct::LBrace) && self.looks_like_struct_literal() {
             let fields = self.parse_struct_literal_fields();
             let span = Span::new(start, self.span().end);

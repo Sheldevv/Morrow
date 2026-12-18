@@ -979,7 +979,8 @@
 <span class="c">$ morrow build hello.morrow</span><br>
 <span class="c">$ morrow build hello.morrow --bytecode -o hello.mbc</span><br>
 <span class="c">$ morrowvm hello.mbc</span><br>
-<span class="c">$ morrow build hello.morrow --fused -o hello</span>
+<span class="c">$ morrow build hello.morrow --fused -o hello</span><br>
+<span class="c">$ morrow build --fused --target all hello.morrow -o dist</span>
         </div>
       </section>
 
@@ -996,10 +997,10 @@
         <div class="grid cols-3">
           <div class="card"><span class="feature-icon">01 / types</span><h3>Static types with inference</h3><p>Integers, floats, strings, booleans, arrays, maps, records and enums. <code>let</code> infers the type; functions declare it. Generics and traits are specified as planned work, not finished features.</p></div>
           <div class="card"><span class="feature-icon">02 / effects</span><h3>Capabilities and effects</h3><p>Authority is an explicit parameter. <code>Args</code>, <code>Fs</code> and read-only <code>Assets</code> are checked by the compiler, so a function without them cannot read files or assets.</p></div>
-          <div class="card"><span class="feature-icon">03 / execution</span><h3>One semantics, four models</h3><p>The interpreter, native backend, MorrowVM bytecode and fused executables all run the same language. A fused executable embeds bytecode and a VM host; it is not native code.</p></div>
+          <div class="card"><span class="feature-icon">03 / execution</span><h3>One semantics, four models</h3><p>The interpreter, native backend, MorrowVM bytecode and fused executables all run the same language. A fused executable embeds bytecode and a VM host; it is not native code. Pure-Morrow <code>--fused --target</code> builds fuse with prebuilt MorrowVM runtimes for five official targets.</p></div>
           <div class="card"><span class="feature-icon">04 / packages</span><h3>Unified <code>.mpk</code> packages</h3><p>Applications, Morrow libraries, Morrow C libraries and toolchains use one versioned archive with headers, docs, dependencies, integrity hashes and optional signatures.</p></div>
           <div class="card"><span class="feature-icon">05 / toolchains</span><h3>Declarative toolchains</h3><p>Write a compiler or VM in Morrow, ship native binaries, or mix both in a hybrid toolchain. Components run only when the toolchain declares a permission and the project grants it.</p></div>
-          <div class="card"><span class="feature-icon">06 / C packages</span><h3>C libraries in the ecosystem</h3><p>The <code>native-library</code> package kind stores platform C libraries and headers. Language-level <code>extern</code> and FFI are specified but not implemented yet, and the site says so.</p></div>
+          <div class="card"><span class="feature-icon">06 / C packages</span><h3>C libraries in the ecosystem</h3><p>The <code>native-library</code> package kind stores platform C libraries and headers. Native builds link packaged C libraries through header declarations; bytecode and VM-fused builds cannot call C, and foreign target builds refuse host-native libraries.</p></div>
         </div>
       </section>
 
@@ -1016,7 +1017,7 @@
           <div class="card"><span class="feature-icon">interpreter</span><h3><code>morrow run</code></h3><p>Checks and runs a source file directly. Best for small scripts, tests and quick iteration.</p></div>
           <div class="card"><span class="feature-icon">native</span><h3><code>morrow build</code></h3><p>Emits C and compiles it with the host C compiler. Targets are listed by <code>morrow target list</code>.</p></div>
           <div class="card"><span class="feature-icon">bytecode</span><h3><code>morrow build --bytecode</code></h3><p>Produces a validated <code>.mbc</code> image for <code>morrowvm</code>, the standalone virtual machine.</p></div>
-          <div class="card"><span class="feature-icon">fused</span><h3><code>morrow build --fused</code></h3><p>Appends bytecode and assets to a host binary. One standalone file that needs no installed runtime.</p></div>
+          <div class="card"><span class="feature-icon">fused</span><h3><code>morrow build --fused</code></h3><p>Appends bytecode and assets to a host binary, or use <code>--target linux-x86_64</code>, repeated targets or <code>--target all</code> to fuse with checksum-verified prebuilt MorrowVM runtimes. One standalone file per target, with no C compiler and no runtime to install.</p></div>
         </div>
       </section>
 
@@ -1846,7 +1847,7 @@ cargo build --release --workspace --bins
         ${assetCard('Morrow for VS Code', 'VS Code extension package (.vsix)', vscodeName)}
         ${assetCard('Morrow for Zed', 'Zed extension archive with source, manifest, extension and grammar', zedName)}
         ${otherAssets.length ? `<details style="margin-top:0.8rem"><summary class="muted small">Other release assets (${otherAssets.length})</summary><ul>${otherAssets.map((asset) => `<li><a href="${esc(asset.browser_download_url)}" rel="noopener">${esc(asset.name)}</a> <span class="muted small">${esc(formatBytes(asset.size))}</span></li>`).join('')}</ul></details>` : ''}
-        <p class="muted small" style="margin-top:0.8rem">Support tiers: <span class="badge accent">Fully tested</span> means built and tested with the full suite in CI. <span class="badge blue">Compiled and smoke-tested</span> means built on a native runner and checked with CLI, VM and fused smoke tests. <span class="badge warn">Experimental</span> means built but not verified for release use. Unsupported platforms are not listed.</p>
+        <p class="muted small" style="margin-top:0.8rem">Support tiers: <span class="badge accent">Fully tested</span> means built and tested with the full suite in CI. <span class="badge blue">Compiled and smoke-tested</span> means built on a native runner and checked with CLI, VM, fused and fused-host marker smoke tests. <span class="badge warn">Experimental</span> means built but not verified for release use. Unsupported platforms are not listed.</p>
       </div>
 
       <div class="two-col" style="margin-top:1rem">

@@ -57,10 +57,11 @@ browser test job; the website itself still has no npm build step.
 
 ## Release workflow: `release.yml`
 
-Triggered by a push of a tag that starts with `v` (for example `v0.5.2`), or by
+Triggered by a push of a tag that starts with `v` (for example `v0.6.0`), or by
 a push to `main` when `[workspace.package].version` has no matching tag yet. A
 normal push to `main` whose version tag already exists skips the build and
-release jobs.
+release jobs; a change to `.github/release-update` on a main push rebuilds and
+updates the existing release for the current version.
 
 1. **Prepare** (`prepare` job): checks the tag against `Cargo.toml` and
    `CHANGELOG.md` with `python3 tools/check_release.py`. For a `main` push it
@@ -82,14 +83,21 @@ release jobs.
    constrained; the Intel runner cannot execute an arm64 binary, so that job
    checks the binary format and architecture with `file` instead of running
    smoke tests. Smoke tests on runnable binaries check `--version`, interpreter
-   execution, bytecode build plus `morrowvm`, and a fused executable. A failed
+   execution, bytecode build plus `morrowvm`, a legacy fused executable, and
+   the fused-host marker (`MORROW-FUSE-IDLE` in `morrowvm` and
+   `MORROW-FUSE-HOST` in the fused copy). The Linux x86_64 job also packages the
+   runtime archive, serves it over a local HTTP release-metadata fixture, and
+   runs `morrow build --fused --target linux-x86_64` both online and with
+   `--offline` using the cached runtime, then executes the result. A failed
    smoke test or architecture check fails the job, so no broken artifact is
    published.
 
    Each CLI archive contains `morrow`, `morrowvm`, `morrow-lsp`, `README.md`
    and `LICENSE` in a top-level `morrow-<platform>-<arch>/` directory. Each VM
    archive contains `morrowvm`, `README.md` and `LICENSE` in
-   `morrowvm-<platform>-<arch>/`.
+   `morrowvm-<platform>-<arch>/` (Windows ZIP has `morrowvm.exe`). The
+   `morrowvm-*` archives are the prebuilt runtimes consumed by multi-target
+   fused builds; v0.6.0+ binaries contain the fused payload loader and marker.
 
 3. **Editor extensions** (`ides` job, only when `release=true`): runs on
    `ubuntu-24.04` with Node 22 and Rust 1.100.1.
@@ -119,7 +127,7 @@ Support tiers in release metadata and on the website:
 | Tier | Meaning |
 |---|---|
 | `fully-tested` | Linux x86_64: full test suite and conformance checks passed, plus smoke tests |
-| `compiled-and-smoke-tested` | Built in CI; passed CLI, VM and fused smoke tests, the architecture check for cross-compiled macOS aarch64, or editor extension validation and packaging |
+| `compiled-and-smoke-tested` | Built in CI; passed CLI, VM and fused smoke tests, the fused-host marker check, the Linux x86_64 prebuilt-runtime fusion smoke test where runnable, the architecture check for cross-compiled macOS aarch64, or editor extension validation and packaging |
 | `experimental` | Built but not verified for release use (no current artifact) |
 | Unsupported | No artifact built: Windows ARM64, FreeBSD, ARMv7, WebAssembly/WASI |
 
@@ -133,10 +141,10 @@ fails on unknown artifact names or an empty directory.
 ```json
 {
   "schema": "morrow-release-metadata-v1",
-  "version": "0.5.2",
-  "tag": "v0.5.2",
-  "generated_at": "2026-12-16T00:00:00Z",
-  "release_url": "https://github.com/Sheldevv/Morrow/releases/tag/v0.5.2",
+  "version": "0.6.0",
+  "tag": "v0.6.0",
+  "generated_at": "2026-12-18T00:00:00Z",
+  "release_url": "https://github.com/Sheldevv/Morrow/releases/tag/v0.6.0",
   "checksums_file": "SHA256SUMS",
   "artifacts": [
     {
@@ -150,12 +158,12 @@ fails on unknown artifact names or an empty directory.
       "size": 1234567,
       "tier": "fully-tested",
       "supported": true,
-      "url": "https://github.com/Sheldevv/Morrow/releases/download/v0.5.2/morrow-linux-x86_64.tar.gz"
+      "url": "https://github.com/Sheldevv/Morrow/releases/download/v0.6.0/morrow-linux-x86_64.tar.gz"
     },
     {
-      "name": "morrow-vscode-0.5.2.vsix",
+      "name": "morrow-vscode-0.6.0.vsix",
       "component": "vscode-extension",
-      "file": "morrow-vscode-0.5.2.vsix",
+      "file": "morrow-vscode-0.6.0.vsix",
       "format": "vsix",
       "platform": "any",
       "arch": "any",
@@ -163,7 +171,7 @@ fails on unknown artifact names or an empty directory.
       "size": 12345,
       "tier": "compiled-and-smoke-tested",
       "supported": true,
-      "url": "https://github.com/Sheldevv/Morrow/releases/download/v0.5.2/morrow-vscode-0.5.2.vsix"
+      "url": "https://github.com/Sheldevv/Morrow/releases/download/v0.6.0/morrow-vscode-0.6.0.vsix"
     }
   ],
   "support_policy": {
@@ -175,9 +183,13 @@ fails on unknown artifact names or an empty directory.
 ```
 
 `SHA256SUMS` lists `<sha256>  <filename>` for every archive, including the
-VS Code `.vsix` and the Zed extension `.tar.gz`. Editor artifacts use
+`morrowvm-*` runtime archives, the VS Code `.vsix` and the Zed extension
+`.tar.gz`. Runtime artifacts use component `morrowvm` and the same platform,
+architecture and tier values as their CLI archive. Editor artifacts use
 `platform = "any"`, `arch = "any"`, and components `vscode-extension` and
-`zed-extension`. Their version must match the release version.
+`zed-extension`. Their version must match the release version. Multi-target
+fused builds use the same release's `SHA256SUMS` or `release-metadata.json`
+checksums to verify downloaded `morrowvm-*` archives.
 
 ## Cutting a release
 
@@ -215,8 +227,8 @@ VS Code `.vsix` and the Zed extension `.tar.gz`. Editor artifacts use
 The release scripts only need Python 3:
 
 ```bash
-python3 tools/check_release.py --tag v0.5.2 --notes
-python3 tools/build_release_metadata.py --dist dist --tag v0.5.2 --version 0.5.2
+python3 tools/check_release.py --tag v0.6.0 --notes
+python3 tools/build_release_metadata.py --dist dist --tag v0.6.0 --version 0.6.0
 ```
 
 `build_release_metadata.py` inspects the files in `--dist`; you can test it by

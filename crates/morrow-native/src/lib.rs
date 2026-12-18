@@ -112,7 +112,8 @@ pub fn build_with_modules(
     modules: &[NativeModule],
     libraries: &[NativeLibrary],
 ) -> Result<BuildReport, NativeError> {
-    let source = generate_c_with_modules_and_assets(program, types, modules, libraries, &options.assets)?;
+    let source =
+        generate_c_with_modules_and_assets(program, types, modules, libraries, &options.assets)?;
     let compiler = find_compiler(&options.target, options.cc.as_deref()).ok_or_else(|| {
         NativeError::Toolchain(format!(
             "no C compiler found for target `{}`. Install `{}-gcc`, set {}, or pass --cc PATH.",
@@ -344,10 +345,8 @@ mod tests {
         );
         let c = generate_c(&program, &types).expect("generate");
         assert!(c.contains("MClosure"), "{c}");
-        let directory = std::env::temp_dir().join(format!(
-            "morrow-native-closure-test-{}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("morrow-native-closure-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
         let output = directory.join("app");
@@ -379,10 +378,8 @@ mod tests {
             return;
         }
         let (program, types) = checked("fn main() {\n    print(\"assets ok\")\n}\n");
-        let directory = std::env::temp_dir().join(format!(
-            "morrow-native-assets-test-{}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("morrow-native-assets-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
         let output = directory.join("app");

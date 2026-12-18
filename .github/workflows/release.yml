@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and update (for example v0.5.2)"
+        description: "Release tag to build and update (for example v0.6.0)"
         required: true
         type: string
 
@@ -159,6 +159,15 @@ jobs:
           "$bin/morrow" build "$smoke/main.morrow" --fused -o "$smoke/fused"
           "$smoke/fused" > "$smoke/fused.txt"
           grep -q "smoke ok" "$smoke/fused.txt"
+          python3 - "$bin/morrowvm" "$smoke/fused" <<'PY'
+          import sys
+          runtime = open(sys.argv[1], "rb").read()
+          if b"MORROW-FUSE-IDLE" not in runtime:
+              raise SystemExit("morrowvm is missing the fused-host marker")
+          fused = open(sys.argv[2], "rb").read()
+          if b"MORROW-FUSE-HOST" not in fused or b"MORROW-FUSE-IDLE" in fused:
+              raise SystemExit("fused executable did not rewrite the host marker")
+          PY
       - name: Check cross-compiled release binaries (macOS aarch64)
         if: matrix.rust_target != ''
         shell: bash
@@ -191,6 +200,10 @@ jobs:
           & "$bin/morrow.exe" build (Join-Path $smoke "main.morrow") --fused -o (Join-Path $smoke "fused.exe")
           & (Join-Path $smoke "fused.exe") | Set-Content -Path (Join-Path $smoke "fused.txt")
           if (-not (Select-String -Path (Join-Path $smoke "fused.txt") -Pattern "smoke ok" -Quiet)) { throw "fused smoke test failed" }
+          $runtimeText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $bin "morrowvm.exe")))
+          if (-not $runtimeText.Contains("MORROW-FUSE-IDLE")) { throw "morrowvm.exe is missing the fused-host marker" }
+          $fusedText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $smoke "fused.exe")))
+          if (-not $fusedText.Contains("MORROW-FUSE-HOST")) { throw "fused executable did not rewrite the host marker" }
       - name: Package release archives (Unix)
         if: runner.os != 'Windows'
         shell: bash
@@ -206,6 +219,54 @@ jobs:
           cp "$bin/morrowvm" README.md LICENSE "$stage/morrowvm-$platform-$arch/"
           tar -czf "dist/morrow-$platform-$arch.tar.gz" -C "$stage" "morrow-$platform-$arch"
           tar -czf "dist/morrowvm-$platform-$arch.tar.gz" -C "$stage" "morrowvm-$platform-$arch"
+      - name: Smoke test prebuilt runtime fusion (Linux x86_64)
+        if: runner.os != 'Windows' && matrix.platform == 'linux' && matrix.arch == 'x86_64'
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          bin="${{ matrix.binary_dir }}"
+          work="$RUNNER_TEMP/runtime-smoke"
+          rm -rf "$work"
+          mkdir -p "$work"
+          cat > "$work/main.morrow" <<'MORROW'
+          fn main() {
+              print("prebuilt runtime smoke ok")
+          }
+          MORROW
+          port=18777
+          python3 -m http.server "$port" --bind 127.0.0.1 --directory dist > "$work/http.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 50); do
+            if python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:$port/morrowvm-linux-x86_64.tar.gz')" 2>/dev/null; then break; fi
+            sleep 0.1
+          done
+          python3 - "$work" "$port" <<'PY'
+          import hashlib, json, os, pathlib, sys
+          work = pathlib.Path(sys.argv[1]); port = sys.argv[2]
+          archive = pathlib.Path("dist/morrowvm-linux-x86_64.tar.gz")
+          sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+          metadata = {
+              "tag_name": os.environ["TAG"],
+              "assets": [{
+                  "name": archive.name,
+                  "browser_download_url": f"http://127.0.0.1:{port}/{archive.name}",
+                  "size": archive.stat().st_size,
+                  "digest": f"sha256:{sha}",
+              }],
+          }
+          (work / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
+          PY
+          MORROW_HOME="$work/home" MORROW_RUNTIME_TAG="$TAG" MORROW_RUNTIME_METADATA="$work/metadata.json" \
+            "$bin/morrow" build --fused --target linux-x86_64 "$work/main.morrow" -o "$work/fused-runtime"
+          "$work/fused-runtime" > "$work/fused.txt"
+          grep -q "prebuilt runtime smoke ok" "$work/fused.txt"
+          MORROW_HOME="$work/home" MORROW_RUNTIME_TAG="$TAG" MORROW_RUNTIME_METADATA="$work/metadata.json" \
+            "$bin/morrow" build --fused --offline --target linux-x86_64 "$work/main.morrow" -o "$work/fused-offline"
+          "$work/fused-offline" > "$work/offline.txt"
+          grep -q "prebuilt runtime smoke ok" "$work/offline.txt"
       - name: Package release archives (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

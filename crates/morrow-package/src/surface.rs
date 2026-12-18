@@ -2341,7 +2341,9 @@ char *TextJoin(char **textList, int count, const char *delimiter);
             "{source}"
         );
         assert!(
-            source.contains("pub fn TextJoin(textList: List<Text>, count: Int, delimiter: Text) -> Text"),
+            source.contains(
+                "pub fn TextJoin(textList: List<Text>, count: Int, delimiter: Text) -> Text"
+            ),
             "{source}"
         );
         let parsed = morrow_syntax::parse_program(&source);

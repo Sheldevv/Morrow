@@ -19,13 +19,20 @@ supported platform:
 
 The CLI archive contains `morrow`, `morrowvm`, `morrow-lsp`, `README.md` and
 `LICENSE`. The VM archive contains `morrowvm`, `README.md` and `LICENSE`.
+The same five `morrowvm-*` VM archives are the prebuilt runtimes downloaded by
+`morrow build --fused --target NAME` (see below). Starting with v0.6.0, every
+`morrowvm` executable contains the fused-payload support and
+`MORROW-FUSE-IDLE` marker required for target fusion. Binary archives use a
+top-level `morrowvm-<platform>-<arch>/` directory; Windows archives use
+`.zip` and contain `morrowvm.exe`.
 
 Support levels mean:
 
 - **Fully tested**: built on Linux x86_64, and the full Rust test suite,
   specification checks, example checks and smoke tests pass in CI.
 - **Compiled and smoke-tested**: built on a native runner and checked with the
-  interpreter, bytecode VM and fused-executable smoke tests before upload.
+  interpreter, bytecode VM, legacy fused-executable smoke test and the
+  fused-host marker check before upload.
 - **Experimental**: built but not verified for release use. No current release
   artifact is in this tier.
 - **Unsupported**: no artifact is built. This currently includes Windows ARM64,
@@ -104,9 +111,37 @@ Copy `target/release/morrow`, `target/release/morrowvm` and
 | Saved registry logins | `<morrow home>/config.toml` | `MORROW_HOME` |
 | Project dependencies | `.morrow/packages/` and `morrow.lock` in the project | — |
 | Project toolchains | `.morrow/toolchains/` in the project | — |
+| MorrowVM runtime cache | `<cache>/runtimes/<tag>/<target>/` | `MORROW_HOME` moves `<cache>` to `<MORROW_HOME>/cache` |
 
 `MORROW_HOME` isolates all user state. This is useful for tests, CI and trying
-a second registry.
+a second registry. Runtime cache entries contain the downloaded archive, the
+safely extracted tree, `meta.json` and the atomic `current.json` pointer.
+
+## Multi-target fused builds
+
+Pure-Morrow programs can be fused with prebuilt MorrowVM runtimes for any of
+the five published targets without a C compiler or a target-side Morrow
+installation:
+
+```bash
+morrow build --fused --target linux-x86_64 src/main.morrow
+morrow build --fused --target linux-x86_64 --target windows-x86_64 src/main.morrow -o dist
+morrow build --fused --target all src/main.morrow -o dist
+```
+
+The compiler compiles the MPK image once, resolves the matching `morrowvm-*`
+runtime from GitHub release metadata, verifies its SHA-256 against release
+`SHA256SUMS`, `release-metadata.json` or asset `digest` metadata, extracts and
+caches it safely, then fuses the runtime and payload. Default output for one
+target is `dist/<target>/<app>[.exe]`; `-o DIR` sets the root for multi-target
+builds. Use `--offline` or `--no-download` for controlled environments, and
+`--runtime-tag TAG` or `MORROW_RUNTIME_TAG` to select a release. See
+[cli.md](cli.md#prebuilt-morrowvm-targets-and-fused-builds) for the target
+table, checksum rules, cache layout and errors.
+
+C-library applications are different: packaged C libraries are host-native, so
+`--fused` without explicit targets uses the native standalone fallback. See
+[libraries.md](libraries.md) for the exact cross-target limits.
 
 ## First program
 
@@ -118,6 +153,8 @@ morrow build src/main.morrow --bytecode -o hello.mbc
 morrowvm hello.mbc
 morrow build src/main.morrow --fused -o hello-app
 ./hello-app
+morrow build src/main.morrow --fused --target linux-x86_64
+./dist/linux-x86_64/hello
 ```
 
 The [getting started guide](getting-started.md) explains the four execution

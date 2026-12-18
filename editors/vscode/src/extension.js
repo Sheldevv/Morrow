@@ -14,7 +14,7 @@ const { MessageDecoder, encodeMessage } = require('./framing');
 
 const LANGUAGE_ID = 'morrow';
 const CLIENT_NAME = 'morrow-vscode';
-const CLIENT_VERSION = '0.5.2';
+const CLIENT_VERSION = '0.6.0';
 const DIAGNOSTIC_SOURCE = 'morrow';
 const REQUEST_TIMEOUT_MS = 30000;
 

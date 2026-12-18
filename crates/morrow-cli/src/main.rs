@@ -11,12 +11,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use morrow_cli::{
-    analyze_with_check_config, bytecode_image_with_modules, collect_assets,
-    collect_native_assets, current_executable_has_fused_footer, current_fused_payload,
-    execute_tests_with_modules,
-    execute_with_modules, fuse_current_executable, fused_host_marked, human_size,
-    project_template_for, read_source, resolve_main_path, write_executable, Analysis,
-    RelatedFileDiagnostics, HELLO_TEMPLATE, LIBRARY_TEMPLATE,
+    analyze_with_check_config, bytecode_image_with_modules, collect_assets, collect_native_assets,
+    current_executable_has_fused_footer, current_fused_payload, execute_tests_with_modules,
+    execute_with_modules, fuse_current_executable, fuse_runtime_executable, fused_host_marked,
+    human_size, project_template_for, read_source, resolve_main_path, runtime, write_executable,
+    Analysis, RelatedFileDiagnostics, HELLO_TEMPLATE, LIBRARY_TEMPLATE,
 };
 use morrow_semantics::CheckConfig;
 mod ecosystem;
@@ -98,7 +97,10 @@ fn main() -> ExitCode {
         "check" => command_check(&arguments[1..]),
         "test" => command_test(&arguments[1..]),
         "clean" => {
-            println!("nothing to clean: builds are written where you ask, with no build cache");
+            println!(
+                "nothing to clean: builds are written where you ask; downloaded MorrowVM runtimes are kept in `{}`",
+                registry::cache_root().join("runtimes").display()
+            );
             ExitCode::SUCCESS
         }
         "doc" => ecosystem::command_doc(&arguments[1..]),
@@ -149,9 +151,12 @@ fn print_help() {
            build [FILE]    build a native executable (default)\n\
            build --bytecode [FILE]  build a portable .mbc image\n\
            build --fused [FILE]     fuse the VM and image into one executable\n\
+           build --fused --target NAME... [FILE]\n\
+                            fuse with a prebuilt MorrowVM runtime; repeat\n\
+                            --target or use `--target all` for all five targets\n\
            vm FILE|PKG [ARGS...]  run a bytecode image or package through the VM\n\
            lsp             run the language server on stdin/stdout\n\
-           target list      list native targets and available compilers\n\
+           target list      list native targets, MorrowVM runtime targets and compilers\n\
            check [FILE]    parse and type-check only\n\
            test [FILE]     run every @test function\n\
            doc [FILE]      list public declarations\n\
@@ -178,7 +183,12 @@ fn print_help() {
            -o, --output PATH   output path\n\
            --release           -O2 (same as -O2)\n\
            -O0 -O1 -O2 -O3 -Os -Oz   optimisation level (default -O0)\n\
-           --target NAME       native target (see `morrow target list`)\n\
+           --target NAME       native target; with --fused repeatable MorrowVM target\n\
+                               (linux-x86_64, linux-aarch64, macos-x86_64,\n\
+                               macos-aarch64, windows-x86_64, or all)\n\
+           --runtime-tag TAG   MorrowVM release tag to download (default v0.6.0)\n\
+           --offline           use only cached MorrowVM runtimes\n\
+           --no-download       never download missing MorrowVM runtimes\n\
            --toolchain NAME    build or run with an installed toolchain\n\
            --cc PATH           C compiler for the built-in native backend\n\
            --emit-c PATH       keep the generated C source\n\
@@ -807,19 +817,102 @@ enum BuildMode {
     Fused,
 }
 
+fn runtime_app_name(path: &Path, project_root: Option<&Path>) -> String {
+    if let Some(root) = project_root {
+        if let Ok(manifest) = ecosystem::load_manifest(root) {
+            let name = manifest.package.name.trim();
+            if !name.is_empty()
+                && name != "."
+                && name != ".."
+                && name
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+            {
+                return name.to_string();
+            }
+        }
+    }
+    morrow_native::output_name(path)
+}
+
+fn fused_target_output_path(
+    output: &Option<PathBuf>,
+    target: &runtime::RuntimeTarget,
+    multiple: bool,
+    app_name: &str,
+) -> PathBuf {
+    let executable = format!("{app_name}{}", runtime::executable_suffix(target));
+    if multiple {
+        output
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("dist"))
+            .join(target.id)
+            .join(executable)
+    } else if let Some(path) = output {
+        path.clone()
+    } else {
+        PathBuf::from("dist").join(target.id).join(executable)
+    }
+}
+
+fn resolve_c_library_runtime_targets(
+    names: &[String],
+) -> Result<Option<Vec<&'static runtime::RuntimeTarget>>, String> {
+    let uses_runtime_target = names
+        .iter()
+        .any(|name| name == "all" || runtime::resolve_runtime_target(name).is_some());
+    if !uses_runtime_target {
+        return Ok(None);
+    }
+    let mixed: Vec<&str> = names
+        .iter()
+        .filter(|name| name.as_str() != "all" && runtime::resolve_runtime_target(name).is_none())
+        .map(String::as_str)
+        .collect();
+    if !mixed.is_empty() {
+        return Err(format!(
+            "`--target` mixes MorrowVM runtime targets with unsupported or native targets ({}); use runtime targets such as linux-x86_64, or one native target from `morrow target list`",
+            mixed
+                .iter()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    runtime::expand_runtime_targets(names).map(Some)
+}
+
+fn foreign_c_library_error(
+    runtime_id: &str,
+    native_name: &str,
+    library_names: &[String],
+) -> String {
+    let detail = if library_names.is_empty() {
+        String::new()
+    } else {
+        format!(" (packaged: {})", library_names.join(", "))
+    };
+    format!(
+        "cannot cross-build C-library application for `{runtime_id}` ({native_name}){detail}: packaged C libraries are host-native and must not be linked into a foreign executable. Build on the target platform with target libraries, or use a pure-Morrow application with `morrow build --fused --target {runtime_id}`"
+    )
+}
+
 fn command_build(arguments: &[String]) -> ExitCode {
     let mut path: Option<String> = None;
     let mut output: Option<PathBuf> = None;
     let mut mode = BuildMode::Native;
     let mut optimize: Option<morrow_native::OptLevel> = None;
     let mut release = false;
-    let mut target_name = "host".to_string();
+    let mut target_names: Vec<String> = Vec::new();
     let mut cc: Option<String> = None;
     let mut emit_c: Option<PathBuf> = None;
     let mut asset_files: Vec<String> = Vec::new();
     let mut asset_directories: Vec<String> = Vec::new();
     let mut mode_explicit = false;
     let mut toolchain_flag: Option<String> = None;
+    let mut offline = false;
+    let mut no_download = false;
+    let mut runtime_tag: Option<String> = None;
 
     let mut index = 0;
     while index < arguments.len() {
@@ -869,7 +962,16 @@ fn command_build(arguments: &[String]) -> ExitCode {
                 let Some(value) = arguments.get(index) else {
                     return usage("morrow build: --target needs a target name");
                 };
-                target_name = value.clone();
+                target_names.push(value.clone());
+            }
+            "--offline" => offline = true,
+            "--no-download" => no_download = true,
+            "--runtime-tag" => {
+                index += 1;
+                let Some(value) = arguments.get(index) else {
+                    return usage("morrow build: --runtime-tag needs a release tag such as v0.6.0");
+                };
+                runtime_tag = Some(value.clone());
             }
             "--toolchain" => {
                 index += 1;
@@ -927,6 +1029,61 @@ fn command_build(arguments: &[String]) -> ExitCode {
         }
         index += 1;
     }
+
+    if mode == BuildMode::Native && target_names.len() > 1 {
+        return usage(
+            "morrow build: native builds accept one --target; use `morrow build --fused --target NAME` for multiple MorrowVM targets",
+        );
+    }
+    if mode == BuildMode::Fused
+        && target_names.len() > 1
+        && target_names.iter().any(|target| target == "host")
+    {
+        return usage(
+            "morrow build: `host` cannot be combined with other --fused targets; use runtime target names or `--target all`",
+        );
+    }
+    if mode == BuildMode::Bytecode && target_names.iter().any(|target| target != "host") {
+        eprintln!("morrow build: bytecode is target independent; drop --target");
+        return ExitCode::from(2);
+    }
+    // Validate fused target lists before reading, checking or compiling source.
+    // Native target names stay valid for the C-library native fallback; unknown
+    // names and mixed lists are rejected here instead of after compilation.
+    if mode == BuildMode::Fused && !target_names.is_empty() {
+        let legacy_host_only = target_names.len() == 1 && target_names[0] == "host";
+        if !legacy_host_only {
+            let any_runtime = target_names
+                .iter()
+                .any(|name| name == "all" || runtime::resolve_runtime_target(name).is_some());
+            let all_runtime_or_all = target_names
+                .iter()
+                .all(|name| name == "all" || runtime::resolve_runtime_target(name).is_some());
+            if all_runtime_or_all {
+                if let Err(error) = runtime::expand_runtime_targets(&target_names) {
+                    eprintln!("morrow build: {error}");
+                    return ExitCode::from(2);
+                }
+            } else if any_runtime {
+                if let Err(error) = resolve_c_library_runtime_targets(&target_names) {
+                    eprintln!("morrow build: {error}");
+                    return ExitCode::from(2);
+                }
+            } else if target_names
+                .iter()
+                .any(|name| morrow_native::resolve(name).is_none())
+            {
+                if let Err(error) = runtime::expand_runtime_targets(&target_names) {
+                    eprintln!("morrow build: {error}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
+    }
+    let target_name = target_names
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "host".to_string());
 
     let optimize = optimize.unwrap_or(if release {
         morrow_native::OptLevel::O2
@@ -1051,8 +1208,13 @@ fn command_build(arguments: &[String]) -> ExitCode {
     }
 
     let uses_native_library = loaded_modules.program_uses_native_library(&analysis.program);
-    let native_build = mode == BuildMode::Native || (mode == BuildMode::Fused && uses_native_library);
-    if native_build {
+
+    // A native build, or the legacy `--fused` C-library fallback with no
+    // explicit target, is a standalone native executable. It does not use the
+    // MorrowVM runtime.
+    if mode == BuildMode::Native
+        || (mode == BuildMode::Fused && uses_native_library && target_names.is_empty())
+    {
         let assets = match collect_native_assets(&asset_files, &asset_directories) {
             Ok(assets) => assets,
             Err(error) => {
@@ -1072,8 +1234,8 @@ fn command_build(arguments: &[String]) -> ExitCode {
             output: output.clone(),
             optimize,
             target,
-            cc,
-            emit_c,
+            cc: cc.clone(),
+            emit_c: emit_c.clone(),
             assets,
         };
         let (native_modules, libraries) = loaded_modules.native_modules();
@@ -1112,8 +1274,290 @@ fn command_build(arguments: &[String]) -> ExitCode {
         eprintln!("morrow build: --cc and --emit-c apply to native builds only");
         return ExitCode::from(2);
     }
-    if target_name != "host" {
-        eprintln!("morrow build: bytecode is target independent; drop --target");
+
+    // C-library applications never use the VM runtime. With explicit targets,
+    // map MorrowVM target names to the matching native target and compile with
+    // the native backend. Cross-target builds are refused when packaged
+    // libraries are host-native, and missing cross compilers are reported by
+    // the native backend instead of falling back to the host compiler.
+    if mode == BuildMode::Fused && uses_native_library && !target_names.is_empty() {
+        let assets = match collect_native_assets(&asset_files, &asset_directories) {
+            Ok(assets) => assets,
+            Err(error) => {
+                eprintln!("morrow build: {error}");
+                return ExitCode::from(1);
+            }
+        };
+        let (native_modules, libraries) = loaded_modules.native_modules();
+        let library_names: Vec<String> = loaded_modules
+            .native
+            .iter()
+            .filter(|dep| {
+                dep.library
+                    .as_ref()
+                    .is_some_and(|library| !library.libraries.is_empty())
+            })
+            .filter_map(|dep| dep.names.first().cloned())
+            .collect();
+        let has_packaged_libraries = !library_names.is_empty();
+        let runtime_targets = match resolve_c_library_runtime_targets(&target_names) {
+            Ok(targets) => targets,
+            Err(error) => {
+                eprintln!("morrow build: {error}");
+                return ExitCode::from(2);
+            }
+        };
+        if let Some(selected) = runtime_targets {
+            if emit_c.is_some() && selected.len() > 1 {
+                return usage("morrow build: --emit-c needs one target");
+            }
+            let multiple = selected.len() > 1;
+            let app_name = runtime_app_name(Path::new(&path), project.as_deref());
+            let mut failures = 0usize;
+            for runtime_target in &selected {
+                let native_name = runtime::native_target_for_runtime(runtime_target.id)
+                    .expect("every runtime target has a native target mapping");
+                let Some(native_target) = morrow_native::resolve(native_name) else {
+                    eprintln!(
+                        "morrow build: target {}: native target `{native_name}` is unknown",
+                        runtime_target.id
+                    );
+                    failures += 1;
+                    continue;
+                };
+                if !morrow_native::target::is_host(&native_target) && has_packaged_libraries {
+                    eprintln!(
+                        "morrow build: target {}: {}",
+                        runtime_target.id,
+                        foreign_c_library_error(
+                            runtime_target.id,
+                            &native_target.name,
+                            &library_names
+                        )
+                    );
+                    failures += 1;
+                    continue;
+                }
+                let executable =
+                    format!("{app_name}{}", runtime::executable_suffix(runtime_target));
+                let output_path = if multiple {
+                    output
+                        .clone()
+                        .unwrap_or_else(|| PathBuf::from("dist"))
+                        .join(runtime_target.id)
+                        .join(executable)
+                } else if let Some(path) = &output {
+                    path.clone()
+                } else {
+                    PathBuf::from("dist")
+                        .join(runtime_target.id)
+                        .join(executable)
+                };
+                let options = morrow_native::BuildOptions {
+                    output: output_path.clone(),
+                    optimize,
+                    target: native_target.clone(),
+                    cc: cc.clone(),
+                    emit_c: emit_c.clone(),
+                    assets: assets.clone(),
+                };
+                match morrow_native::build_with_modules(
+                    &analysis.program,
+                    &analysis.types,
+                    &options,
+                    &native_modules,
+                    &libraries,
+                ) {
+                    Ok(report) => {
+                        println!(
+                            "built native executable `{}` ({}, {}) with {} (C-library application: standalone native executable, not VM-fused)",
+                            report.output.display(),
+                            options.target.name,
+                            optimize.flag(),
+                            report.compiler
+                        );
+                        if let Some(c_source) = &report.c_source {
+                            println!("kept C source at `{}`", c_source.display());
+                        }
+                    }
+                    Err(morrow_native::NativeError::Diagnostics(diagnostics)) => {
+                        eprint!("{}", render_all(&path, &source, &diagnostics));
+                        eprintln!(
+                            "morrow build: target {}: native backend refused the program",
+                            runtime_target.id
+                        );
+                        failures += 1;
+                    }
+                    Err(error) => {
+                        eprintln!("morrow build: target {}: {error}", runtime_target.id);
+                        failures += 1;
+                    }
+                }
+            }
+            if failures > 0 {
+                eprintln!(
+                    "morrow build: {failures} of {} targets failed",
+                    selected.len()
+                );
+                return ExitCode::from(1);
+            }
+            return ExitCode::SUCCESS;
+        }
+        if target_names.len() > 1 {
+            return usage("morrow build: C-library native builds accept one native target; use MorrowVM target names such as linux-x86_64 or windows-x86_64 for a multi-target C-library attempt");
+        }
+        let Some(native_target) = morrow_native::resolve(&target_name) else {
+            eprintln!(
+                "morrow build: unknown target `{target_name}`; run `morrow target list` for native targets or use a MorrowVM runtime target such as linux-x86_64"
+            );
+            return ExitCode::from(2);
+        };
+        if !morrow_native::target::is_host(&native_target) && has_packaged_libraries {
+            let runtime_id = runtime::runtime_targets()
+                .iter()
+                .find(|target| {
+                    runtime::native_target_for_runtime(target.id) == Some(native_target.name)
+                })
+                .map(|target| target.id)
+                .unwrap_or(native_target.name);
+            eprintln!(
+                "morrow build: {}",
+                foreign_c_library_error(runtime_id, &native_target.name, &library_names)
+            );
+            return ExitCode::from(1);
+        }
+        let output = output.unwrap_or_else(|| {
+            let stem = morrow_native::output_name(Path::new(&path));
+            PathBuf::from(stem)
+        });
+        let options = morrow_native::BuildOptions {
+            output: output.clone(),
+            optimize,
+            target: native_target,
+            cc: cc.clone(),
+            emit_c: emit_c.clone(),
+            assets,
+        };
+        return match morrow_native::build_with_modules(
+            &analysis.program,
+            &analysis.types,
+            &options,
+            &native_modules,
+            &libraries,
+        ) {
+            Ok(report) => {
+                println!(
+                    "built native executable `{}` ({}, {}) with {} (C-library application: standalone native executable, not VM-fused)",
+                    report.output.display(),
+                    options.target.name,
+                    optimize.flag(),
+                    report.compiler
+                );
+                if let Some(c_source) = &report.c_source {
+                    println!("kept C source at `{}`", c_source.display());
+                }
+                ExitCode::SUCCESS
+            }
+            Err(morrow_native::NativeError::Diagnostics(diagnostics)) => {
+                eprint!("{}", render_all(&path, &source, &diagnostics));
+                ExitCode::from(1)
+            }
+            Err(error) => {
+                eprintln!("morrow build: {error}");
+                ExitCode::from(1)
+            }
+        };
+    }
+
+    let legacy_host_fused =
+        target_names.is_empty() || (target_names.len() == 1 && target_names[0] == "host");
+    if mode == BuildMode::Fused && !legacy_host_fused {
+        // Validate every requested target before compiling or downloading.
+        let selected = match runtime::expand_runtime_targets(&target_names) {
+            Ok(targets) => targets,
+            Err(error) => {
+                eprintln!("morrow build: {error}");
+                return ExitCode::from(2);
+            }
+        };
+        let assets = match collect_assets(&asset_files, &asset_directories) {
+            Ok(assets) => assets,
+            Err(error) => {
+                eprintln!("morrow build: {error}");
+                return ExitCode::from(1);
+            }
+        };
+        let payload = match bytecode_image_with_modules(
+            &path,
+            source.len(),
+            &analysis.program,
+            &analysis.types,
+            &analysis.conversions,
+            assets,
+            loaded_modules.bytecode_modules(),
+        ) {
+            Ok(payload) => payload,
+            Err(error) => {
+                eprintln!("morrow build: {error}");
+                return ExitCode::from(1);
+            }
+        };
+        let cache_root = registry::cache_root().join("runtimes");
+        let options = runtime::RuntimeOptions::from_env(
+            cache_root,
+            offline,
+            no_download,
+            runtime_tag.as_deref(),
+        );
+        let mut manager = runtime::RuntimeManager::new(options);
+        let app_name = runtime_app_name(Path::new(&path), project.as_deref());
+        let multiple = selected.len() > 1;
+        let mut failures = 0usize;
+        for target in &selected {
+            let output_path = fused_target_output_path(&output, target, multiple, &app_name);
+            let result = (|| -> Result<usize, String> {
+                let runtime_path = manager.executable_for(target)?;
+                let bytes = fuse_runtime_executable(&runtime_path, target.id, &payload)?;
+                if let Some(parent) = output_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent).map_err(|error| {
+                            format!("cannot create `{}`: {error}", parent.display())
+                        })?;
+                    }
+                }
+                write_executable(&output_path, &bytes)?;
+                Ok(bytes.len())
+            })();
+            match result {
+                Ok(total_size) => {
+                    println!(
+                        "built fused executable for {} `{}` ({} total, prebuilt MorrowVM runtime + {} MPK payload, format {}.{})",
+                        target.id,
+                        output_path.display(),
+                        human_size(total_size),
+                        human_size(payload.len()),
+                        morrow_bytecode::FORMAT_MAJOR,
+                        morrow_bytecode::FORMAT_MINOR
+                    );
+                }
+                Err(error) => {
+                    eprintln!("morrow build: target {}: {error}", target.id);
+                    failures += 1;
+                }
+            }
+        }
+        if failures > 0 {
+            eprintln!(
+                "morrow build: {failures} of {} targets failed",
+                selected.len()
+            );
+            return ExitCode::from(1);
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    if mode == BuildMode::Bytecode && uses_native_library {
+        eprintln!("morrow build: bytecode images cannot call C functions through `use`; build a native executable with `morrow build` or use `morrow run`.");
         return ExitCode::from(2);
     }
     let assets = match collect_assets(&asset_files, &asset_directories) {
@@ -1123,10 +1567,6 @@ fn command_build(arguments: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    if uses_native_library {
-        eprintln!("morrow build: bytecode images cannot call C functions through `use`; build a native executable with `morrow build` or use `morrow run`.");
-        return ExitCode::from(2);
-    }
     let payload = match bytecode_image_with_modules(
         &path,
         source.len(),
@@ -1266,6 +1706,7 @@ fn command_target(arguments: &[String]) -> ExitCode {
     match arguments.first().map(String::as_str) {
         None | Some("list") => {
             print!("{}", morrow_native::target::describe());
+            print!("{}", runtime::describe_runtime_targets());
             ExitCode::SUCCESS
         }
         Some("show") => {
@@ -1273,20 +1714,33 @@ fn command_target(arguments: &[String]) -> ExitCode {
                 eprintln!("morrow target show: need a target name");
                 return ExitCode::from(2);
             };
-            let Some(target) = morrow_native::resolve(name) else {
-                eprintln!("morrow target show: unknown target `{name}`");
+            if let Some(target) = morrow_native::resolve(name) {
+                println!("target:     {}", target.name);
+                println!("triple:     {}", target.triple);
+                println!("arch:       {}", target.architecture);
+                println!("os:         {}", target.os);
+                println!("note:       {}", target.note);
+                println!("compiler:   {}", target.cc_env());
+                match morrow_native::find_compiler(&target, None) {
+                    Some(compiler) => println!("available:  {}", compiler.description),
+                    None => println!("available:  no (install a cross compiler or pass --cc)"),
+                }
+                return ExitCode::SUCCESS;
+            }
+            let Some(target) = runtime::resolve_runtime_target(name) else {
+                eprintln!("morrow target show: unknown target `{name}`; use `morrow target list`");
                 return ExitCode::from(2);
             };
-            println!("target:     {}", target.name);
-            println!("triple:     {}", target.triple);
-            println!("arch:       {}", target.architecture);
-            println!("os:         {}", target.os);
-            println!("note:       {}", target.note);
-            println!("compiler:   {}", target.cc_env());
-            match morrow_native::find_compiler(&target, None) {
-                Some(compiler) => println!("available:  {}", compiler.description),
-                None => println!("available:  no (install a cross compiler or pass --cc)"),
-            }
+            println!("target:     {}", target.id);
+            println!("kind:       MorrowVM runtime target");
+            println!("os:         {}", target.platform);
+            println!("arch:       {}", target.arch);
+            println!("archive:    {}", target.archive);
+            println!("executable: {}", target.executable);
+            println!(
+                "native:     {}",
+                runtime::native_target_for_runtime(target.id).unwrap_or("none")
+            );
             ExitCode::SUCCESS
         }
         Some(other) => {

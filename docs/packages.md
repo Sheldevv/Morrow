@@ -132,9 +132,12 @@ explicit message until FFI exists.
 
 Native `morrow build` links library imports, including C libraries. Bytecode
 builds reject C-library imports with an explicit message. Fused builds for
-C-library programs use the native standalone executable. Transitive
-dependencies are not loaded, and git dependencies must be installed into the
-cache first.
+C-library programs use the native standalone executable (`--fused` without
+explicit targets, or an explicit host runtime target marked not VM-fused);
+foreign `--fused --target` builds refuse host-native packaged libraries.
+Pure-Morrow `--fused --target NAME`/`--target all` builds fuse with prebuilt
+MorrowVM runtimes. Transitive dependencies are not loaded, and git
+dependencies must be installed into the cache first.
 
 ## Package names and official shorthand
 

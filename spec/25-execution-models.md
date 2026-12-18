@@ -221,6 +221,57 @@ appended.
 Startup cost is the host's process start plus one footer check; the entire
 executable is not read unless a payload is present.
 
+### Prebuilt runtimes and multi-target fused builds
+
+`morrow build --fused --target NAME [FILE]` builds the same fused executable
+from a prebuilt MorrowVM runtime instead of the running compiler. `NAME` is a
+support target ID from the table below; `--target` is repeatable and
+`--target all` selects all five official targets. The source compiles once to
+an MPK bytecode image, and each target receives that image fused with the
+matching runtime.
+
+| Target ID | Runtime archive | Executable |
+|---|---|---|
+| `linux-x86_64` | `morrowvm-linux-x86_64.tar.gz` | `morrowvm` |
+| `linux-aarch64` | `morrowvm-linux-aarch64.tar.gz` | `morrowvm` |
+| `macos-x86_64` | `morrowvm-macos-x86_64.tar.gz` | `morrowvm` |
+| `macos-aarch64` | `morrowvm-macos-aarch64.tar.gz` | `morrowvm` |
+| `windows-x86_64` | `morrowvm-windows-x86_64.zip` | `morrowvm.exe` |
+
+**X-18.** All requested targets MUST be parsed and validated before source
+loading, bytecode compilation or network access. Unknown targets and mixed
+runtime/native target lists MUST fail with a usage error. A failed target MUST
+report the target and error while other requested targets continue; the
+command exits 1 when any target fails.
+
+**X-19.** A targeted build MUST obtain the exact `morrowvm-*` asset for each
+selected target from release metadata (default tag `v<compiler version>`),
+verify its SHA-256 against release `SHA256SUMS`, `release-metadata.json` or
+asset `digest` metadata when published, and cache only fully validated archives
+and extracted trees atomically under `<cache>/runtimes/<tag>/<target>/`. A
+checksum or archive failure MUST NOT leave a valid cache entry. Offline and
+no-download modes MUST use only valid cached runtimes. Extraction MUST reject
+absolute paths, `..` traversal, links, unsupported entry types, bad
+checksums/CRC values and excessive size or entry counts.
+
+**X-20.** A runtime MUST contain the `MORROW-FUSE-IDLE` marker. Fusing MUST
+validate that the MPK payload decodes, reject an already-fused runtime, rewrite
+the marker to `MORROW-FUSE-HOST` in the output copy, and MUST NOT execute a
+runtime during packaging. Only a host-target runtime may be stripped before the
+payload is appended; a foreign runtime MUST NOT be stripped or substituted with
+a host runtime. The resulting binary uses the same footer format as X-11
+through X-14 and is published as `dist/<target>/<app>[.exe]` by default, or
+`<output-root>/<target>/<app>[.exe]` for multiple targets with `-o DIR`.
+
+**X-21.** Pure-Morrow targeted fusion MUST NOT invoke a C compiler. An
+application that imports a packaged C library is a native build: `--fused`
+without explicit targets keeps the legacy native standalone fallback; with
+explicit runtime targets, a host target maps to the native backend and reports
+that the output is not VM-fused, while a foreign target with host-native
+packaged libraries MUST be refused with an actionable error and MUST NOT link
+host libraries or silently build for the host. Missing cross compilers MUST be
+reported as native backend errors.
+
 ## 25.7 Conformance
 
 **X-15.** Shared-core programs MUST produce byte-identical stdout under the
@@ -268,9 +319,15 @@ morrow target list
 morrow build --bytecode app.morrow -o app.mbc
 morrow vm app.mbc one two
 
-# 4. Fused
+# 4. Fused (legacy compiler host)
 morrow build --fused app.morrow --assets assets -o app
 ./app one two
+
+# 5. Multi-target fused with prebuilt MorrowVM runtimes
+morrow build --fused --target linux-x86_64 app.morrow
+morrow build --fused --target linux-x86_64 --target windows-x86_64 app.morrow -o dist
+morrow build --fused --target all app.morrow
+morrow target list
 ```
 
 Exit codes: `0` success, `1` compile/runtime failure, `2` usage error, `101` an

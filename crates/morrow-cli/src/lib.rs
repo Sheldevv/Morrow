@@ -11,6 +11,8 @@ use morrow_interpreter::{run, run_tests, RunResult, RuntimeModule, TestOutcome};
 use morrow_semantics::{CheckConfig, ModuleApi, ResolvedImports, Ty};
 use morrow_syntax::{parse_program, LeniencyConfig, Program};
 
+pub mod runtime;
+
 pub struct RelatedFileDiagnostics {
     pub path: String,
     pub source: String,
@@ -401,6 +403,47 @@ pub fn fuse_executable(host: &Path, payload: &[u8]) -> Result<Vec<u8>, String> {
     Ok(morrow_bytecode::fuse(&image, payload))
 }
 
+/// Fuse a validated bytecode payload with a prebuilt MorrowVM runtime.
+///
+/// Foreign runtime executables are never executed and never passed to the
+/// host `strip`: only the host target's runtime may be stripped before the
+/// payload is appended. The cached runtime itself is not modified.
+pub fn fuse_runtime_executable(
+    runtime: &Path,
+    target_id: &str,
+    payload: &[u8],
+) -> Result<Vec<u8>, String> {
+    morrow_bytecode::decode(payload)
+        .map_err(|error| format!("bytecode image is not compatible with MorrowVM: {error}"))?;
+    let image = std::fs::read(runtime)
+        .map_err(|error| format!("cannot read runtime `{}`: {error}", runtime.display()))?;
+    if embedded_payload(&image).is_some() {
+        return Err(format!(
+            "runtime `{}` already contains a fused payload",
+            runtime.display()
+        ));
+    }
+    if find_bytes(&image, &runtime::FUSED_HOST_IDLE).is_none() {
+        return Err(format!(
+            "runtime `{}` cannot host fused applications: missing the MorrowVM fused-host marker; use a v0.6.0 or newer runtime",
+            runtime.display()
+        ));
+    }
+    let mut image = if runtime::is_host_runtime_target(target_id) {
+        strip_debug_info(&image).unwrap_or(image)
+    } else {
+        image
+    };
+    if find_bytes(&image, &runtime::FUSED_HOST_IDLE).is_none() {
+        return Err(format!(
+            "runtime `{}` lost its fused-host marker while being stripped; refusing to build an unusable executable",
+            runtime.display()
+        ));
+    }
+    mark_fused_host(&mut image);
+    Ok(morrow_bytecode::fuse(&image, payload))
+}
+
 /// Remove debug information and symbols with the platform's `strip`. Best
 /// effort: when the tool is missing or declines, the host is used unchanged.
 fn strip_debug_info(image: &[u8]) -> Option<Vec<u8>> {
@@ -526,11 +569,7 @@ pub fn collect_native_assets(
     Ok(assets)
 }
 
-fn native_asset_name(
-    path: &Path,
-    current: &Path,
-    inner: Option<&Path>,
-) -> Result<String, String> {
+fn native_asset_name(path: &Path, current: &Path, inner: Option<&Path>) -> Result<String, String> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -560,7 +599,9 @@ fn native_asset_name(
     let name = relative.trim_start_matches("./").to_string();
     if name.is_empty()
         || name.starts_with('/')
-        || name.split('/').any(|part| part.is_empty() || part == ".." || part == ".")
+        || name
+            .split('/')
+            .any(|part| part.is_empty() || part == ".." || part == ".")
     {
         return Err(format!(
             "asset path `{}` is not a safe relative name",

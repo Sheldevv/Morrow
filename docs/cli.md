@@ -15,14 +15,17 @@ morrow check [FILE]                # parse and type-check only
 morrow test [FILE]                 # run every @test function
 morrow build [FILE] [options]      # native executable (default)
 morrow build --bytecode [FILE]     # portable .mbc image
-morrow build --fused [FILE]        # one self-contained executable
+morrow build --fused [FILE]        # legacy host-fused executable
+morrow build --fused --target linux-x86_64 [FILE]   # prebuilt MorrowVM runtime
+morrow build --fused --target linux-x86_64 --target windows-x86_64 [FILE]
+morrow build --fused --target all [FILE]            # all five runtime targets
 morrow vm FILE|PKG [ARGS...]       # run an image or a package
-morrow clean                       # report that there is no build cache
+morrow clean                       # report output and runtime cache paths
 morrow doc [FILE] [--json]         # print the public API or a .mh header
 morrow doc --from-header FILE      # render a header without source
 morrow audit [FILE]                # list capabilities and unsafe blocks
-morrow target list                 # native targets and compilers
-morrow target show NAME            # details for one target
+morrow target list                 # native and MorrowVM targets, archives, compilers
+morrow target show NAME            # details for one native or runtime target
 morrow version                     # print the version
 morrow lsp                         # language server on stdin/stdout
 ```
@@ -73,20 +76,24 @@ Native `morrow build` compiles imported library modules and links packaged C
 libraries (headers and the library for the target platform). Bytecode builds
 embed pure-Morrow library modules; they refuse modules that bind C functions,
 because the VM cannot call C. For a C-library program, `morrow build --fused`
-builds a standalone native executable with the same sources and assets. When a
-program imports a C library, `morrow run` builds a native executable in a
-temporary folder, runs it and removes the folder. `morrow run --native` and
-`morrow run --bytecode` force a mode; `--release`, `--opt`, `--cc` and
-`--target` customize the temporary native build. See [libraries.md](libraries.md).
+without explicit targets builds a standalone native executable with the same
+sources and assets. When a program imports a C library, `morrow run` builds a
+native executable in a temporary folder, runs it and removes the folder.
+`morrow run --native` and `morrow run --bytecode` force a mode; `--release`,
+`--opt`, `--cc` and `--target` customize the temporary native build. See
+[libraries.md](libraries.md).
 
 ## Build options
 
 | Option | Meaning |
 |---|---|
-| `-o, --output PATH` | write the artifact here |
+| `-o, --output PATH` | write the artifact here; with multiple fused targets, the output root directory |
 | `--release` | same as `-O2` |
 | `-O0 -O1 -O2 -O3 -Os -Oz` | optimisation level (default `-O0`) |
-| `--target NAME` | native target from `morrow target list` |
+| `--target NAME` | native target from `morrow target list`; with `--fused`, repeatable MorrowVM target (`linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64`, `windows-x86_64`, `all`, or legacy `host`) |
+| `--runtime-tag TAG` | MorrowVM release tag to download (default `v0.6.0`; env `MORROW_RUNTIME_TAG`) |
+| `--offline` | build with cached MorrowVM runtimes only; never use the network |
+| `--no-download` | do not download missing MorrowVM runtimes |
 | `--toolchain NAME[@VERSION]` | use an installed toolchain for this build or run |
 | `--cc PATH` | C compiler for the native backend |
 | `--emit-c PATH` | keep the generated C source |
@@ -95,14 +102,118 @@ temporary folder, runs it and removes the folder. `morrow run --native` and
 
 Native builds embed assets and extract them to a temporary folder at startup,
 so the executable does not need the asset folder beside it. Bytecode images
-expose assets through the `Assets` capability. Bytecode is target independent,
-so `--target` and `--cc` apply to native builds only. A native build needs a C11
-compiler. It writes nothing when it refuses a construct with `N001`.
+expose assets through the `Assets` capability. `--release` and `-O*` select the
+C compiler optimisation level for native builds and the C-library native
+fallback; pure bytecode and VM-fused images are not optimised by those flags.
+Bytecode is target independent, so `--target` and `--cc` apply to native or
+fused builds as described below. A native build needs a C11 compiler. It writes
+nothing when it refuses a construct with `N001`.
 
 `--toolchain` on `morrow build` applies to native builds and calls the
 toolchain's compiler. On `morrow run` it calls the toolchain's VM with a
 temporary `.mbc` image. Without the flag, a `[toolchain] use` pin in
 `morrow.toml` is used if present and granted.
+
+## Prebuilt MorrowVM targets and fused builds
+
+For a pure-Morrow application, `morrow build --fused --target NAME` uses the
+pipeline `source -> MPK bytecode image -> prebuilt target MorrowVM runtime ->
+fused standalone executable`. The compiler:
+
+1. Parses and validates every requested target before reading or compiling the
+   source. Unknown targets and mixed runtime/native target lists exit with code
+   2. It compiles the MPK image once for the whole invocation.
+3. It obtains the matching `morrowvm-*` runtime for each target (from valid
+   cache or by download), then appends the MPK payload with the standard
+   `MORROW-FUSED-1\0\0` footer and rewrites the runtime's `MORROW-FUSE-IDLE`
+   marker to `MORROW-FUSE-HOST`.
+4. It writes one executable per target and reports each success or failure.
+   When one target fails, the remaining targets still run and the command exits
+   1 after printing `<n> of <total> targets failed`.
+
+Supported runtime targets:
+
+| Target ID | Runtime archive | Format | Executable |
+|---|---|---|---|
+| `linux-x86_64` | `morrowvm-linux-x86_64.tar.gz` | tar.gz | `morrowvm` |
+| `linux-aarch64` | `morrowvm-linux-aarch64.tar.gz` | tar.gz | `morrowvm` |
+| `macos-x86_64` | `morrowvm-macos-x86_64.tar.gz` | tar.gz | `morrowvm` |
+| `macos-aarch64` | `morrowvm-macos-aarch64.tar.gz` | tar.gz | `morrowvm` |
+| `windows-x86_64` | `morrowvm-windows-x86_64.zip` | zip | `morrowvm.exe` |
+
+`--target all` expands to these five targets in order; duplicate targets are
+removed. `--target host` without other targets keeps the legacy host-compiler
+fusion path. Runtime assets must be fused-capable (v0.6.0 or newer, containing
+`MORROW-FUSE-IDLE`); archives without the marker are rejected.
+
+### Output layout and naming
+
+- A single explicit target with `-o FILE` writes exactly `FILE`.
+- A single explicit target without `-o` writes
+  `dist/<target>/<app>[.exe]` relative to the current directory.
+- Multiple targets or `--target all` treat `-o DIR` as the output root and
+  default to `dist`; each executable is `<root>/<target>/<app>[.exe]`.
+- `<app>` is the manifest package name when the source belongs to a project
+  with a valid package name, otherwise the source file stem. Windows targets
+  add `.exe`.
+- Legacy `--fused` with no target (or `--target host`) keeps its existing
+  behavior: output next to the source or at `-o`.
+
+### Runtime download, checksums and cache
+
+The default release tag is `v<compiler version>` (for this release `v0.6.0`).
+`--runtime-tag TAG` or `MORROW_RUNTIME_TAG` selects another tag. The compiler
+reads GitHub release metadata at
+`<MORROW_RELEASE_API_BASE>/repos/Sheldevv/Morrow/releases/tags/<tag>` (default
+`https://api.github.com`), looks only for the exact `morrowvm-*` archive name,
+and uses asset download metadata. If the GitHub API is unavailable or rate
+limited, it falls back to the release's `release-metadata.json` asset.
+`MORROW_RUNTIME_METADATA` can point to a local release metadata JSON file for
+mirrors and tests.
+
+SHA-256 verification uses, in order: the asset's `digest` metadata
+(`sha256:<hex>`), or the release `SHA256SUMS` asset, or checksums in
+`release-metadata.json`. A hash mismatch, missing listed checksum, size
+mismatch, missing asset, HTTP error or unsupported download URL fails the
+target with a clear error and leaves no valid cache entry. If the release
+publishes no checksum metadata at all, the build prints a warning and relies on
+safe extraction and runtime validation. Automatic downloads can be disabled
+with `--no-download` or `MORROW_NO_DOWNLOAD`; offline builds (`--offline` or
+`MORROW_OFFLINE`) use only valid cached runtimes.
+
+The cache is stored under `<cache>/runtimes/<tag>/<target>/` (the user cache
+is `<MORROW_HOME>/cache` when `MORROW_HOME` is set). Each valid entry is
+`<archive-sha256>/archive/<archive>`, `<archive-sha256>/tree/...` and
+`<archive-sha256>/meta.json`, pointed to by an atomic `current.json` written
+from a temporary file. Downloads are staged as `.part` files and extracted in a
+`.staging-*` directory; interrupted or failed operations clean up and never
+become a valid entry. Reused entries are checked against the recorded archive,
+executable and archive SHA-256 values and the fused-host marker. Extraction
+accepts only regular files and directories, rejects absolute paths, `..`
+traversal, symlinks, hard links, unsupported tar entry types, bad checksums or
+CRC values, oversized entries/archives and too many entries. Runtime
+executables are never run during packaging; only a host-target runtime may be
+passed to the host `strip` tool before the payload is appended.
+
+### C-library applications and explicit targets
+
+`use` of a packaged C library makes the application a native C-library build,
+not a VM bytecode image. `morrow build --fused` without explicit targets keeps
+that legacy native standalone fallback. With explicit runtime targets:
+
+- A target matching the host platform maps to the matching native target and
+  builds natively. The output is a native executable, not VM-fused, and the
+  build message says so.
+- A foreign target is refused when any packaged native library would be linked
+  (`packaged C libraries are host-native and must not be linked into a foreign
+executable`). The compiler never links host libraries into a foreign build and
+  never turns a foreign target request into a host build.
+- A host runtime target without required cross tools reports the native
+  backend's missing C compiler error (for example `no C compiler found for
+target ...`).
+
+Pure-Morrow `--fused --target` builds never invoke a C compiler, including
+when no compiler is installed on `PATH`.
 
 ## Project syntax settings
 
@@ -231,13 +342,24 @@ Installation copies files and never runs the plugin. See [plugins.md](plugins.md
 | `MORROW_TOOLCHAIN_HOME` | Extra toolchain directories (path list) |
 | `MORROW_TOOLCHAIN_ACTIVE` | Set for running toolchain components; prevents auto-selecting the pinned toolchain again |
 | `MORROW_CC_<TARGET>` | C compiler for a native target |
+| `MORROW_RUNTIME_TAG` | MorrowVM release tag for fused target builds when `--runtime-tag` is absent |
+| `MORROW_RELEASE_API_BASE` | GitHub-compatible release API base URL (default `https://api.github.com`) |
+| `MORROW_RUNTIME_METADATA` | Local release metadata JSON file instead of the API |
+| `MORROW_OFFLINE` | Truthy value behaves like `--offline` for runtime builds |
+| `MORROW_NO_DOWNLOAD` | Truthy value behaves like `--no-download` for runtime builds |
 | `MORROW_TOOLCHAIN`, `MORROW_TOOLCHAIN_VERSION`, `MORROW_TOOLCHAIN_KIND`, `MORROW_TOOLCHAIN_DIR`, `MORROW_TOOLCHAIN_COMPONENT`, `MORROW_PERMISSIONS` | Passed to toolchain components |
 
 ## Output and file locations
 
 - A native build writes the executable where `-o` says, or next to the source.
 - A bytecode build writes `<source>.mbc` unless `-o` is given.
-- A fused build writes an executable with the source name unless `-o` is given.
+- A legacy fused build writes an executable with the source name unless `-o` is given.
+- A single targeted fused build writes `-o FILE` if given, otherwise
+  `dist/<target>/<app>[.exe]`; multiple targets write
+  `<output-root>/<target>/<app>[.exe]` with output root `dist` unless `-o DIR`.
+- MorrowVM runtime caches live under `<cache>/runtimes/<tag>/<target>/`.
+- `morrow clean` does not delete output files or runtime caches; it reports
+  their locations.
 - `morrow package` writes `<name>-<version>.mpk` in the project directory unless
   `--out` says otherwise.
 - Installed dependencies go to `.morrow/packages/<name>.mpk`; the lockfile is

@@ -378,7 +378,9 @@ morrow build app.morrow -O2 -o app     # native executable
 morrow build --bytecode app.morrow -o app.mbc
 morrow vm app.mbc one two              # portable image in the VM
 morrow build --fused app.morrow --assets assets -o app
-morrow target list                     # targets and compilers on this machine
+morrow build --fused --target linux-x86_64 app.morrow
+morrow build --fused --target all app.morrow -o dist
+morrow target list                     # native and MorrowVM targets on this machine
 
 morrow package .                       # build <name>-<version>.mpk
 morrow inspect app.mpk --list --verify # validate and list entries
@@ -392,9 +394,17 @@ morrow wasm build                      # plugin command after permission grant
 `morrow build` exits 1 on a compile error or a native refusal (`N001`), 2 on a
 usage error, and 0 on success. A refused native build writes no output. A fused
 build embeds assets behind the same image format used by `--bytecode`; the
-`Assets` capability is read-only and cannot see the filesystem. A fused build
-reports the total size and the payload size, and removes the host's debug
-information before it appends the payload. Do not run `strip` or `upx` on a
-finished program: those tools rewrite the file from its sections and delete the
-payload, and the program then reports the missing payload and exits 1. See
-[25](25-execution-models.md) for the formats and limits.
+`Assets` capability is read-only and cannot see the filesystem. `--fused
+--target NAME` (repeatable) and `--target all` fuse the MPK image with prebuilt
+
+official `morrowvm-*` runtimes; pure-Morrow target builds need no C compiler,
+validate all targets before compiling source, report each target, and continue
+other targets after a failure. They verify release checksums, extract safely,
+cache under `<cache>/runtimes/<tag>/<target>/`, and support `--offline`,
+`--no-download` and `--runtime-tag`. Foreign runtimes are never executed or
+stripped. A fused build reports the total size and the payload size; host-target
+fusion removes host debug information before it appends the payload. Do not run
+`strip` or `upx` on a finished program: those tools rewrite the file from its
+sections and delete the payload, and the program then reports the missing
+payload and exits 1. See [25](25-execution-models.md) for the formats, target
+table and limits.

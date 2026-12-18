@@ -28,9 +28,12 @@ Check `[language] oop_mode` in `morrow.toml` and the diagnostic code:
 | `P0018`–`P0020` | Invalid import/glob/group/alias syntax. See [modules.md](modules.md) for accepted forms. |
 
 `morrow build` includes multi-file project sources in native, bytecode and
-fused builds. Bytecode builds still reject C-library imports; native builds
-link them, and fused builds for C-library programs use the native standalone
-executable.
+fused builds. Bytecode builds and VM-fused target builds reject C-library
+imports; native builds link them, and C-library `--fused` programs use the
+native standalone executable (with explicit foreign targets refused when host
+packaged libraries would be linked). Pure-Morrow `--fused --target NAME` and
+`--target all` builds use prebuilt MorrowVM runtimes and accept multiple
+targets.
 
 ## A native build fails with `N001`
 
@@ -52,10 +55,12 @@ The fused model runs the whole language. The refusal list is the exact one in
 
 ## A fused program reports "no Morrow payload"
 
-The message is:
+The message starts with `morrow:` for a compiler-hosted fused executable or
+`morrowvm:` for a prebuilt-runtime fused executable:
 
 ```text
 morrow: this executable has no Morrow payload. `strip`, `upx` or a copy that keeps only ELF sections removed it. Rebuild with `morrow build --fused`.
+morrowvm: this executable has no Morrow payload. `strip`, `upx` or a copy that keeps only executable sections removed it. Rebuild with `morrow build --fused --target TARGET`.
 ```
 
 A fused executable is the VM host with the program image appended. `strip` and
@@ -63,16 +68,61 @@ A fused executable is the VM host with the program image appended. `strip` and
 section, so they delete it. Rebuild the program and do not run those tools on
 it again.
 
-The build already removes the host's debug information before it appends the
-image, so the file is already small: about 7 MiB from a debug compiler and
-about 3 MiB from a release compiler. See
+The build removes the host's debug information before it appends the image,
+so legacy `--fused` outputs are smaller than the compiler binary; the build
+message reports the total size. Targeted builds use the published `morrowvm`
+runtime; if the runtime is the host target, the build may strip it before
+appending the payload. Foreign runtimes are never stripped or executed. See
 [spec/25](../spec/25-execution-models.md).
 
 ## A fused program reports "corrupt"
 
-The footer is intact but the payload does not match its length or checksum.
-The file was cut, edited or copied in a way that damaged the payload. Rebuild
-it.
+The footer is intact but the payload does not match its length, checksum or
+format (for example after truncation, editing or copying that cut the end).
+Rebuild it. For a targeted build, check the full error text for a bytecode
+compatibility failure and use the same or newer compiler and runtime release.
+
+## A target build says "unsupported MorrowVM target"
+
+`--target` for `--fused` accepts only the five published runtime targets:
+`linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64`,
+`windows-x86_64`, plus `all` and legacy `host`. Run `morrow target list` to see
+them with their archives. Targets are validated before source loading, so fix
+the target name before expecting compile diagnostics. Mixed lists of runtime
+and native target names are rejected; use runtime target names for a
+multi-target build. Windows AArch64 is not a published target.
+
+## A target build cannot obtain a MorrowVM runtime
+
+Runtime errors name the target and include the failed step:
+
+| Message or cause | Fix |
+|---|---|
+| `offline build: no valid cached MorrowVM runtime` | Run once with network access without `--offline`, or point `--runtime-tag` at a cached release. |
+| `automatic downloads are disabled` | Remove `--no-download` / `MORROW_NO_DOWNLOAD` or populate the cache first. |
+| `release ... was not found` or `has no runtime asset` | Check the tag (`--runtime-tag`), the release assets (`morrowvm-*`) and whether the target is published. |
+| `SHA-256 mismatch` or `checksum metadata does not list` | The download or `SHA256SUMS`/`release-metadata.json` is inconsistent; retry, verify the release, and check mirrors. No cache entry is kept. |
+| `invalid runtime archive` | The archive is corrupt, has an unsafe path/link, exceeds limits, or does not contain the target executable. |
+| `missing MORROW-FUSE-IDLE marker` | The runtime release is older than v0.6.0 or not a fused-capable `morrowvm`; use a newer runtime release. |
+| `cannot fetch release metadata` | Network failure, GitHub rate limit or blocked API; retry, set `MORROW_RUNTIME_METADATA`/`MORROW_RELEASE_API_BASE`, or use `--offline` with a populated cache. |
+
+The cache lives at `<cache>/runtimes/<tag>/<target>/` (`$MORROW_HOME/cache`
+when `MORROW_HOME` is set). `morrow clean` prints the path; deleting that
+directory removes cached runtimes. A shared mirror can use
+`MORROW_RUNTIME_METADATA=/path/to/release-metadata.json` with HTTP archive URLs.
+If a release publishes no checksum metadata at all, the build warns and still
+validates the archive by safe extraction, executable hash and marker.
+
+## A C-library build refuses a foreign target
+
+Packaged C libraries live under `native/<platform>/` and are host-native.
+`--fused --target` for a C-library application refuses foreign targets with
+`packaged C libraries are host-native and must not be linked into a foreign
+executable`; it never links host archives into a foreign binary and never
+silently builds for the host. Build on the target platform with target
+libraries, or use a pure-Morrow application for multi-target VM fusion. A host
+runtime target builds the native executable and reports that it is not
+VM-fused; a missing cross compiler is reported by the native backend.
 
 ## "completed with errors" in a package or doc command
 

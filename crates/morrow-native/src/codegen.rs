@@ -606,7 +606,9 @@ impl<'a> Codegen<'a> {
             return;
         }
         for (index, (_, bytes)) in self.assets.iter().enumerate() {
-            out.push_str(&format!("static const unsigned char m_asset_data_{index}[] = {{\n"));
+            out.push_str(&format!(
+                "static const unsigned char m_asset_data_{index}[] = {{\n"
+            ));
             for chunk in bytes.chunks(20) {
                 out.push_str("    ");
                 for byte in chunk {
@@ -619,7 +621,9 @@ impl<'a> Codegen<'a> {
             }
             out.push_str("};\n");
         }
-        out.push_str("typedef struct { const char *name; const unsigned char *data; size_t len; } MAsset;\n");
+        out.push_str(
+            "typedef struct { const char *name; const unsigned char *data; size_t len; } MAsset;\n",
+        );
         out.push_str("static const MAsset m_assets[] = {\n");
         for (index, (name, bytes)) in self.assets.iter().enumerate() {
             let literal = c_string_literal(name);
@@ -754,7 +758,11 @@ static void m_assets_prepare(void) {
                     if inner == CType::Text {
                         format!("m_text_eq(*({left}).value, *({right}).value)")
                     } else {
-                        self.eq_code(inner, &format!("*({left}).value"), &format!("*({right}).value"))
+                        self.eq_code(
+                            inner,
+                            &format!("*({left}).value"),
+                            &format!("*({right}).value"),
+                        )
                     }
                 )
             }
@@ -801,11 +809,19 @@ static void m_assets_prepare(void) {
             let fields = def.fields.clone();
             let checks = fields
                 .iter()
-                .map(|(name, ty)| self.eq_code(*ty, &format!("left.{name}"), &format!("right.{name}")))
+                .map(|(name, ty)| {
+                    self.eq_code(*ty, &format!("left.{name}"), &format!("right.{name}"))
+                })
                 .collect::<Vec<_>>()
                 .join(" && ");
-            let equality = if checks.is_empty() { "true".into() } else { checks.replace("!", "!") };
-            let equality = equality.replace("left.", "left.").replace("right.", "right.");
+            let equality = if checks.is_empty() {
+                "true".into()
+            } else {
+                checks.replace("!", "!")
+            };
+            let equality = equality
+                .replace("left.", "left.")
+                .replace("right.", "right.");
             out.push_str(&format!(
                 "static mlist_{c_name} m_list_{c_name}_empty(void) {{\n    mlist_{c_name} list;\n    list.len = 0;\n    list.cap = 0;\n    list.items = NULL;\n    return list;\n}}\n\n"
             ));
@@ -940,10 +956,9 @@ static void m_assets_prepare(void) {
             }
             Ty::Function(params, ret, errors) => {
                 if !errors.is_empty() {
-                    return Err(self.unsupported(
-                        "throwing function values in the native backend",
-                        span,
-                    ));
+                    return Err(
+                        self.unsupported("throwing function values in the native backend", span)
+                    );
                 }
                 let params = params
                     .iter()
@@ -1041,9 +1056,7 @@ static void m_assets_prepare(void) {
                             .params
                             .iter()
                             .rposition(|ty| *ty == CType::IntList)
-                            .map(|index| {
-                                format!("(p{index}.len ? (size_t)p{index}.items[0] : 0)")
-                            });
+                            .map(|index| format!("(p{index}.len ? (size_t)p{index}.items[0] : 0)"));
                         match count {
                             Some(count) => format!("m_ffi_text_list(mffi_result, {count})"),
                             None => "m_ffi_text_list_scan(mffi_result)".to_string(),
@@ -1092,9 +1105,7 @@ static void m_assets_prepare(void) {
             CType::IntList => {
                 let name = format!("mffi_t{temps}");
                 *temps += 1;
-                setup.push_str(&format!(
-                    "    int *{name} = m_ffi_int_list_to_c({expr});\n"
-                ));
+                setup.push_str(&format!("    int *{name} = m_ffi_int_list_to_c({expr});\n"));
                 cleanup.push(format!("    m_ffi_int_list_sync_free({name}, {expr});"));
                 name
             }
@@ -1124,12 +1135,7 @@ static void m_assets_prepare(void) {
         }
     }
 
-    fn struct_text_list_count(
-        &self,
-        expr: &str,
-        index: usize,
-        field_name: &str,
-    ) -> Option<String> {
+    fn struct_text_list_count(&self, expr: &str, index: usize, field_name: &str) -> Option<String> {
         let lower = field_name.to_ascii_lowercase();
         self.structs[index]
             .fields
@@ -1167,8 +1173,7 @@ static void m_assets_prepare(void) {
                     .map(|(name, field_ty)| {
                         if *field_ty == CType::TextList {
                             let field_expr = format!("({expr}).{}", c_field_name(name));
-                            let converted = match self.struct_text_list_count(expr, index, name)
-                            {
+                            let converted = match self.struct_text_list_count(expr, index, name) {
                                 Some(count) => {
                                     format!("m_ffi_text_list({field_expr}, (size_t)({count}))")
                                 }
@@ -1769,7 +1774,10 @@ static void m_assets_prepare(void) {
                 if inner == other {
                     Ok(format!("m_opt_{id}_unwrap({code})"))
                 } else {
-                    Err(self.unsupported("this option conversion in the native backend", Span::new(0, 0)))
+                    Err(self.unsupported(
+                        "this option conversion in the native backend",
+                        Span::new(0, 0),
+                    ))
                 }
             }
             (other, CType::Option(id)) => {
@@ -1777,10 +1785,16 @@ static void m_assets_prepare(void) {
                 if inner == other {
                     Ok(format!("m_opt_{id}_some({code})"))
                 } else {
-                    Err(self.unsupported("this option conversion in the native backend", Span::new(0, 0)))
+                    Err(self.unsupported(
+                        "this option conversion in the native backend",
+                        Span::new(0, 0),
+                    ))
                 }
             }
-            _ => Err(self.unsupported("this implicit conversion in the native backend", Span::new(0, 0))),
+            _ => Err(self.unsupported(
+                "this implicit conversion in the native backend",
+                Span::new(0, 0),
+            )),
         }
     }
 
@@ -1842,10 +1856,8 @@ static void m_assets_prepare(void) {
                 Some(value) => self.coerce_expr(value, global.ty)?,
                 None => self.default_code(global.ty)?,
             };
-            self.global_inits.push(format!(
-                "    {} = {};",
-                global.c_name, initial
-            ));
+            self.global_inits
+                .push(format!("    {} = {};", global.c_name, initial));
         }
         Ok(())
     }
@@ -1992,7 +2004,10 @@ static void m_assets_prepare(void) {
                     CType::Text => Ok(CType::TextList),
                     CType::Int => Ok(CType::IntList),
                     CType::Struct(index) => Ok(CType::StructList(index)),
-                    _ => Err(self.unsupported("this list element type in the native backend", ty.span)),
+                    _ => {
+                        Err(self
+                            .unsupported("this list element type in the native backend", ty.span))
+                    }
                 }
             }
             TypeKind::Option(inner) => {
@@ -2005,10 +2020,9 @@ static void m_assets_prepare(void) {
                 throws,
             } => {
                 if !throws.is_empty() {
-                    return Err(self.unsupported(
-                        "throwing function types in the native backend",
-                        ty.span,
-                    ));
+                    return Err(
+                        self.unsupported("throwing function types in the native backend", ty.span)
+                    );
                 }
                 let params = params
                     .iter()
@@ -2274,8 +2288,15 @@ static void m_assets_prepare(void) {
                 let (current, ty) = self.lvalue_code(place)?;
                 let value_code = match op {
                     AssignOp::Assign => self.coerce_expr(value, ty)?,
-                    AssignOp::Add | AssignOp::Sub | AssignOp::Mul | AssignOp::Div | AssignOp::Rem
-                        if matches!(ty, CType::Int | CType::Float | CType::Number | CType::Text) =>
+                    AssignOp::Add
+                    | AssignOp::Sub
+                    | AssignOp::Mul
+                    | AssignOp::Div
+                    | AssignOp::Rem
+                        if matches!(
+                            ty,
+                            CType::Int | CType::Float | CType::Number | CType::Text
+                        ) =>
                     {
                         self.coerce_expr(value, ty)?
                     }
@@ -2337,19 +2358,34 @@ static void m_assets_prepare(void) {
                         self.line(&format!("{} = ({} / {});", current, current, value_code));
                     }
                     AssignOp::Add if ty == CType::Number => {
-                        self.line(&format!("{} = m_num_add({}, {});", current, current, value_code));
+                        self.line(&format!(
+                            "{} = m_num_add({}, {});",
+                            current, current, value_code
+                        ));
                     }
                     AssignOp::Sub if ty == CType::Number => {
-                        self.line(&format!("{} = m_num_sub({}, {});", current, current, value_code));
+                        self.line(&format!(
+                            "{} = m_num_sub({}, {});",
+                            current, current, value_code
+                        ));
                     }
                     AssignOp::Mul if ty == CType::Number => {
-                        self.line(&format!("{} = m_num_mul({}, {});", current, current, value_code));
+                        self.line(&format!(
+                            "{} = m_num_mul({}, {});",
+                            current, current, value_code
+                        ));
                     }
                     AssignOp::Div if ty == CType::Number => {
-                        self.line(&format!("{} = m_num_div({}, {});", current, current, value_code));
+                        self.line(&format!(
+                            "{} = m_num_div({}, {});",
+                            current, current, value_code
+                        ));
                     }
                     AssignOp::Rem if ty == CType::Number => {
-                        self.line(&format!("{} = m_num_rem({}, {});", current, current, value_code));
+                        self.line(&format!(
+                            "{} = m_num_rem({}, {});",
+                            current, current, value_code
+                        ));
                     }
                     AssignOp::Add if ty == CType::Text => {
                         self.line(&format!(
@@ -2392,9 +2428,7 @@ static void m_assets_prepare(void) {
                         let code = self.expr(value)?;
                         Some(format!("(void)({code});"))
                     }
-                    (Some(value), _) => {
-                        Some(format!("return {};", self.coerce_expr(value, ret)?))
-                    }
+                    (Some(value), _) => Some(format!("return {};", self.coerce_expr(value, ret)?)),
                     (None, CType::Unit) => Some("return;".to_string()),
                     (None, _) => {
                         return Err(self.unsupported(
@@ -2480,9 +2514,7 @@ static void m_assets_prepare(void) {
                         let code = self.expr(value)?;
                         Some(format!("(void)({code});"))
                     }
-                    (Some(value), _) => {
-                        Some(format!("return {};", self.coerce_expr(value, ret)?))
-                    }
+                    (Some(value), _) => Some(format!("return {};", self.coerce_expr(value, ret)?)),
                     (None, CType::Unit) => Some("return;".to_string()),
                     (None, _) => {
                         return Err(self.unsupported(
@@ -2635,19 +2667,16 @@ static void m_assets_prepare(void) {
             CType::TextList => (self.lvalue_code(iter)?.0, CType::Text),
             CType::IntList => (self.lvalue_code(iter)?.0, CType::Int),
             _ => {
-                return Err(self.unsupported(
-                    "iterating over this value in the native backend",
-                    iter.span,
-                ))
+                return Err(
+                    self.unsupported("iterating over this value in the native backend", iter.span)
+                )
             }
         };
         let list_code = match iter_ty {
-            CType::StructList(_) | CType::TextList | CType::IntList => {
-                match &iter.kind {
-                    ExprKind::Path(_) | ExprKind::Field { .. } => self.lvalue_code(iter)?.0,
-                    _ => list_code,
-                }
-            }
+            CType::StructList(_) | CType::TextList | CType::IntList => match &iter.kind {
+                ExprKind::Path(_) | ExprKind::Field { .. } => self.lvalue_code(iter)?.0,
+                _ => list_code,
+            },
             _ => list_code,
         };
         self.scopes.push(HashMap::new());
@@ -2678,9 +2707,7 @@ static void m_assets_prepare(void) {
             let result = self.emit_scoped_block(body, ret);
             self.for_mut_lists.pop();
             result?;
-            self.line(&format!(
-                "if (!{removed_name}) {{ {idx_name}++; }}"
-            ));
+            self.line(&format!("if (!{removed_name}) {{ {idx_name}++; }}"));
             self.indent -= 1;
             self.line("}");
         } else {
@@ -2747,14 +2774,15 @@ static void m_assets_prepare(void) {
             self.defers.push(Vec::new());
             match &arm.body.kind {
                 ExprKind::Block(block) => self.emit_block_contents(block, ret)?,
-                other if matches!(
-                    other,
-                    ExprKind::If { .. }
-                        | ExprKind::While { .. }
-                        | ExprKind::For { .. }
-                        | ExprKind::Loop { .. }
-                        | ExprKind::Match { .. }
-                ) =>
+                other
+                    if matches!(
+                        other,
+                        ExprKind::If { .. }
+                            | ExprKind::While { .. }
+                            | ExprKind::For { .. }
+                            | ExprKind::Loop { .. }
+                            | ExprKind::Match { .. }
+                    ) =>
                 {
                     self.expr_statement(&arm.body, ret)?
                 }
@@ -2808,17 +2836,16 @@ static void m_assets_prepare(void) {
             ExprKind::Path(path) => self.path_expr(path, expr.span),
             ExprKind::Variant { name, args } => {
                 if !args.is_empty() {
-                    return Err(self.unsupported("payload enum variants in the native backend", expr.span));
+                    return Err(
+                        self.unsupported("payload enum variants in the native backend", expr.span)
+                    );
                 }
                 let ty = self.ty(expr)?;
                 let CType::Enum(enum_index) = ty else {
                     return Err(self.unsupported("this enum variant", expr.span));
                 };
                 let Some(constant) = self.enum_constant(enum_index, name) else {
-                    return Err(self.unsupported(
-                        &format!("the enum variant `.{name}`"),
-                        expr.span,
-                    ));
+                    return Err(self.unsupported(&format!("the enum variant `.{name}`"), expr.span));
                 };
                 Ok(constant)
             }
@@ -3000,12 +3027,7 @@ static void m_assets_prepare(void) {
         }
     }
 
-    fn register_closure(
-        &mut self,
-        id: usize,
-        params: &[Param],
-        body: &Expr,
-    ) -> Cg<String> {
+    fn register_closure(&mut self, id: usize, params: &[Param], body: &Expr) -> Cg<String> {
         let signature = self.fn_type(id);
         if params.len() != signature.params.len() {
             return Err(Diagnostic::error(
@@ -3082,12 +3104,7 @@ static void m_assets_prepare(void) {
         self.expr(expr)
     }
 
-    fn emit_array(
-        &mut self,
-        items: &[Expr],
-        expected: Option<CType>,
-        span: Span,
-    ) -> Cg<String> {
+    fn emit_array(&mut self, items: &[Expr], expected: Option<CType>, span: Span) -> Cg<String> {
         let ty = match expected {
             Some(CType::TextList) => CType::TextList,
             Some(CType::IntList) => CType::IntList,
@@ -3116,10 +3133,8 @@ static void m_assets_prepare(void) {
                 let mut codes = Vec::new();
                 for item in items {
                     if self.ty(item)? != CType::Text {
-                        return Err(self.unsupported(
-                            "a non-text element in a native string list",
-                            item.span,
-                        ));
+                        return Err(self
+                            .unsupported("a non-text element in a native string list", item.span));
                     }
                     codes.push(self.expr(item)?);
                 }
@@ -3158,22 +3173,14 @@ static void m_assets_prepare(void) {
         }
     }
 
-    fn method_call(
-        &mut self,
-        receiver: &Expr,
-        name: &str,
-        args: &[Arg],
-        span: Span,
-    ) -> Cg<String> {
+    fn method_call(&mut self, receiver: &Expr, name: &str, args: &[Arg], span: Span) -> Cg<String> {
         let receiver_ty = self.ty(receiver)?;
         match receiver_ty {
             CType::StructList(si) => {
                 let c_name = self.structs[si].c_name.clone();
                 let recv_code = self.expr(receiver)?;
                 let recv_lvalue = match &receiver.kind {
-                    ExprKind::Path(_) | ExprKind::Field { .. } => {
-                        self.lvalue_code(receiver)?.0
-                    }
+                    ExprKind::Path(_) | ExprKind::Field { .. } => self.lvalue_code(receiver)?.0,
                     _ => recv_code.clone(),
                 };
                 match name {
@@ -3181,28 +3188,20 @@ static void m_assets_prepare(void) {
                     "isEmpty" => Ok(format!("(({recv_code}).len == 0)")),
                     "add" | "push" => {
                         if args.len() != 1 {
-                            return Err(self.unsupported(
-                                "a list `add` without one argument",
-                                span,
-                            ));
+                            return Err(self.unsupported("a list `add` without one argument", span));
                         }
                         let value = self.coerce_expr(&args[0].value, CType::Struct(si))?;
-                        Ok(format!(
-                            "m_list_{c_name}_push(&({recv_lvalue}), {value})"
-                        ))
+                        Ok(format!("m_list_{c_name}_push(&({recv_lvalue}), {value})"))
                     }
                     "clear" => Ok(format!("m_list_{c_name}_clear(&({recv_lvalue}))")),
                     "remove" => {
                         if args.len() != 1 {
-                            return Err(self.unsupported(
-                                "a list `remove` without one argument",
-                                span,
-                            ));
+                            return Err(
+                                self.unsupported("a list `remove` without one argument", span)
+                            );
                         }
                         let value = self.coerce_expr(&args[0].value, CType::Struct(si))?;
-                        let call = format!(
-                            "m_list_{c_name}_remove(&({recv_lvalue}), {value})"
-                        );
+                        let call = format!("m_list_{c_name}_remove(&({recv_lvalue}), {value})");
                         if let Some(context) = self
                             .for_mut_lists
                             .iter()
@@ -3222,10 +3221,9 @@ static void m_assets_prepare(void) {
             }
             CType::TextList | CType::IntList => {
                 if !args.is_empty() {
-                    return Err(self.unsupported(
-                        "method calls with arguments in the native backend",
-                        span,
-                    ));
+                    return Err(
+                        self.unsupported("method calls with arguments in the native backend", span)
+                    );
                 }
                 let code = self.expr(receiver)?;
                 match (receiver_ty, name) {
@@ -3316,21 +3314,13 @@ static void m_assets_prepare(void) {
         }
         if !path.is_empty() {
             if let Some(local) = self.lookup(&path[0]) {
-                let (code, _) = self.field_chain(
-                    local.c_name.clone(),
-                    local.ty,
-                    &path[1..],
-                    span,
-                )?;
+                let (code, _) =
+                    self.field_chain(local.c_name.clone(), local.ty, &path[1..], span)?;
                 return Ok(code);
             }
             if let Some(global) = self.globals.get(&path[0]) {
-                let (code, _) = self.field_chain(
-                    global.c_name.clone(),
-                    global.ty,
-                    &path[1..],
-                    span,
-                )?;
+                let (code, _) =
+                    self.field_chain(global.c_name.clone(), global.ty, &path[1..], span)?;
                 return Ok(code);
             }
         }
@@ -3365,14 +3355,15 @@ static void m_assets_prepare(void) {
         let struct_fields = self.structs[index].fields.clone();
         let defaults = self.structs[index].defaults.clone();
         for (name, field_ty) in &struct_fields {
-            let value_code = if let Some((_, value)) = fields.iter().find(|(field, _)| field == name) {
-                self.coerce_expr(value, *field_ty)?
-            } else if let Some(default) = defaults.get(name) {
-                let default = default.clone();
-                self.coerce_expr(&default, *field_ty)?
-            } else {
-                self.default_code(*field_ty)?
-            };
+            let value_code =
+                if let Some((_, value)) = fields.iter().find(|(field, _)| field == name) {
+                    self.coerce_expr(value, *field_ty)?
+                } else if let Some(default) = defaults.get(name) {
+                    let default = default.clone();
+                    self.coerce_expr(&default, *field_ty)?
+                } else {
+                    self.default_code(*field_ty)?
+                };
             parts.push(format!(".{} = {value_code}", c_field_name(name)));
         }
         Ok(format!("({c_name}){{ {} }}", parts.join(", ")))
@@ -3595,12 +3586,7 @@ static void m_assets_prepare(void) {
             values.push(code);
         }
         let mut param_types = vec!["void *".to_string()];
-        param_types.extend(
-            signature
-                .params
-                .iter()
-                .map(|ty| self.c_type_name(*ty)),
-        );
+        param_types.extend(signature.params.iter().map(|ty| self.c_type_name(*ty)));
         let mut call_args = vec![format!("({closure}).env")];
         call_args.extend(values);
         Ok(format!(
@@ -3627,9 +3613,7 @@ static void m_assets_prepare(void) {
             | CType::Option(_)
             | CType::Enum(_)
             | CType::Pointer
-            | CType::Function(_) => {
-                return Err(self.unsupported("this value as text", expr.span))
-            }
+            | CType::Function(_) => return Err(self.unsupported("this value as text", expr.span)),
         })
     }
 
@@ -3707,9 +3691,7 @@ static void m_assets_prepare(void) {
             (BinOp::GtEq, CType::Number) => format!("m_num_cmp({left_code}, {right_code}) >= 0"),
             (BinOp::Eq, CType::Enum(_)) => format!("({left_code} == {right_code})"),
             (BinOp::NotEq, CType::Enum(_)) => format!("({left_code} != {right_code})"),
-            (BinOp::Eq, CType::Option(_)) => {
-                self.eq_code(ty, &left_code, &right_code)
-            }
+            (BinOp::Eq, CType::Option(_)) => self.eq_code(ty, &left_code, &right_code),
             (BinOp::NotEq, CType::Option(_)) => {
                 format!("(!{})", self.eq_code(ty, &left_code, &right_code))
             }
@@ -3775,7 +3757,9 @@ static void m_assets_prepare(void) {
                         self.globals.get(&path[0]).map(|global| global.ty)
                     };
                     if let Some(ty) = base {
-                        if let Ok((_, ty)) = self.field_chain(String::new(), ty, &path[1..], expr.span) {
+                        if let Ok((_, ty)) =
+                            self.field_chain(String::new(), ty, &path[1..], expr.span)
+                        {
                             return Ok(ty);
                         }
                     }
@@ -3833,9 +3817,9 @@ static void m_assets_prepare(void) {
                 }
                 _ => None,
             },
-            ExprKind::StructLit { path, .. } => {
-                self.resolve_struct_in(self.current_module, path).map(CType::Struct)
-            }
+            ExprKind::StructLit { path, .. } => self
+                .resolve_struct_in(self.current_module, path)
+                .map(CType::Struct),
             ExprKind::Object(fields) => {
                 let _ = fields;
                 None

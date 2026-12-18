@@ -48,7 +48,7 @@ Every Morrow release publishes `morrow-vscode-<version>.vsix`. Download it and
 install it with:
 
 ```bash
-code --install-extension morrow-vscode-0.5.2.vsix
+code --install-extension morrow-vscode-0.6.0.vsix
 ```
 
 Or open **Extensions: Install from VSIX...** in VS Code.
@@ -56,8 +56,8 @@ Or open **Extensions: Install from VSIX...** in VS Code.
 ## Package the extension
 
 ```bash
-npx @vscode/vsce@4.1.1 package --out ../../dist/morrow-vscode-0.5.2.vsix
-code --install-extension ../../dist/morrow-vscode-0.5.2.vsix
+npx @vscode/vsce@4.1.1 package --out ../../dist/morrow-vscode-0.6.0.vsix
+code --install-extension ../../dist/morrow-vscode-0.6.0.vsix
 ```
 
 ## Settings
@@ -93,12 +93,14 @@ folder. The extension also registers a `morrow` task type with `run`, `build`,
   files, logical packages, direct dependency modules from `morrow.toml`, and
   the configured `[language] oop_mode`. Go-to-definition follows project files
   and packages; it does not jump into dependency library sources, and
-  transitive dependencies are not loaded. Bytecode and native `morrow build`
-  reject library imports and multi-file project builds; use `morrow run`,
-  `morrow test` or `morrow check`.
+  transitive dependencies are not loaded. `morrow build` includes multi-file
+  project sources and pure-Morrow dependency modules in native, bytecode and
+  fused modes; bytecode builds and VM fusion refuse C-library imports, while
+  native builds and C-library `--fused` builds link them through the native
+  backend.
 - C header declarations complete, hover and signature-help with docs and
-  parameters, but calling a C function in the interpreter panics until native
-  FFI exists.
+  parameters; calling a C function uses the native backend (`morrow build`,
+  C-library `morrow run`) and the interpreter reports an explicit error.
 - The `morrow.toml` and `.morrow` source watchers refresh the server on file
   changes. If a watcher does not fire, the server still compares project stamps
   on its next request.

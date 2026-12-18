@@ -623,11 +623,7 @@ fn uri_path(uri: &str) -> Option<String> {
     // Windows file URIs are `file:///C:/...`; the path must not keep the
     // leading slash before the drive letter, or project lookup fails.
     let bytes = decoded.as_bytes();
-    if bytes.len() >= 3
-        && bytes[0] == b'/'
-        && bytes[1].is_ascii_alphabetic()
-        && bytes[2] == b':'
-    {
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
         decoded.remove(0);
     }
     Some(decoded)
@@ -1329,10 +1325,7 @@ pub const VERSION: Int = 2
             "src/entities/player.morrow",
             "package game.entities\n\npub type Player = { pub health: Int }\n",
         );
-        let player_uri = format!(
-            "file://{}/src/entities/player.morrow",
-            root.display()
-        );
+        let player_uri = format!("file://{}/src/entities/player.morrow", root.display());
         let main_uri = format!("file://{}/src/main.morrow", root.display());
         let mut server = Server::new(std::io::Cursor::new(Vec::new()), Vec::new());
         server.load_project(&root);

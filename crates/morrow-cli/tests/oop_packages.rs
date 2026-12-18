@@ -376,12 +376,7 @@ fn build_supports_multifile_projects_in_every_mode() {
     let native = root.join("native");
     ok(&morrow(
         &root,
-        &[
-            "build",
-            "src/main.morrow",
-            "-o",
-            native.to_str().unwrap(),
-        ],
+        &["build", "src/main.morrow", "-o", native.to_str().unwrap()],
     ));
     let native_output = Command::new(&native).output().unwrap();
     assert_eq!(ok(&native_output), "1\n");

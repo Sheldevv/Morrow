@@ -1,5 +1,103 @@
 # Changelog
 
+## 0.6.0 — 18 December 2026
+
+### Added
+
+- **Multi-target fused builds with prebuilt MorrowVM runtimes**:
+  `morrow build --fused --target NAME` produces a pure-Morrow standalone
+  executable from the compiled MPK bytecode image and the official prebuilt
+  `morrowvm-*` runtime. Repeat `--target` or use `--target all` to build the
+  five supported targets in one command: `linux-x86_64`, `linux-aarch64`,
+  `macos-x86_64`, `macos-aarch64` and `windows-x86_64`. Targets are validated
+  before the source is loaded or any network request is made; the MPK image is
+  compiled once; each target reports success or failure and a failed target
+  does not stop the others. Multi-target output goes to
+  `dist/<target>/<app>[.exe]` by default, or `<output-root>/<target>/<app>[.exe]`
+  with `-o DIR`; a single explicit target writes `-o FILE` when given and
+  `dist/<target>/<app>[.exe]` otherwise. The app name comes from the manifest
+  package name in a project, or the source stem otherwise. Pure-Morrow target
+  fusion never invokes a C compiler.
+- **Runtime acquisition and cache management**: new
+  `crates/morrow-cli/src/runtime.rs` resolves runtimes through GitHub release
+  metadata (`morrowvm-*` assets only), supports the release `SHA256SUMS` file,
+  `release-metadata.json` checksums and per-asset `digest` metadata, and falls
+  back to the release metadata asset when the GitHub API is unavailable. The
+  default tag is `v<workspace version>`; `--runtime-tag TAG`,
+  `MORROW_RUNTIME_TAG`, `MORROW_RELEASE_API_BASE`, `MORROW_RUNTIME_METADATA`,
+  `MORROW_OFFLINE` and `MORROW_NO_DOWNLOAD` control lookup and mirrors.
+  Archives and extracted trees are cached under
+  `<cache>/runtimes/<tag>/<target>/<archive-sha>/` with an atomic
+  `current.json` pointer, `.part` staging, `.staging-*` directories, SHA-256
+  validation of cached executables and archives, and recovery when a pointer
+  is missing. `--offline` uses only valid cached runtimes; `--no-download`
+  refuses missing downloads. Corrupt downloads, checksum mismatches, missing
+  assets and network failures produce actionable errors and leave no valid
+  cache entry.
+- **Safe runtime archive extraction**: tar.gz and ZIP extraction validates
+  paths and rejects absolute paths, `..` traversal, symlinks, hard links,
+  unsupported tar entry types, bad checksums/CRC values, oversized entries and
+  excessive entry counts. The archive must contain the target's executable
+  with the `MORROW-FUSE-IDLE` marker; older runtimes without fused-payload
+  support are refused instead of producing a broken executable.
+- **Fused runtime integrity and compatibility**: `morrowvm` now detects a
+  trailing fused payload at startup, runs it with program arguments, and
+  reports a corrupt footer, damaged payload or lost payload with exit code 1
+  instead of printing VM usage. The existing `MORROW-FUSED-1\0\0` footer
+  format is unchanged. `fuse_runtime_executable` validates the MPK decode
+  before fusing, rejects already-fused runtimes and missing markers, rewrites
+  the idle marker to `MORROW-FUSE-HOST`, and strips only a host-target runtime
+  before appending; foreign runtimes are never stripped or executed. Host
+  stripping after fusion still removes the payload safely (the program reports
+  the loss), while stripping before fusion remains supported.
+- **Explicit C-library target handling**: C-library applications keep the
+  native standalone executable path. `--fused` without explicit targets keeps
+  the legacy native fallback; with explicit runtime targets, a host runtime
+  target maps to the matching native target and reports that the output is not
+  VM-fused. Foreign targets refuse host-native packaged libraries with an
+  actionable error, never link host libraries into a foreign executable and
+  never silently build for the host. Missing cross compilers are reported by
+  the native backend.
+- **CLI and target discovery**: `morrow target list` now lists MorrowVM runtime
+  targets and archives beside native targets; `morrow target show NAME`
+  describes runtime targets; `morrow clean` reports the runtime cache path;
+  help documents `--target all`, `--offline`, `--no-download` and
+  `--runtime-tag`.
+- **Tests and release tooling**: new `crates/morrow-cli/tests/fused_targets.rs`
+  covers multi-target and all-five builds, output layout, runtime download and
+  cache reuse, offline and no-download behavior, SHA-256SUMS and digest
+  verification, corrupt archives, checksum mismatches, malicious archives,
+  partial failures, unsupported targets, foreign-runtime non-execution, pure
+  fusion without a C compiler, multi-file projects with assets, payload
+  corruption, and native/C-library compatibility. New
+  `crates/morrow-vm/tests/fused_runtime.rs` covers fused `morrowvm` execution,
+  arguments, assets, multi-file modules, malformed/truncated payloads and
+  stripping. The release workflow checks the fused-host marker and runs a real
+  downloaded-runtime fusion smoke test on Linux x86_64. Documentation, website
+  data, editor versions and examples are updated to 0.6.0.
+
+### Changed
+
+- Fused target lists are parsed and validated before source loading, checking
+  or network access; mixed runtime/native target lists and unknown targets exit
+  with usage code 2.
+- Documentation now describes the pure-Morrow prebuilt-runtime path separately
+  from the legacy host-compiler fusion and native C-library fallback. The
+  C-library example README and stale multi-file/editor limitations are
+  corrected.
+
+### Known limits
+
+- The official runtime target set is the five published `morrowvm-*` archives;
+  Windows AArch64 and other platforms are not supported until added to the
+  target registry and release pipeline.
+- Runtime releases older than v0.6.0 lack the fused-host marker and are rejected
+  by target fusion.
+- Cross-building C-library applications with packaged host-native libraries is
+  refused; build on the target platform with target libraries instead.
+- Foreign target executables are format/payload checked but not executed in the
+  test environment.
+
 ## 0.5.2 — 17 December 2026
 
 ### Added

@@ -1,6 +1,6 @@
 # Morrow implementation status
 
-Version 0.5.2 — 17 December 2026.
+Version 0.6.0 — 18 December 2026.
 
 This file is the honest account of what the repository does. The specification
 in `spec/` describes the language; this implementation is the reference
@@ -15,7 +15,7 @@ Parsing alone is not support.
 | Interpreter | `morrow run FILE [ARGS...]` | Implemented for the current language | 57 current programs; `cargo test --workspace` |
 | Bytecode + VM | `morrow build --bytecode` then `morrow vm IMAGE\|PKG [ARGS...]` | Implemented; format `MBC1`, version 1.0; packages are verified and run from `bytecode/main.mbc` | Every runnable manifest program produces the same exact output as the interpreter (`bytecode_vm_matches_the_interpreter_for_every_manifest_program`); `package_command_builds_*` runs an archive through the VM |
 | Native compiler | `morrow build FILE` | Implemented for a documented core; the rest is refused | `hello`, `fizzbuzz`, `functions`, `models` compare exactly with the interpreter; direct tests in `morrow-native` |
-| Fused VM + image | `morrow build --fused FILE` | Implemented, with embedded assets and program arguments | `all_four_execution_models_print_the_same_output`, `fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`, `fused_executable_embeds_assets` |
+| Fused VM + image | `morrow build --fused FILE` (legacy host) and `morrow build --fused --target NAME...` / `--target all` (prebuilt MorrowVM runtimes) | Implemented, with embedded assets, program arguments, multi-target output, checksum-verified runtime download/cache, offline and no-download modes, safe extraction and per-target reporting | `all_four_execution_models_print_the_same_output`, `fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`, `fused_executable_embeds_assets`; `fused_targets.rs` (12 tests); `fused_runtime.rs` (4 tests); runtime unit tests (8) |
 
 The four models share the lexer, parser, checker, diagnostics and runtime.
 There is no second front end and no second error model.
@@ -36,7 +36,7 @@ There is no second front end and no second error model.
 | Toolchains | Implemented: `toolchain.toml` kinds `morrow`, `native`, `script`, `hybrid`; compiler, VM, linker, assembler and SDK declarations; host/target checks; `execute` plus project `[toolchain] grant` enforcement; install from directory, `.mpk` or registry name; project pin with `morrow toolchain use`; discovery project, user, environment, system; compiler and VM execution for script/native/Morrow components; packaging and publishing | `ecosystem_v05.rs`: `toolchains_select_compile_run_and_enforce_permissions`; `toolchain` unit tests |
 | Website | Implemented: static SPA in `website/` with home, a beginner Learn area, searchable Docs (Stable and Development channels), generated API reference, package and toolchain pages, accounts and dashboard, downloads from the GitHub Releases API, community pages and syntax highlighting for Morrow code blocks. `morrow registry serve` and the hosted Worker serve it beside `/api/v1` | `python3 tools/build_website.py --check` (data freshness); registry static serving tests; hosted Worker tests; `npm run test:browser` (`tests/browser/playground.spec.js`, six Playwright tests covering desktop and mobile Chrome) |
 | Online playground (WebAssembly) | Implemented: `crates/morrow-wasm` compiles the parser, checker, interpreter, bytecode encoder/VM and native C generator to `website/wasm/morrow.wasm`; `#/playground` runs it in a Web Worker (`website/assets/morrow-worker.js`) with vendored Monaco Editor 0.52.2 and a Morrow language definition and a standard-input box passed to `std.io`. Users choose the bytecode VM (default), the interpreter or native C output, edit and run any example, run `@test` files, and see output, C source or rendered diagnostics. Browser sandbox: in-memory `Fs` seeded with `examples/words.txt`, `Assets` with `words.txt`, empty `Args`, `Clock.nowMillis` returns 0 | `node --test hosting/test/wasm.test.mjs` runs every example in `examples/manifest.tsv` through both the interpreter and bytecode VM, checks expected output and parity, checks the native C generator and its diagnostics, the in-memory filesystem, compile errors and failing tests; `tests/browser/playground.spec.js` checks Monaco, worker execution, all three engines, edits, Reset, reload, Ctrl+Enter, docs highlighting and mobile layout |
-| CI/CD | Workflows in `.github/workflows/ci.yml` and `release.yml`: Linux Rust tests and conformance checks, WebAssembly build and Node tests, Playwright browser tests, hosted Worker API tests, Linux/macOS/Windows builds and smoke tests; release validation, five-runner release matrix, VS Code `.vsix` and Zed extension packaging, archives, `SHA256SUMS`, `release-metadata.json` and GitHub Release publishing. The release workflow runs for a `v*` tag or for a `main` push whose workspace version has no tag yet; it creates the tag when starting from `main`. `tools/check_release.py` and `tools/build_release_metadata.py` validate metadata locally | GitHub Actions runs for `main`; local checks: `check_release.py --tag v0.5.2`, `build_release_metadata.py` on a sample directory, `npm run test:browser`, `node --test hosting/test/wasm.test.mjs` |
+| CI/CD | Workflows in `.github/workflows/ci.yml` and `release.yml`: Linux Rust tests and conformance checks, WebAssembly build and Node tests, Playwright browser tests, hosted Worker API tests, Linux/macOS/Windows builds and smoke tests; release validation, five-runner release matrix, VS Code `.vsix` and Zed extension packaging, archives, `SHA256SUMS`, `release-metadata.json` and GitHub Release publishing. The release workflow runs for a `v*` tag or for a `main` push whose workspace version has no tag yet; it creates the tag when starting from `main`. `tools/check_release.py` and `tools/build_release_metadata.py` validate metadata locally | GitHub Actions runs for `main`; local checks: `check_release.py --tag v0.6.0`, `build_release_metadata.py` on a sample directory, `npm run test:browser`, `node --test hosting/test/wasm.test.mjs` |
 | Plugins | External executables, API version check, explicit permission grants, no execution on install, help discovery | `plugin_install_does_not_execute_*`; 11 plugin unit tests |
 | Editor support | Language server (`morrow lsp` and standalone `morrow-lsp`), project source and dependency loading from `morrow.toml` using the shared checker and selected OOP mode (`project`/`file`/`hybrid`), project-wide and imported/package/alias/glob completions, hover and signature help, project-file and package go-to-definition, manifest and `.morrow` source reload, VS Code extension (manifest + source watchers, `package`/`import` highlighting, doc-block highlighting), Zed extension, tree-sitter grammar with `package`/`import`, `alias`, `class`, `constructor`, `init`, `extern c type` and qualified-attribute rules, brace groups and globs. Builtin docs cover `Number`, `Double`, `Integer`, `Boolean`, `String`; document symbols cover classes, aliases and struct attributes | `cargo test -p morrow-lsp` (34 tests: project/file/hybrid modes, package alias completion, visibility/cycle diagnostics, language-expansion symbols, source reload, C/native imports); CLI LSP test; `node editors/vscode/test/validate.js`; tree-sitter parse/query on package/import/language-expansion samples; `docs/editors.md` |
 
@@ -152,25 +152,62 @@ round-trip decimals without exponent notation.
 
 ### Fused executables
 
-`morrow build --fused` copies the running `morrow` executable and appends the
-bytecode image plus a 40-byte footer. Running the file detects the footer and
+`morrow build --fused FILE` copies the running `morrow` executable and appends
+the bytecode image plus a 40-byte footer. Running the file detects the footer and
 executes the payload; `argv` goes to the Morrow program unchanged. `--asset
 FILE` and `--assets DIR` embed resources, exposed only through the read-only
 `Assets` capability. The VM, format and semantics are the same as the standalone
 model.
 
-The host is stripped of debug information before the payload is appended, so a
-program built by a debug `morrow` is about 7 MiB rather than the 50 MiB of the
-compiler, and about 3.3 MiB from a release compiler. The build message reports
-both sizes. `strip` and `upx` rewrite a
-file from its sections and delete the payload; the shipped host carries a marker
-for this, so such a program reports the missing payload and exits 1 instead of
-printing the CLI help (`fused_executable_drops_debug_symbols_and_reports_a_lost_payload`).
+`morrow build --fused --target NAME` (repeatable) and `--target all` compile the
+MPK image once and fuse it with the official prebuilt `morrowvm-*` runtime for
+each selected target: `linux-x86_64`, `linux-aarch64`, `macos-x86_64`,
+`macos-aarch64` and `windows-x86_64`. Targets are validated before source
+loading or network access. Runtime metadata comes from GitHub release metadata
+(default tag `v<version>`, overridable with `--runtime-tag`/`MORROW_RUNTIME_TAG`
+or local `MORROW_RUNTIME_METADATA`); archives are verified against release
+`SHA256SUMS`, `release-metadata.json` or asset `digest` metadata, extracted
+safely (no traversal, links, bad CRCs or bombs), and cached atomically under
+`<cache>/runtimes/<tag>/<target>/<archive-sha>/` with a `current.json` pointer.
+`--offline` and `--no-download` are supported, corrupt downloads never poison
+the cache, and cached executables are re-verified before reuse. Pure-Morrow
+target fusion never invokes a C compiler, never executes or strips a foreign
+runtime, and continues other targets after one fails. Output defaults to
+`dist/<target>/<app>[.exe]`; `-o DIR` sets the root for multiple targets, and a
+single target writes `-o FILE` when given. `morrowvm` detects fused payloads on
+startup and reports corrupt or missing payloads with exit 1; the runtime archive
+must contain the `MORROW-FUSE-IDLE` marker (v0.6.0 or newer).
 
-Known limits: the output includes the whole CLI binary, so it is measured in
-megabytes, not kilobytes; macOS code signing must happen after the payload is
-appended; appended data is ignored by ELF, PE and Mach-O loaders but is not a
-hardened anti-tamper format. Integrity is a checksum, not a signature.
+C-library applications keep the native path. `--fused` without targets keeps
+the legacy native fallback; explicit host runtime targets map to the matching
+native target and report `not VM-fused`; foreign targets with packaged
+host-native libraries are refused with an actionable error instead of linking
+host archives, and missing cross compilers are reported by the native backend.
+
+The host is stripped of debug information before the payload is appended, so
+the output is smaller than the compiler binary; the build message reports the
+total size and payload size for legacy host fusion and the runtime plus MPK
+sizes for targeted builds. `strip` and `upx` rewrite a
+file from its sections and delete the payload; the shipped host (including
+fused-capable `morrowvm`) carries a marker for this, so such a program reports
+the missing payload and exits 1 instead of printing CLI help or VM usage
+(`fused_executable_drops_debug_symbols_and_reports_a_lost_payload`,
+`host_stripping_before_payload_is_supported_and_late_stripping_is_safe`).
+`fused_targets.rs` covers multi-target and all-five builds, layout, downloads,
+cache reuse, offline/no-download, checksum and archive failures, malicious
+archives, partial failures, unsupported targets, foreign non-execution, pure
+fusion without a C compiler, assets/multi-file projects, payload corruption and
+native/C-library behavior; `fused_runtime.rs` covers the standalone `morrowvm`
+fused loader, assets, arguments, modules, malformed payloads and stripping.
+
+Known limits: the output includes the whole CLI or runtime binary, so it is
+measured in megabytes, not kilobytes; macOS code signing must happen after the
+payload is appended; appended data is ignored by ELF, PE and Mach-O loaders but
+is not a hardened anti-tamper format. Integrity is a checksum, not a signature.
+Only the five published runtime targets are supported; runtime releases older
+than v0.6.0 lack the fused-host marker; cross-building C-library applications
+with packaged host-native libraries is refused. Foreign targets are validated
+by format/payload inspection but not executed in the test environment.
 
 ## Language features
 
@@ -247,6 +284,11 @@ New code should use the new spellings.
   identical output (`all_four_execution_models_print_the_same_output`).
 - Every runnable manifest program is built as bytecode and compared with its
   expected output under `morrow vm`.
+- Targeted fused builds and runtime management are covered by
+  `crates/morrow-cli/tests/fused_targets.rs` (12 end-to-end tests with a local
+  release server and fixture tar.gz/ZIP archives), `crates/morrow-cli/src/runtime.rs`
+  unit tests (8) and `crates/morrow-vm/tests/fused_runtime.rs` (4 tests for the
+  standalone `morrowvm` fused loader).
 - Native `hello`, `fizzbuzz`, `functions` and `models` are compared with the
   interpreter, as are floats, checked overflow/division, loop shadowing and NUL
   bytes in text. A feature outside the native core is expected to fail with
@@ -266,7 +308,7 @@ New code should use the new spellings.
   (`fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`).
 - The type table's start-offset collision is regression-tested implicitly by
   interpolation; the parser now shifts inline expression spans.
-- The workspace runs 221 tests: unit tests for each crate, package/semver/
+- The workspace runs 306 tests: unit tests for each crate, package/semver/
   signature/registry/plugin tests, and end-to-end CLI tests that build and
   execute real artifacts. `crates/morrow-cli/tests/ecosystem_v05.rs` starts a
   real registry server over TCP, publishes, signs, searches, downloads,
@@ -277,7 +319,7 @@ New code should use the new spellings.
   `morrow-lsp` suite covers project loading from C headers and native Morrow
   path dependencies, registry download and offline cache use, alias and
   unprefixed completion, hover, signature help and manifest-change reloads.
-- `tools/check_release.py --tag v0.5.2`, `tools/build_website.py --check`,
+- `tools/check_release.py --tag v0.6.0`, `tools/build_website.py --check`,
   `tools/check_spec.py` and `tools/check_examples.py --historical` pass.
   `hosting/test/wasm.test.mjs` runs the examples through the interpreter and
   bytecode VM, checks their output parity and checks native C generation.

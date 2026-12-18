@@ -22,7 +22,7 @@ and checksums:
 | VS Code | `morrow-vscode-<version>.vsix` | Install with `code --install-extension` or **Extensions: Install from VSIX...** |
 | Zed | `morrow-zed-<version>.tar.gz` (+ `morrow-zed-<version>.json`) | Packaged extension archive from the official `zed-extension` CLI, for the Zed extension registry |
 
-Both extensions are versioned with the toolchain (`0.5.2` for this release).
+Both extensions are versioned with the toolchain (`0.6.0` for this release).
 They still need the `morrow` CLI on `PATH` for the language server and
 commands. The Zed archive contains the compiled extension, grammar and
 language files; local development uses the source directory below.
@@ -86,10 +86,12 @@ shared checker; the language server does not implement its own import rules.
   implemented, and there is no workspace symbol search. Go-to-definition
   covers project source files and project package members, not external
   dependency archives or C headers.
-- **Bytecode or fused C-library builds.** `morrow build` supports multi-file
-  project sources in native, bytecode and fused modes. Bytecode and fused
-  builds still reject C-library imports; native builds link them, and fused
-  builds for C-library programs use the native standalone executable.
+- **Bytecode or VM-fused C-library builds.** `morrow build` supports
+  multi-file project sources in native, bytecode and fused modes. Bytecode
+  builds and prebuilt-runtime fusion reject C-library imports; native builds
+  link packaged C libraries, and `--fused` without explicit targets (or with
+  a host native target) uses the native standalone fallback for C-library
+  programs.
 - **C function bodies.** C headers provide declarations and docs only; calling
   a C function in the interpreter panics with an explicit message.
 - **Completion in broken files.** Diagnostics still arrive, and completion falls
@@ -115,8 +117,8 @@ and keeps the TextMate highlighting when the binary is missing.
 
 ```bash
 cd editors/vscode
-npx @vscode/vsce@4.1.1 package --out ../../dist/morrow-vscode-0.5.2.vsix
-code --install-extension ../../dist/morrow-vscode-0.5.2.vsix
+npx @vscode/vsce@4.1.1 package --out ../../dist/morrow-vscode-0.6.0.vsix
+code --install-extension ../../dist/morrow-vscode-0.6.0.vsix
 ```
 
 You can also install `morrow-vscode-<version>.vsix` directly from a GitHub

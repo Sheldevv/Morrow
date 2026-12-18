@@ -48,10 +48,27 @@ The other entries are `manifest`, `metadata/package.toml` and `README.md`.
 Run `./build.sh` before `morrow package` so that the archive exists. Without a
 built archive the package still verifies; it just contains the header.
 
-## Current limit
+## Using the library from Morrow
 
-Morrow cannot call C yet. There is no `extern` block and no binding
-generator, so this package is a distribution artifact: another C program can
-use the header and the archive, but a Morrow program cannot. See
-[spec/26](../../spec/26-ecosystem.md#263-project-types) and
-[spec/11](../../spec/11-ffi.md#119-packaged-c-libraries).
+The header is also a binding: a Morrow application that adds a path dependency
+on this project and writes `use morrowmath` can call the declared C functions in
+native builds. For example:
+
+```morrow
+use morrowmath
+
+fn main() {
+    print(morrow_mul(6, 7))
+}
+```
+
+Native `morrow build` links `native/<platform>/libmorrowmath.a` for the target
+platform, `morrow run` uses a temporary native build, and `morrow build --fused`
+without explicit targets uses the same native standalone fallback. The
+bytecode VM and VM-fused builds cannot call C, and packaged libraries are
+host-native: `--fused --target` for a foreign target refuses the build instead
+of linking the host archive. Build on the target platform with target libraries
+for a cross-target C-library application. See
+[spec/26](../../spec/26-ecosystem.md#263-project-types),
+[spec/11](../../spec/11-ffi.md#119-packaged-c-libraries) and
+[docs/libraries.md](../../docs/libraries.md).

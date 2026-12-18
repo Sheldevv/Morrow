@@ -110,19 +110,36 @@ The same source works in four execution models:
 # 4. Fuse the VM and the image into one file.
 ./target/debug/morrow build --fused examples/hello.morrow -o /tmp/hello-fused
 /tmp/hello-fused
+
+# 5. Fuse with prebuilt MorrowVM runtimes for one or more targets.
+./target/debug/morrow build --fused --target linux-x86_64 examples/hello.morrow -o /tmp/hello-linux
+./target/debug/morrow build --fused --target all examples/hello.morrow -o /tmp/dist
 ```
 
 The native backend covers a documented core of the language. It refuses other
 constructs with error `N001` and writes no executable. The fused model runs the
 whole language.
 
-A native executable is small. A fused executable contains the compiler's VM
-host, so it is about 7 MiB from a debug compiler and about 3 MiB from a release
-compiler. The build removes debug symbols from the host before it adds the
-program payload.
+A native executable is small. A legacy host-fused executable contains the
+compiler's VM host; the build removes debug symbols from the host before it
+adds the program payload and reports the total size.
 
-Do not run `strip` or `upx` on a fused program. Those tools rebuild the file
-from its ELF sections and delete the payload. The program then reports the
+With `--fused --target NAME`, the compiler compiles the program to one MPK
+bytecode image and obtains the matching official `morrowvm-*` runtime for the
+target. It uses GitHub release metadata (tag `v0.6.0` by default), verifies the
+archive checksum when the release publishes one, extracts it safely, caches it
+under the Morrow cache, and fuses the runtime with the image. The five targets
+are `linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64` and
+`windows-x86_64`; `--target all` builds all five. Multi-target builds write
+`dist/<target>/<app>` (`<app>.exe` on Windows) unless `-o DIR` is given. Pure
+Morrow packaging does not need a C compiler and the target does not need Morrow
+or MorrowVM installed. Use `--offline` or `--no-download` to control network
+access. See [cli.md](cli.md#prebuilt-morrowvm-targets-and-fused-builds).
+
+Do not run `strip` or `upx` on a finished fused program. Those tools rebuild
+the file from its sections and delete the payload. The build strips debug
+symbols from the host before adding the payload where supported; it does not
+strip foreign-target runtimes. A program whose payload was removed reports the
 missing payload and exits 1. This is covered in
 [the troubleshooting guide](troubleshooting.md#a-fused-program-reports-no-morrow-payload).
 

@@ -64,7 +64,7 @@ libraries, and the VM still validates the same image bytes. See
 | `morrow-package` | `.mpk` container, manifests, semver, Ed25519 signatures, dependency views, headers, docs |
 | `morrow-registry` | file-backed registry state, accounts and tokens, publishing, search, reports, HTTP API, static website serving |
 | `morrow-lsp` | JSON-RPC transport, document symbols, completion, hover, hints, semantic tokens; `morrow-lsp` binary |
-| `morrow-cli` | command dispatch, build modes, projects, package and registry commands, toolchains, plugins, rendering |
+| `morrow-cli` | command dispatch, build modes, projects, package and registry commands, prebuilt runtime download/cache/extraction (`runtime.rs`), toolchains, plugins, rendering |
 | `website/` | static single-page website: docs, packages, account dashboard, downloads, community |
 | `tools/` | specification, example, website-data and release validation scripts |
 
@@ -127,18 +127,39 @@ the contract it must meet.
 its assets appended, then a 40-byte footer (payload length, checksum, base
 offset, magic). Running the result detects the footer and executes the payload;
 all command-line arguments go to the Morrow program. This is the LÖVE-style
-model: one file that runs without Morrow installed.
+model: one file that runs without Morrow installed. Both the compiler CLI
+(`morrow`) and the standalone VM (`morrowvm`) implement the loader and carry
+the `MORROW-FUSE-IDLE` marker.
+
+With explicit targets (`--fused --target NAME`, repeatable, or `--target all`),
+`morrow-cli` uses the prebuilt-runtime pipeline instead of copying the running
+compiler: the source compiles once to an MPK image, and for each of the five
+official targets the runtime manager (`morrow-cli/src/runtime.rs`) resolves the
+matching `morrowvm-*` archive from GitHub release metadata (default tag
+`v<version>`), verifies release checksums, extracts it safely, and caches it
+under `<cache>/runtimes/<tag>/<target>/` with an atomic `current.json` pointer.
+`fuse_runtime_executable` validates the MPK decode and the runtime marker,
+rewrites `MORROW-FUSE-IDLE` to `MORROW-FUSE-HOST`, strips only a host-target
+runtime, and appends the same payload and footer. Foreign runtimes are never
+executed or stripped. Multi-target output defaults to
+`dist/<target>/<app>[.exe]`; a single failed target does not stop the others.
+This path invokes no C compiler for pure-Morrow applications. C-library
+projects remain native: explicit host targets report a non-VM-fused native
+build, and foreign targets with packaged host libraries are refused instead of
+linking host archives.
 
 The fused image is the same VM and the same `.mbc` payload as the standalone
-model, so there is no third execution engine. The copy is stripped of debug
-information before the payload goes in; a debug `morrow` is about 50 MiB and its
-stripped copy about 7 MiB (3 MiB for a release build). The copy also has its
+model, so there is no third execution engine. The host copy is stripped of debug
+information before the payload goes in, which removes symbols and reduces the
+size reported by the build. The copy also has its
 `MORROW-FUSE-HOST` marker
 rewritten in read-only data, so a program whose payload was removed by `strip`,
 `upx` or a section-only copy reports that and exits 1 instead of starting the
-compiler. Trailing data is ignored by ELF, PE and Mach-O loaders; code signing
-on macOS would need the payload appended before signing, which this build does
-not do.
+compiler or printing VM usage. Trailing data is ignored by ELF, PE and Mach-O
+loaders; code signing on macOS would need the payload appended before signing,
+which this build does not do. Runtime releases older than v0.6.0 lack the
+fused-host marker and are rejected; the five published targets are the only
+supported targets.
 
 ## Shared contracts
 

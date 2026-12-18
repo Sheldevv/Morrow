@@ -965,8 +965,11 @@ myapp/
   edges.
 - Multi-file project check, run, test, language-server analysis and native,
   bytecode and fused builds are implemented. Native builds link C libraries,
-  fused builds for C-library programs use the native standalone executable, and
-  bytecode builds reject C-library imports with an explicit message.
+  fused builds for C-library programs use the native standalone executable (or
+  refuse a foreign explicit runtime target that would link host libraries), and
+  bytecode and pure-Morrow VM-fused target builds reject C-library imports with
+  an explicit message. Pure-Morrow `--fused --target NAME`/`--target all` builds
+  fuse with prebuilt MorrowVM runtimes.
 
 ## 1.10 What the syntax refuses to do
 

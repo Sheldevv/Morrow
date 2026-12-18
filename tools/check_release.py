@@ -58,7 +58,7 @@ def changelog_sections() -> dict[str, str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--tag", required=True, help="release tag, for example v0.5.0")
+    parser.add_argument("--tag", required=True, help="release tag, for example v0.6.0")
     parser.add_argument("--write-notes", metavar="FILE", help="write release notes for this version")
     parser.add_argument("--notes", action="store_true", help="print release notes for this version")
     arguments = parser.parse_args()

@@ -38,9 +38,15 @@ types, constants, docs and parameter names reach the checker, interpreter,
 language server and native backend. Native `morrow build` compiles imported
 Morrow modules and links a packaged C library for the target platform. Bytecode
 builds embed pure-Morrow modules; they refuse modules that bind C functions.
-For a C-library program, `morrow build --fused` builds a standalone native
-executable with the same assets. When a program imports a C library, `morrow
-run` builds natively in a temporary folder and runs the result. `morrow-gfx` and `morrow-gui` do not
+For a C-library program, `morrow build --fused` without explicit targets builds
+a standalone native executable with the same assets. With explicit runtime
+targets, a host target selects the matching native target and reports that the
+output is not VM-fused, while a foreign target is refused when a packaged C
+library would be linked because packaged libraries are host-native. A
+pure-Morrow program uses `morrow build --fused --target NAME` to fuse with a
+prebuilt target `morrowvm` runtime and does not need a C compiler. When a
+program imports a C library, `morrow run` builds natively in a temporary folder
+and runs the result. `morrow-gfx` and `morrow-gui` do not
 have native window or GPU backends. These packages are also complete
 distribution artifacts for the registry; their README files state the same
 limits.
@@ -127,10 +133,12 @@ resolution rules.
 Multi-file project sources build in native, bytecode and fused modes. Bytecode
 builds reject C-library imports with an explicit message; native builds link
 packaged C libraries, and fused builds for C-library programs use the native
-standalone executable. Transitive dependencies are not loaded,
-`morrow package` packages a single `src/lib.morrow` today, and go-to-definition
-jumps to project source files and project package members, not into dependency
-archives or C headers.
+standalone executable with the limits described above. Pure-Morrow fused
+target builds accept multiple targets (`--target NAME`, repeatable, or
+`--target all`) and use prebuilt MorrowVM runtimes. Transitive dependencies are
+not loaded, `morrow package` packages a single `src/lib.morrow` today, and
+go-to-definition jumps to project source files and project package members,
+not into dependency archives or C headers.
 
 ## A C library
 
@@ -168,10 +176,15 @@ builds a native executable in a temporary folder, runs it and removes the
 folder. If no packaged library exists for the target platform, the C compiler
 reports the missing symbols. The bytecode VM and interpreter cannot call C:
 bytecode builds refuse modules with C bindings, fused builds for C-library
-programs use the native standalone executable, and calling a C function in the
-interpreter panics with an explicit message. The C library
-itself is real and its test runs with `cc`. See
-[spec/11](../spec/11-ffi.md#119-packaged-c-libraries).
+programs use the native standalone executable (`--fused` without targets, or
+an explicit host target; the output message says it is not VM-fused), and
+calling a C function in the interpreter reports an explicit error. A packaged
+library is host-native: targeting `--fused --target linux-aarch64` (or another
+foreign target) with `use morrowmath` is refused with an explanation instead of
+linking the host archive. Cross-compiling C-library applications needs target
+libraries and a matching C cross compiler; the compiler reports missing cross
+toolchains from the native backend. The C library itself is real and its test
+runs with `cc`. See [spec/11](../spec/11-ffi.md#119-packaged-c-libraries).
 
 ## Dependencies
 

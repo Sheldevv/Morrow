@@ -1,1 +1,1 @@
-Update the existing v0.5.2 release with embedded native assets (--asset/--assets) and standalone --fused builds for C-library programs (18 December 2026).
+Release v0.6.0 with multi-target prebuilt MorrowVM fused builds, runtime download and cache management, and updated documentation and tooling (18 December 2026).
