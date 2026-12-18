@@ -1,1 +1,1 @@
-Update the existing v0.5.2 release with Flappy Bird-style native support: top-level var globals, enum match, one-line if/else, ++/--, defer, optional chaining, List methods, for-mut removal, Number/Option conversions and native project modules (18 December 2026).
+Update the existing v0.5.2 release with multi-file native/bytecode/fused builds and the LSP fix that stops reporting T001 on non-entry project files (18 December 2026).

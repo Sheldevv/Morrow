@@ -123,12 +123,12 @@ declarations, namespace aliases, brace groups and `*` globs. See
 [modules.md](modules.md) for the three OOP organization modes and the exact
 resolution rules.
 
-Limits: bytecode and native `morrow build` reject library imports and multi-file
-project builds with an explicit message; use `morrow run`, `morrow test` or
-`morrow check`. Transitive dependencies are not loaded, `morrow package`
-packages a single `src/lib.morrow` today, and go-to-definition jumps to project
-source files and project package members, not into dependency archives or C
-headers.
+Multi-file project sources build in native, bytecode and fused modes. Bytecode
+and fused builds reject C-library imports with an explicit message; native
+builds link packaged C libraries. Transitive dependencies are not loaded,
+`morrow package` packages a single `src/lib.morrow` today, and go-to-definition
+jumps to project source files and project package members, not into dependency
+archives or C headers.
 
 ## A C library
 

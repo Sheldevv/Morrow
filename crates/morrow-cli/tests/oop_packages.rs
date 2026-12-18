@@ -335,7 +335,7 @@ fn check_picks_up_changes_in_imported_files() {
 }
 
 #[test]
-fn build_rejects_multifile_projects_with_a_clear_message() {
+fn build_supports_multifile_projects_in_every_mode() {
     let root = temp_project("build-multi", Some("hybrid"));
     write(
         &root.join("src/player.morrow"),
@@ -345,13 +345,46 @@ fn build_rejects_multifile_projects_with_a_clear_message() {
         &root.join("src/main.morrow"),
         "fn main() {\n    let p = Player { health: 1 }\n    print(p.health)\n}\n",
     );
-    let output = morrow(&root, &["build", "--bytecode", "src/main.morrow"]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(
-        stderr(&output).contains("multi-file"),
-        "{}",
-        stderr(&output)
+    let bytecode = root.join("main.mbc");
+    ok(&morrow(
+        &root,
+        &[
+            "build",
+            "--bytecode",
+            "src/main.morrow",
+            "-o",
+            bytecode.to_str().unwrap(),
+        ],
+    ));
+    assert_eq!(
+        ok(&morrow(&root, &["vm", bytecode.to_str().unwrap()])),
+        "1\n"
     );
+    let fused = root.join("fused");
+    ok(&morrow(
+        &root,
+        &[
+            "build",
+            "--fused",
+            "src/main.morrow",
+            "-o",
+            fused.to_str().unwrap(),
+        ],
+    ));
+    let fused_output = Command::new(&fused).output().unwrap();
+    assert_eq!(ok(&fused_output), "1\n");
+    let native = root.join("native");
+    ok(&morrow(
+        &root,
+        &[
+            "build",
+            "src/main.morrow",
+            "-o",
+            native.to_str().unwrap(),
+        ],
+    ));
+    let native_output = Command::new(&native).output().unwrap();
+    assert_eq!(ok(&native_output), "1\n");
 }
 
 #[test]

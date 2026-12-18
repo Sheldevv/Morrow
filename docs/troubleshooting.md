@@ -27,9 +27,9 @@ Check `[language] oop_mode` in `morrow.toml` and the diagnostic code:
 | `P0017` | `package` must appear once, before items (after any `@file:` attributes). |
 | `P0018`–`P0020` | Invalid import/glob/group/alias syntax. See [modules.md](modules.md) for accepted forms. |
 
-`morrow build` rejects multi-file projects and library imports with an
-explicit message; use `morrow check`, `morrow run` or `morrow test` for
-multi-file projects.
+`morrow build` now includes multi-file project sources in native, bytecode and
+fused builds. Bytecode and fused builds still reject C-library imports; use a
+native build for those programs.
 
 ## A native build fails with `N001`
 

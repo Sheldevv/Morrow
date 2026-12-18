@@ -96,10 +96,10 @@ libraries, `.mh` headers, declarations extracted from C headers, logical
 packages, selected declarations, namespace aliases, brace groups and `*`
 globs. Three project modes are selected with `[language] oop_mode = "project" |
 "file" | "hybrid"` (default `hybrid`). See [docs/modules.md](docs/modules.md)
-and [docs/libraries.md](docs/libraries.md). Bytecode and native `morrow build`
-do not link library imports or multi-file project sources yet, and calling a C
-function in the interpreter panics with an explicit message until native FFI
-exists.
+and [docs/libraries.md](docs/libraries.md). Native, bytecode and fused
+`morrow build` include multi-file project sources; bytecode and fused builds
+reject C-library imports, while native builds link them. Calling a C function
+in the interpreter panics with an explicit message.
 
 Not implemented yet: copy-on-write storage, regions, traits, user generic
 functions, concurrency, GC, FFI, lazy iterators, a fixed-width bytecode
@@ -218,9 +218,10 @@ installed into the cache first. C headers contribute types, constants and
 function signatures with parameters and comments for checking, completion and
 hover; C function bodies are not translated.
 
-The interpreter, checker, test runner and language server load modules. Bytecode
-and native `morrow build` reject library imports and multi-file project builds
-with an explicit message.
+The interpreter, checker, test runner and language server load modules. Native,
+bytecode and fused `morrow build` include multi-file project sources. Bytecode
+and fused builds reject C-library imports; use a native build for those
+programs.
 
 Plugins are separate executables with `plugin.toml`, an API version and declared
 permissions. The CLI checks both before starting one, and installation never

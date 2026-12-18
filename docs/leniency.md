@@ -370,11 +370,9 @@ fn convenient(score: Int, max: Int) -> Float {
 
 - The interpreter, bytecode VM, fused executables and WebAssembly build all
   use the same checker and conversion map and produce the same behavior.
-- The native direct C backend does **not** implement leniency. It refuses a
-  program whose effective project configuration or any attribute asks for a
-  non-strict setting with `N001`, writes no executable, and suggests
-  `morrow run`, `morrow build --fused` or `morrow build --bytecode`. Strict
-  programs keep using the native backend unchanged.
+- The native direct C backend supports `Number`, `Option`, and the numeric and
+  option conversions from slight leniency. Other lenient-only features may
+  still use `morrow run`, `morrow build --fused` or `morrow build --bytecode`.
 - Existing programs and examples need no changes: the built-in default is
   `strict`, and all existing strict diagnostics (`T030`, numeric literal rules,
   error-set checking) are preserved.

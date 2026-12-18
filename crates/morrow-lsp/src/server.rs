@@ -270,10 +270,25 @@ impl<R: BufRead, W: Write> Server<R, W> {
 
     fn build_document(&mut self, uri: &str, text: String) -> Document {
         let root = self.project_root_for_uri(uri);
+        let path = uri.strip_prefix("file://").map(PathBuf::from);
+        let project_relative = root
+            .as_deref()
+            .and_then(|root| self.projects.get(root))
+            .and_then(|project| project.sources.as_ref())
+            .and_then(|sources| path.as_deref().and_then(|path| sources.file_by_path(path)))
+            .map(|file| file.relative_path.clone());
+        let non_entry_project_file = matches!(
+            project_relative.as_deref(),
+            Some(relative)
+                if relative != "src/main.morrow"
+                    && relative != "main.morrow"
+                    && relative != "src/lib.morrow"
+                    && relative != "lib.morrow"
+        );
         let library = self.workspace_library
             || uri.ends_with("lib.morrow")
+            || non_entry_project_file
             || root.as_deref().is_some_and(project_is_library);
-        let path = uri.strip_prefix("file://").map(PathBuf::from);
         let (modules, config, extra_diagnostics) = root
             .as_deref()
             .and_then(|root| self.projects.get(root))
@@ -1304,6 +1319,50 @@ pub const VERSION: Int = 2
             std::fs::create_dir_all(parent).unwrap();
         }
         std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn project_non_entry_files_do_not_require_main() {
+        let root = oop_lsp_fixture("entry-main-lsp", Some("project"));
+        write_source(
+            &root,
+            "src/entities/player.morrow",
+            "package game.entities\n\npub type Player = { pub health: Int }\n",
+        );
+        let player_uri = format!(
+            "file://{}/src/entities/player.morrow",
+            root.display()
+        );
+        let main_uri = format!("file://{}/src/main.morrow", root.display());
+        let mut server = Server::new(std::io::Cursor::new(Vec::new()), Vec::new());
+        server.load_project(&root);
+        let player = server.build_document(
+            &player_uri,
+            "package game.entities\n\npub type Player = { pub health: Int }\n".to_string(),
+        );
+        assert!(
+            player.analysis.diagnostics.is_empty(),
+            "{:?}",
+            player.analysis.diagnostics
+        );
+        let no_main = "package game\n\npub type Other = { pub health: Int }\n";
+        let main = server.build_document(&main_uri, no_main.to_string());
+        assert!(
+            main.analysis
+                .diagnostics
+                .iter()
+                .any(|diagnostic| format!("{diagnostic:?}").contains("T001")),
+            "{:?}",
+            main.analysis.diagnostics
+        );
+        let valid = "package game\n\nfn main() {}\n";
+        let main = server.build_document(&main_uri, valid.to_string());
+        assert!(
+            main.analysis.diagnostics.is_empty(),
+            "{:?}",
+            main.analysis.diagnostics
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

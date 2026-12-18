@@ -206,11 +206,10 @@ Rules:
   checker; it does not implement a second resolver. Completion, hover,
   signature help and go-to-definition consume the checker's resolved imports,
   visibility, package modules and project discovery.
-- Bytecode and native `morrow build` currently compile single-file programs.
-  Multi-file project sources, packages and library imports are rejected with an
-  explicit message; use `morrow run`, `morrow test` or `morrow check` for
-  multi-file projects. `morrow package` similarly packages a single library
-  source file today.
+- Native, bytecode and fused `morrow build` include multi-file project sources
+  and packages. Bytecode and fused builds reject C-library imports; use a native
+  build for those programs. `morrow package` packages a single library source
+  file today.
 - Transitive package dependencies are not loaded, and go-to-definition jumps to
   project source files and project packages, not into external dependency
   archives or C headers.

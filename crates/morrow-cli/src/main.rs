@@ -950,12 +950,6 @@ fn command_build(arguments: &[String]) -> ExitCode {
     if !analysis.diagnostics.is_empty() {
         eprint!("{}", analysis.render(&path, &source));
     }
-    if let Some(project) = &loaded_modules.project {
-        if project.files.len() > 1 {
-            eprintln!("morrow build: multi-file project sources (packages, project-wide declarations and imported project files) are not supported in native or bytecode builds yet; use `morrow run` or `morrow check`");
-            return ExitCode::from(2);
-        }
-    }
     let project = toolchain::project_for_path(Path::new(&path));
     let pin_project = if std::env::var_os("MORROW_TOOLCHAIN_ACTIVE").is_some() {
         None

@@ -50,8 +50,8 @@
   cycle while same-package and file-mode cycles remain legal. CLI `check`,
   `run`, `test` and `lsp` use the shared three-pass project loader; the LSP
   supports project-wide and package completion, visibility/cycle diagnostics,
-  and go-to-definition into project files and package members. `morrow build`
-  rejects multi-file project sources with an explicit message. There is no
+  and go-to-definition into project files and package members. Native, bytecode
+  and fused `morrow build` include multi-file project sources. There is no
   persistent build cache; each command re-reads project sources. New guide
   [docs/modules.md](docs/modules.md), updated `spec/12-modules.md`,
   `spec/01-syntax.md`, `spec/05-objects.md`, grammar, VS Code and tree-sitter
@@ -145,6 +145,13 @@
   API discovery also includes declarations from files without a `package`.
   Native and interpreter leniency conversion paths are updated; all workspace
   tests pass.
+
+- **Multi-file builds and editor main handling (18 December 2026 update)**:
+  native, bytecode and fused `morrow build` now include all project source
+  files and packages instead of rejecting multi-file projects. The language
+  server requires `fn main()` only for `src/main.morrow` (or the library entry)
+  and checks other project files as modules, so `T001` no longer appears on
+  every file in `src`. Documentation and tests are updated.
 
 - A separate beginner **Learn** area on the website (`#/learn`, `learn/*.md`)
   with nine short lessons that start from zero programming knowledge. Learn has

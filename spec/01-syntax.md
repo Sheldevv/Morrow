@@ -963,9 +963,9 @@ myapp/
   packages are error M-1 and print the cycle. File mode has no packages; mutual
   file imports are allowed there. Project-wide discovery adds no implicit import
   edges.
-- Multi-file project check, run, test and language-server analysis are
-  implemented. Bytecode and native `morrow build` compile one file and reject
-  multi-file projects and library imports with an explicit message.
+- Multi-file project check, run, test, language-server analysis and native,
+  bytecode and fused builds are implemented. Bytecode and fused builds reject
+  C-library imports with an explicit message.
 
 ## 1.10 What the syntax refuses to do
 

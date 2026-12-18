@@ -86,9 +86,9 @@ shared checker; the language server does not implement its own import rules.
   implemented, and there is no workspace symbol search. Go-to-definition
   covers project source files and project package members, not external
   dependency archives or C headers.
-- **Bytecode or native builds.** `morrow build` rejects library imports and
-  multi-file project builds; `morrow run`, `morrow test` and `morrow lsp`
-  support multi-file projects.
+- **Bytecode or fused C-library builds.** `morrow build` supports multi-file
+  project sources in native, bytecode and fused modes. Bytecode and fused
+  builds still reject C-library imports; use a native build for those programs.
 - **C function bodies.** C headers provide declarations and docs only; calling
   a C function in the interpreter panics with an explicit message.
 - **Completion in broken files.** Diagnostics still arrive, and completion falls
