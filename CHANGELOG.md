@@ -56,11 +56,20 @@
   only. The loader builds the module API from Morrow source, `.mh` headers or C
   header declarations (typedef structs/unions, enums, `#define` constants,
   function prototypes, parameters and attached comments) and keeps docs for
-  hover and signature help. Limits: bytecode and native `morrow build` reject
-  library imports with an explicit message, calling a C function in the
-  interpreter panics with an explicit message until native FFI exists,
-  transitive dependencies are not loaded, and external dependency definitions
-  do not jump to source files (project files and package members do).
+  hover and signature help. Limits: bytecode and fused builds reject C-library
+  imports with an explicit message; transitive dependencies are not loaded, and
+  external dependency definitions do not jump to source files (project files
+  and package members do).
+- **Library modules in native/bytecode builds and `morrow run` (18 December
+  2026 update)**: native `morrow build` now includes packaged C headers, links
+  packaged native libraries and wraps external C functions, so projects that
+  `use` a C library such as `@morrow/raylib` build natively. Pure-Morrow
+  library modules are embedded in bytecode and fused images; bytecode and fused
+  builds reject C-library modules with an explicit message. `morrow run`
+  builds a program that imports a C library to a temporary native binary and
+  runs it; flags `--native`, `--bytecode`, `--release`, `--opt`, `--cc` and
+  `--target` select the build. Registry responses up to 256 MB are accepted so
+  large packages download.
 - **Project-aware language server**: `morrow-lsp` loads `morrow.toml` at startup,
   watches its modified time and size, handles `workspace/didChangeWatchedFiles`,
   reloads dependencies, rechecks open documents and republishes diagnostics.
