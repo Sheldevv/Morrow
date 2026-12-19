@@ -232,9 +232,14 @@ argument count and crashed before raylib initialized. It now uses the Windows
 x64 positional registers and stack slots with `sret` in `rcx`. The v0.6.2
 runtimes also include the VM assignment-target fix, so globals, nested fields,
 indexes, map keys, `mut` writebacks and compound assignments run with the same
-semantics as the interpreter. The `raylib-flappybird` example is verified on
-Linux x86_64 and Windows x86_64 through Wine; macOS and AArch64 execution is
-not verified locally.
+semantics as the interpreter. VM-fused applications also construct defaults
+for uninitialized struct fields and locals, read and write uppercase-rooted
+global paths such as `CONFIG.gravity`, let current-program enum and struct
+names shadow same-named project modules, let user functions shadow free
+builtins such as `input`, and truncate `Number` to `Int` for calls and C FFI
+arguments. The `raylib-flappybird` example is verified on Linux x86_64 and
+Windows x86_64 through Wine; macOS and AArch64 execution is not verified
+locally.
 
 Each target needs a prebuilt shared library. A static-only package fails with
 `packaged C library NAME has no prebuilt shared library for target TARGET`, and

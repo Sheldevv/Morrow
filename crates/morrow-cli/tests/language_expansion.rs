@@ -901,3 +901,97 @@ fn main() {
         .expect("run native executable");
     assert_eq!(ok(&native_run), native_expected);
 }
+
+#[test]
+fn project_defaults_paths_shadowing_and_number_narrowing_match_vm_models() {
+    let project = temp_root("flappy-inputs");
+    write(
+        &project.join("morrow.toml"),
+        "[package]\nname = \"RegProj\"\nversion = \"0.1.0\"\nkind = \"application\"\n\n[syntax]\nleniency = \"slight\"\n",
+    );
+    write(
+        &project.join("src/Config.morrow"),
+        "type Config = {\n    gravity: Number = 900,\n    pipeSpeed: Number = 200\n}\n",
+    );
+    write(
+        &project.join("src/GameState.morrow"),
+        "enum GameState {\n    Playing,\n    Start,\n    Gameover\n}\n",
+    );
+    write(
+        &project.join("src/Player.morrow"),
+        "type Player = {\n    y: Number = 244,\n    angle: Number = 0,\n    name: Text = \"bird\",\n    flag: Bool = false\n}\n",
+    );
+    write(
+        &project.join("src/Box.morrow"),
+        "type Box = {\n    value: Int = 7\n}\n",
+    );
+    write(
+        &project.join("src/main.morrow"),
+        r#"var CONFIG: Config
+var player: Player
+var state: GameState = .Start
+var score: Number = 0
+var boxes: Box[] = []
+var seen: Int = 0
+
+fn input() {
+    print("user input called")
+    seen += 1
+}
+
+fn takesInt(n: Int) -> Int { return n }
+
+fn update() {
+    input()
+    score += 0.75
+    player.y -= 1
+    print("gravity {CONFIG.gravity} speed {CONFIG.pipeSpeed} player {player.y} {player.angle} {player.name} {player.flag}")
+    var local: Box
+    local.value += 2
+    print("local {local.value} boxes {boxes.len()}")
+    let rounded: Int = score
+    print("converted {rounded} takes {takesInt(score)}")
+    if state == GameState.Playing { print("playing") } else { print("not playing") }
+    state = GameState.Playing
+    if state == GameState.Playing { print("now playing") }
+    boxes.add(local)
+    print("boxes {boxes.len()} score {score} seen {seen}")
+}
+
+fn main() { update() }
+"#,
+    );
+    let expected = concat!(
+        "user input called\n",
+        "gravity 900 speed 200 player 243 0 bird false\n",
+        "local 9 boxes 0\n",
+        "converted 0 takes 0\n",
+        "not playing\n",
+        "now playing\n",
+        "boxes 1 score 0.75 seen 1\n"
+    );
+    let main = "src/main.morrow";
+    assert_eq!(ok(&morrow(&project, &["run", main])), expected);
+    assert_eq!(
+        ok(&morrow(&project, &["run", "--bytecode", main])),
+        expected
+    );
+
+    let image = project.join("regproj.mbc");
+    ok(&morrow(
+        &project,
+        &["build", "--bytecode", main, "-o", image.to_str().unwrap()],
+    ));
+    assert_eq!(
+        ok(&morrow(&project, &["vm", image.to_str().unwrap()])),
+        expected
+    );
+
+    let fused = project.join("regproj-fused");
+    ok(&morrow(
+        &project,
+        &["build", "--fused", main, "-o", fused.to_str().unwrap()],
+    ));
+    let fused_run = Command::new(&fused).output().expect("run fused executable");
+    assert_eq!(ok(&fused_run), expected);
+}

@@ -42,8 +42,11 @@ const MAX_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_EXTRACTED_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_EXTRACTED_FILE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES: usize = 4096;
-const CACHE_SCHEMA: &str = "morrow-runtime-cache-v1";
-const CACHE_RECORD_SCHEMA: &str = "morrow-runtime-record-v1";
+// v2 invalidates runtime trees cached by earlier v0.6.2 CLIs so the rebuilt
+// v0.6.2 release runtimes (with the evaluator fixes) are downloaded instead of
+// silently reusing an old runtime under the same release tag.
+const CACHE_SCHEMA: &str = "morrow-runtime-cache-v2";
+const CACHE_RECORD_SCHEMA: &str = "morrow-runtime-record-v2";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArchiveFormat {

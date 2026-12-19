@@ -177,16 +177,29 @@ needs a prebuilt shared library for the requested target in each dependency's
 
 ## A VM program panics with `assignment target is not a place`
 
-An older v0.6.2 runtime accepted valid assignments during checking but the
+Earlier v0.6.2 revisions accepted valid assignments during checking while the
 shared evaluator did not resolve them at runtime. The updated v0.6.2 runtime
 handles mutable locals, top-level/module globals, struct and nested fields,
-list/array indexes, `Text` and `Int` map keys, `mut` parameter/`for mut`
-writebacks and compound assignments with the same semantics as `morrow run`.
-Delete the cached runtime (`morrow clean`) and rebuild with `--fused-vm` so the
-updated runtime is downloaded. Genuinely invalid targets are now rejected
-during checking: assigning through a `Json` field or index reports `T020`, and
-assigning to a captured closure variable reports `M020` because closure
-capture is read-only.
+uppercase-rooted dotted places such as `CONFIG.gravity`, list/array indexes,
+`Text` and `Int` map keys, `mut` parameter/`for mut` writebacks and compound
+assignments with the same semantics as `morrow run`. It also initializes
+typed struct globals and locals from field defaults, resolves variable-rooted
+paths before same-named modules, honors user functions shadowing free
+builtins such as `input`, and applies `Number` to `Int` conversions by
+truncating toward zero in calls and FFI arguments.
+
+If a failed assignment still reaches the runtime, the panic now names the
+target expression, root variable, declared type, function and source byte
+span, instead of only `assignment target is not a place`. Genuinely invalid
+targets are rejected during checking: assigning through a `Json` field or
+index reports `T020`, and assigning to a captured closure variable reports
+`M020` because closure capture is read-only.
+
+The updated CLI uses runtime cache schema v2, so it ignores and re-downloads
+an earlier cached v0.6.2 runtime automatically. If you are using an older CLI,
+delete `<cache>/runtimes/v0.6.2/` (find `<cache>` with `morrow clean`; the
+Linux default is `~/.cache/morrow`, or `$MORROW_HOME/cache`) and rebuild with
+`--fused-vm`.
 
 ## A VM-fused Windows executable fails under Wine
 

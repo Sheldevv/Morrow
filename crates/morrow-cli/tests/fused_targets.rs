@@ -3456,15 +3456,24 @@ fn vm_fused_assignment_forms_match_the_interpreter() {
     let project = base.join("app");
     write(
         &project.join("morrow.toml"),
-        "[package]\nname = \"AssignApp\"\nversion = \"0.1.0\"\nkind = \"application\"\n",
+        "[package]\nname = \"AssignApp\"\nversion = \"0.1.0\"\nkind = \"application\"\n\n[syntax]\nleniency = \"slight\"\n",
+    );
+    write(
+        &project.join("src/GameState.morrow"),
+        "enum GameState { Playing, Start, Gameover }\n",
     );
     let source = r#"type Point = { x: Int, y: Int }
 type Counter = { value: Int, items: List<Int>, child: Point }
+type Config = { gravity: Number = 900 }
+var CONFIG: Config
+var state: GameState = .Start
 var total: Int = 1
 var tally: Int = 5
 var numbers: List<Int> = [1, 2]
 var calls: Int = 0
 
+fn input() { print("user input") }
+fn takesInt(n: Int) -> Int { return n }
 fn bump(p: mut Int) {
     p += 1
 }
@@ -3474,6 +3483,15 @@ fn next() -> Int {
 }
 
 fn main() {
+    input()
+    print("defaults {CONFIG.gravity} {state == GameState.Start}")
+    CONFIG.gravity -= 100
+    var local: Config
+    local.gravity += 1
+    print("local {local.gravity}")
+    var ratio: Number = 1
+    ratio += 2.75
+    print("narrowed {takesInt(ratio)}")
     total = 7
     print("global {total}")
     tally += 3
@@ -3507,6 +3525,7 @@ fn main() {
 "#;
     write(&project.join("src/main.morrow"), source);
     let expected = concat!(
+        "user input\ndefaults 900 true\nlocal 901\nnarrowed 3\n",
         "global 7\ncompound global 8\nlist [1, 7]\nmut list [2, 7]\n",
         "nested 10 7 items [8, 7]\nmap 3 4\nimap one one\n",
         "xs [1, 2] calls 1\nys [3, 2] calls 2\n"

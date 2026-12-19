@@ -200,6 +200,7 @@ struct Interpreter<'a> {
     live_output: bool,
     steps: u64,
     depth: usize,
+    current_function: Option<String>,
 }
 
 const STEP_LIMIT: u64 = 50_000_000;
@@ -616,6 +617,7 @@ impl<'a> Interpreter<'a> {
             live_output,
             steps: 0,
             depth: 0,
+            current_function: None,
         }
     }
 
@@ -717,7 +719,13 @@ impl<'a> Interpreter<'a> {
         for (module, variable) in decls {
             let value = match &variable.value {
                 Some(expr) => self.eval_in_module_value(module, expr)?,
-                None => default_value(variable.ty.as_ref()),
+                None => {
+                    let previous = self.active_module;
+                    self.active_module = module;
+                    let result = self.default_value_for(variable.ty.as_ref());
+                    self.active_module = previous;
+                    result?
+                }
             };
             self.globals.insert((module, variable.name.clone()), value);
         }
@@ -839,6 +847,9 @@ impl<'a> Interpreter<'a> {
         }
         match (target, value) {
             (Ty::Float, Value::Int(number)) => Ok(Value::Float(number as f64)),
+            // `Number` carries either representation. A recorded conversion to
+            // `Int` truncates a float toward zero, matching `as Int`.
+            (Ty::Int, Value::Float(number)) => Ok(Value::Int(number as i64)),
             (Ty::Text, Value::Char(character)) => Ok(Value::Text(character.to_string())),
             (Ty::Option(_), value) => {
                 if matches!(value, Value::Enum { ref type_name, .. } if type_name == "Option") {
@@ -947,7 +958,7 @@ impl<'a> Interpreter<'a> {
                 type_args,
                 args,
             } => self.eval_generic_call(path, type_args, args, expr),
-            ExprKind::Path(segments) => self.eval_path(segments),
+            ExprKind::Path(segments) => self.eval_path(segments, expr.span),
             ExprKind::Variant { name, args } => {
                 let values = args
                     .iter()
@@ -1732,11 +1743,15 @@ impl<'a> Interpreter<'a> {
         result
     }
 
-    fn eval_path(&mut self, segments: &[String]) -> Eval {
+    fn eval_path(&mut self, segments: &[String], span: Span) -> Eval {
         if segments.len() == 2 && segments[0] == "Json" && segments[1] == "Null" {
             return Ok(Value::Json(JsonValue::Null));
         }
-        if segments.len() >= 2 {
+        // An enum or struct declared in the current program shadows a project
+        // module with the same name (`GameState.Playing` vs GameState.morrow).
+        let type_in_scope =
+            self.enums.contains_key(&segments[0]) || self.structs.contains_key(&segments[0]);
+        if segments.len() >= 2 && !type_in_scope {
             if let Some((candidates, consumed)) = self.module_candidates_for(segments) {
                 let rest = &segments[consumed..];
                 if !rest.is_empty() {
@@ -1752,6 +1767,15 @@ impl<'a> Interpreter<'a> {
                 value = self.read_field_at(&value, field_name, expr.span.start)?;
             }
             return Ok(value);
+        }
+        if segments.len() >= 2 {
+            if let Some(value) = self.lookup(&segments[0]) {
+                let mut value = value;
+                for field_name in &segments[1..] {
+                    value = self.read_field_at(&value, field_name, span.start)?;
+                }
+                return Ok(value);
+            }
         }
         if segments.len() == 1 {
             let name = &segments[0];
@@ -1820,6 +1844,12 @@ impl<'a> Interpreter<'a> {
             }
             if segments.len() == 1 {
                 let name = &segments[0];
+                // User declarations shadow free builtins of the same name, as
+                // they already do when referenced as values (`let f = input`).
+                if let Some(function) = self.functions.get(name).cloned() {
+                    let module = self.function_modules.get(name).copied();
+                    return self.invoke_function(&function, args, values, module);
+                }
                 if is_io_builtin_name(name) {
                     return self.eval_io_builtin(name, &values);
                 }
@@ -1843,10 +1873,6 @@ impl<'a> Interpreter<'a> {
                         return Ok(Value::Unit);
                     }
                     _ => {}
-                }
-                if let Some(function) = self.functions.get(name).cloned() {
-                    let module = self.function_modules.get(name).copied();
-                    return self.invoke_function(&function, args, values, module);
                 }
                 if let Some(decl) = self.structs.get(name).cloned() {
                     if matches!(decl.kind, StructKind::Alias(_)) {
@@ -2970,6 +2996,110 @@ impl<'a> Interpreter<'a> {
         self.read_field_at(base, name, expr.span.start)
     }
 
+    fn default_value_for(&mut self, ty: Option<&TypeExpr>) -> Result<Value, Signal> {
+        self.default_value_for_depth(ty, 0)
+    }
+
+    fn default_value_for_depth(
+        &mut self,
+        ty: Option<&TypeExpr>,
+        depth: usize,
+    ) -> Result<Value, Signal> {
+        if depth > 64 {
+            return Err(Signal::Panic(
+                "default value nesting limit reached; add an explicit initializer".into(),
+            ));
+        }
+        let Some(ty) = ty else {
+            return Ok(Value::Unit);
+        };
+        Ok(match &ty.kind {
+            TypeKind::Path { path, .. } => {
+                let name = path.last().cloned().unwrap_or_default();
+                match name.as_str() {
+                    "Int" | "Number" => Value::Int(0),
+                    "Float" => Value::Float(0.0),
+                    "Bool" => Value::Bool(false),
+                    "Text" => Value::Text(String::new()),
+                    "Char" => Value::Char('\0'),
+                    "Bytes" => Value::Bytes(Vec::new()),
+                    "List" | "Slice" => Value::List(Vec::new()),
+                    "Map" => Value::Map(Vec::new()),
+                    "Option" => none_value(),
+                    _ => {
+                        let Some(decl) = self.structs.get(&name).cloned() else {
+                            return Ok(Value::Unit);
+                        };
+                        match &decl.kind {
+                            StructKind::Alias(inner) => {
+                                return self.default_value_for_depth(Some(inner), depth + 1);
+                            }
+                            StructKind::Distinct(inner) => {
+                                let inner = self.default_value_for_depth(Some(inner), depth + 1)?;
+                                Value::Struct {
+                                    type_name: name.clone(),
+                                    fields: vec![("value".into(), inner)],
+                                }
+                            }
+                            StructKind::Product => {
+                                let previous = self.active_module;
+                                if let Some(Some(module)) = self.struct_modules.get(&name).copied()
+                                {
+                                    self.active_module = Some(module);
+                                }
+                                let result = (|| -> Result<Value, Signal> {
+                                    let mut fields = Vec::with_capacity(decl.fields.len());
+                                    for field in &decl.fields {
+                                        let value = if let Some(default) = &field.default {
+                                            self.eval_expr(default)?
+                                        } else {
+                                            self.default_value_for_depth(
+                                                Some(&field.ty),
+                                                depth + 1,
+                                            )?
+                                        };
+                                        fields.push((field.name.clone(), value));
+                                    }
+                                    let mut value = Value::Struct {
+                                        type_name: name.clone(),
+                                        fields,
+                                    };
+                                    if let Some(init) = &decl.init {
+                                        self.run_self_block(&mut value, init)?;
+                                    }
+                                    Ok(value)
+                                })();
+                                self.active_module = previous;
+                                return result;
+                            }
+                        }
+                    }
+                }
+            }
+            TypeKind::Option(_) => none_value(),
+            TypeKind::Array(inner, length) => {
+                let mut items = Vec::with_capacity(*length);
+                for _ in 0..*length {
+                    items.push(self.default_value_for_depth(Some(inner), depth + 1)?);
+                }
+                Value::Array(items)
+            }
+            TypeKind::Slice(_) => Value::List(Vec::new()),
+            TypeKind::Map(_, _) => Value::Map(Vec::new()),
+            TypeKind::Tuple(items) => {
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    values.push(self.default_value_for_depth(Some(item), depth + 1)?);
+                }
+                Value::Tuple(values)
+            }
+            TypeKind::Read(inner) | TypeKind::Write(inner) => {
+                return self.default_value_for_depth(Some(inner), depth + 1);
+            }
+            _ => Value::Unit,
+        })
+    }
+
     fn read_field_at(&self, base: &Value, name: &str, start: usize) -> Eval {
         match base {
             Value::Record(fields) => fields
@@ -3217,7 +3347,7 @@ impl<'a> Interpreter<'a> {
             } => {
                 let value = match value {
                     Some(value) => self.eval_expr(value)?,
-                    None => default_value(ty.as_ref()),
+                    None => self.default_value_for(ty.as_ref())?,
                 };
                 self.declare(name, value);
                 Ok(())
@@ -3226,9 +3356,12 @@ impl<'a> Interpreter<'a> {
                 // Resolve the target place before evaluating the right-hand
                 // side so index expressions run once and left-to-right, as in
                 // native lvalue code generation.
-                let (root, accessors) = self
-                    .resolve_place(place)?
-                    .ok_or_else(|| Signal::Panic("assignment target is not a place".into()))?;
+                let (root, accessors) = match self.resolve_place(place)? {
+                    Some(place_value) => place_value,
+                    None => {
+                        return Err(Signal::Panic(self.assignment_target_message(place)));
+                    }
+                };
                 if *op == AssignOp::Assign {
                     let new_value = self.eval_expr(value)?;
                     self.assign_root(&root, &accessors, new_value)?;
@@ -3292,11 +3425,35 @@ impl<'a> Interpreter<'a> {
         }
     }
 
+    fn assignment_target_message(&self, place: &Expr) -> String {
+        let target = describe_expr(place);
+        let root = place_root_name(place)
+            .map(|name| format!(", root `{name}`"))
+            .unwrap_or_default();
+        let ty = self
+            .declared_type_at(place.span.start)
+            .map(|ty| format!(", type `{ty}`"))
+            .unwrap_or_default();
+        let function = self
+            .current_function
+            .as_ref()
+            .map(|name| format!(", in function `{name}`"))
+            .unwrap_or_default();
+        format!(
+            "assignment target is not a place: `{target}`{root}{ty}{function} (source bytes {}..{})",
+            place.span.start, place.span.end
+        )
+    }
+
     fn resolve_place(&mut self, place: &Expr) -> Result<Option<(String, Vec<Accessor>)>, Signal> {
         Ok(match &place.kind {
-            ExprKind::Path(segments) if segments.len() == 1 => {
+            ExprKind::Path(segments) if !segments.is_empty() => {
                 if self.lookup(&segments[0]).is_some() {
-                    Some((segments[0].clone(), Vec::new()))
+                    let accessors = segments[1..]
+                        .iter()
+                        .map(|name| Accessor::Field(name.clone()))
+                        .collect();
+                    Some((segments[0].clone(), accessors))
                 } else {
                     None
                 }
@@ -3450,10 +3607,12 @@ impl<'a> Interpreter<'a> {
                 }
             }
         }
+        let previous_function = self.current_function.replace(function.name.clone());
         let mut result = match &function.body {
             FnBody::Block(block) => self.eval_block(block),
             FnBody::Expr(expr) => self.eval_expr(expr),
         };
+        self.current_function = previous_function;
         // `return` inside a function ends this call, not the program.
         result = match result {
             Err(Signal::Return(value)) => Ok(value),
@@ -3666,6 +3825,40 @@ fn pattern_literal_matches(literal: &PatternLiteral, value: &Value) -> bool {
         (PatternLiteral::Text(expected), Value::Text(actual)) => expected == actual,
         (PatternLiteral::Char(expected), Value::Char(actual)) => expected == actual,
         _ => false,
+    }
+}
+
+fn place_root_name(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Path(segments) => segments.first().cloned(),
+        ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => place_root_name(base),
+        _ => None,
+    }
+}
+
+fn describe_expr(expr: &Expr) -> String {
+    match &expr.kind {
+        ExprKind::Path(segments) => segments.join("."),
+        ExprKind::Field { base, name } => format!("{}.{name}", describe_expr(base)),
+        ExprKind::Index { base, .. } => format!("{}[..]", describe_expr(base)),
+        ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::GenericCall { .. } => {
+            "call expression".into()
+        }
+        ExprKind::Int(value) => value.to_string(),
+        ExprKind::Float(value) => value.to_string(),
+        ExprKind::Bool(value) => value.to_string(),
+        ExprKind::Char(value) => format!("{value:?}"),
+        ExprKind::Text(_) => "text literal".into(),
+        ExprKind::Unary { .. } => "unary expression".into(),
+        ExprKind::Binary { .. } => "binary expression".into(),
+        ExprKind::Closure { .. } => "closure".into(),
+        ExprKind::If { .. } => "if expression".into(),
+        ExprKind::Match { .. } => "match expression".into(),
+        other => format!("{other:?}")
+            .split(['(', ' '])
+            .next()
+            .unwrap_or("expression")
+            .to_string(),
     }
 }
 
@@ -4219,37 +4412,6 @@ fn apply_format(text: String, spec: &str, value: &Value) -> String {
         out = format!("{pad}{out}");
     }
     out
-}
-
-fn default_value(ty: Option<&TypeExpr>) -> Value {
-    let Some(ty) = ty else {
-        return Value::Unit;
-    };
-    match &ty.kind {
-        TypeKind::Path { path, args } => {
-            let name = path.last().cloned().unwrap_or_default();
-            match name.as_str() {
-                "Int" => Value::Int(0),
-                "Float" => Value::Float(0.0),
-                "Bool" => Value::Bool(false),
-                "Text" => Value::Text(String::new()),
-                "Char" => Value::Char('\0'),
-                "List" => {
-                    let _ = args;
-                    Value::List(Vec::new())
-                }
-                "Map" => Value::Map(Vec::new()),
-                "Option" => none_value(),
-                _ => Value::Unit,
-            }
-        }
-        TypeKind::Array(inner, length) => Value::Array(vec![default_value(Some(inner)); *length]),
-        TypeKind::Map(_, _) => Value::Map(Vec::new()),
-        TypeKind::Tuple(items) => {
-            Value::Tuple(items.iter().map(|ty| default_value(Some(ty))).collect())
-        }
-        _ => Value::Unit,
-    }
 }
 
 fn json_error(kind: &str, message: String) -> Value {
@@ -6162,5 +6324,60 @@ fn main() {
             "{}",
             result.stderr
         );
+    }
+
+    #[test]
+    fn typed_struct_defaults_and_dotted_global_paths_work() {
+        let source = r#"
+type Player = { x: Number = 127, y: Number = 244, label: Text = "bird" }
+type Config = { gravity: Number = 900, player: Player }
+var CONFIG: Config
+var player: Player
+
+fn main() {
+    var local: Config
+    print("{CONFIG.gravity} {CONFIG.player.x} {player.y} {player.label} {local.player.x}")
+    CONFIG.gravity += 1
+    local.player.x = 9
+    player.y -= 1
+    print("{CONFIG.gravity} {local.player.x} {player.y}")
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "900 127 244 bird 127\n901 9 243\n");
+    }
+
+    #[test]
+    fn user_function_shadows_free_builtin_but_qualified_io_still_works() {
+        let source = r#"
+fn input() { print("user input") }
+fn main() {
+    input()
+    print(std.io.readLine() ?? "eof")
+}
+"#;
+        let result = execute_with_stdin(source, "");
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(result.stdout, "user input\neof\n");
+    }
+
+    #[test]
+    fn runtime_invalid_assignment_diagnostic_names_function_and_span() {
+        let parsed = parse_program("fn main() {\n    (1 + 2) = 3\n}\n");
+        let checked = check(&parsed.program);
+        let result = run(&parsed.program, &checked.types, Vec::new());
+        assert_eq!(result.exit_code, 101);
+        assert!(
+            result.stderr.contains("assignment target is not a place:"),
+            "{}",
+            result.stderr
+        );
+        assert!(
+            result.stderr.contains("in function `main`"),
+            "{}",
+            result.stderr
+        );
+        assert!(result.stderr.contains("source bytes"), "{}", result.stderr);
     }
 }

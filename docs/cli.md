@@ -186,7 +186,10 @@ with `--no-download` or `MORROW_NO_DOWNLOAD`; offline builds (`--offline` or
 `MORROW_OFFLINE`) use only valid cached runtimes.
 
 The cache is stored under `<cache>/runtimes/<tag>/<target>/` (the user cache
-is `<MORROW_HOME>/cache` when `MORROW_HOME` is set). Each valid entry is
+is `<MORROW_HOME>/cache` when `MORROW_HOME` is set). The pointer and record
+schemas are versioned (`v2` in this release); entries written with an older
+schema are ignored and downloaded again, so rebuilt runtimes under the same
+release tag replace stale caches automatically. Each valid entry is
 `<archive-sha256>/archive/<archive>`, `<archive-sha256>/tree/...` and
 `<archive-sha256>/meta.json`, pointed to by an atomic `current.json` written
 from a temporary file. Downloads are staged as `.part` files and extracted in a

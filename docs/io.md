@@ -85,9 +85,12 @@ fn main(stdin: Stdin, stdout: Stdout, stderr: Stderr) {
 The free functions `input`, `readLine`, `readAll`, `write`, `print`, `println`,
 `writeln`, `writeLine`, `eprint`, `eprintln` and `flush` are the shortest way to do ordinary
 console I/O. They share the same stdin and output buffers as the capabilities.
-The stream capabilities work in the interpreter, bytecode VM and fused
-executables. The native C backend refuses `std.io` input and formatted output
-with `N001`; use the interpreter, bytecode VM or a fused executable.
+A user-declared function with the same name shadows the free builtin; for
+example, a game can define its own `fn input()` and call `std.io.input(...)`
+explicitly if it also needs console input. The stream capabilities work in the
+interpreter, bytecode VM and fused executables. The native C backend refuses
+`std.io` input and formatted output with `N001`; use the interpreter, bytecode
+VM or a fused executable.
 
 ## Tests, the playground and errors
 

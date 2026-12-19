@@ -2840,17 +2840,14 @@ impl<'a> Checker<'a> {
 
     fn check_place(&mut self, expr: &Expr) -> Ty {
         match &expr.kind {
-            ExprKind::Path(segments) if segments.len() == 1 => {
+            ExprKind::Path(segments)
+                if !segments.is_empty() && self.lookup(&segments[0]).is_some() =>
+            {
                 let name = &segments[0];
-                let variable = self.lookup(name).map(|var| (var.ty.clone(), var.moved));
-                let Some((ty, moved)) = variable else {
-                    self.error(
-                        "T011",
-                        format!("unknown name `{name}` in this scope"),
-                        expr.span,
-                    );
-                    return Ty::Unknown;
-                };
+                let (mut ty, moved) = self
+                    .lookup(name)
+                    .map(|var| (var.ty.clone(), var.moved))
+                    .expect("checked lookup above");
                 if moved {
                     self.error(
                         "M010",
@@ -2858,7 +2855,27 @@ impl<'a> Checker<'a> {
                         expr.span,
                     );
                 }
+                for field in &segments[1..] {
+                    if matches!(ty, Ty::Json) {
+                        self.error(
+                            "T020",
+                            "a `Json` value is read-only; convert or decode it into a typed record or `Map` before assigning through a field",
+                            expr.span,
+                        );
+                        return Ty::Unknown;
+                    }
+                    ty = self.field_type(&ty, field, expr.span);
+                }
                 ty
+            }
+            ExprKind::Path(segments) if segments.len() == 1 => {
+                let name = &segments[0];
+                self.error(
+                    "T011",
+                    format!("unknown name `{name}` in this scope"),
+                    expr.span,
+                );
+                Ty::Unknown
             }
             ExprKind::Field { base, name } => {
                 if let Some((index, rest)) = self.module_qualified_path(expr) {
@@ -3068,7 +3085,7 @@ impl<'a> Checker<'a> {
 
     fn is_mutable_place(&self, expr: &Expr) -> bool {
         match &expr.kind {
-            ExprKind::Path(segments) if segments.len() == 1 => self
+            ExprKind::Path(segments) if !segments.is_empty() => self
                 .lookup(&segments[0])
                 .map(|var| var.mutable && !var.moved)
                 .unwrap_or(false),
@@ -4636,11 +4653,13 @@ impl<'a> Checker<'a> {
             }
             if segments.len() == 1 {
                 let name = &segments[0];
-                if let Some(ty) = self.check_free_builtin(name, args, span) {
-                    return ty;
-                }
+                // A user-declared function shadows a free builtin with the same
+                // name, matching value resolution (`let f = input`).
                 if let Some(sig) = self.fns.get(name).cloned() {
                     return self.check_signature_call(&sig, args, span, false);
+                }
+                if let Some(ty) = self.check_free_builtin(name, args, span) {
+                    return ty;
                 }
                 if let Some(info) = self.structs.get(name).cloned() {
                     if info.distinct {
@@ -6829,7 +6848,7 @@ fn effective_use_items(declaration: &UseDecl) -> Vec<UseItem> {
 /// The root binding of a place expression, used for simple alias checks.
 fn place_root(expr: &Expr) -> Option<&str> {
     match &expr.kind {
-        ExprKind::Path(segments) if segments.len() == 1 => Some(&segments[0]),
+        ExprKind::Path(segments) => segments.first().map(String::as_str),
         ExprKind::Field { base, .. } => place_root(base),
         ExprKind::Index { base, .. } => place_root(base),
         _ => None,

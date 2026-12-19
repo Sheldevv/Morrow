@@ -19,6 +19,28 @@
   `.mbc`/`.mpk`, `--fused`, `--fused-vm` and the native supported subset; the
   FlappyBird VM-fused executable completes on Linux x86_64 and Windows x86_64
   under Wine.
+- **VM-fused defaults, dotted global paths, shadowing and numeric narrowing**:
+  fixed the remaining FlappyBird VM-fused failures. Uninitialized struct-typed
+  globals and locals now construct field defaults (nested structs, aliases,
+  distinct types, options, arrays, tuples, maps, lists and struct `init`
+  blocks) instead of `Unit`. Uppercase-rooted dotted reads and writes such as
+  `CONFIG.gravity` resolve the variable before module lookup, including plain
+  and compound assignment. A current-program enum or struct name shadows a
+  same-named project module (`GameState.Playing` vs `GameState.morrow`), a
+  user function shadows a same-named free std builtin (`fn input()`), and
+  qualified forms such as `std.io.input(...)` still call the builtin. A
+  recorded `Number` to `Int` conversion truncates a float toward zero in calls,
+  and therefore in FFI arguments such as raylib texture coordinates. Runtime
+  assignment fallback diagnostics now include the target expression, root,
+  declared type, function and source byte span. Regression tests cover these
+  cases across the interpreter, temporary bytecode, standalone `.mbc`,
+  `--fused`, `--fused-vm` and the existing native subset. The full FlappyBird
+  loop was verified on Linux x86_64 and Windows x86_64 under Wine with embedded
+  assets: start input, movement, pipe spawning and scoring, collision /
+  game-over and restart, without the original assets directory and without a
+  native compiler. The runtime cache schema is now v2, so an updated CLI
+  re-downloads the rebuilt v0.6.2 runtime instead of reusing an earlier cached
+  runtime under the same tag.
 - **Release separation for the VM-fused runtime fixes**: v0.6.1 release assets
   were built before the expanded VM-fused C FFI and Windows x64 trampoline fix,
   so a v0.6.1 CLI still downloaded the old runtimes. v0.6.2 is the release with

@@ -106,9 +106,21 @@ bytecode, standalone `.mbc`/`.mpk`, `--fused` and `--fused-vm` execution:
 mutable locals, top-level/module globals, struct and nested fields, list/array
 indexes, `Text` and `Int` map keys, `mut` parameter and `for mut` writebacks,
 and compound assignments must behave identically. The target place is resolved
-before the right-hand side, and index expressions run once. Invalid targets
-are rejected during checking instead of panicking at runtime (`T020` for `Json`
-field/index assignment, `M020` for assignment to a read-only closure capture).
+before the right-hand side, and index expressions run once. Uppercase-rooted
+dotted places such as `CONFIG.gravity` resolve the variable before module
+lookup, including as assignment targets. Invalid targets are rejected during
+checking instead of panicking at runtime (`T020` for `Json` field/index
+assignment, `M020` for assignment to a read-only closure capture); if the
+runtime still rejects a target it reports the target expression, root,
+declared type, function and source byte span.
+
+**X-7b.** Type defaults and name resolution are shared across those execution
+models: uninitialized typed variables use their type's default value,
+including struct field defaults, nested structs, aliases, distinct types and
+`init` blocks; a current-program enum or struct name shadows a same-named
+project module; a user function shadows a same-named free builtin while the
+qualified form still calls the builtin; and a recorded `Number` to `Int`
+conversion truncates a float toward zero in calls and FFI arguments.
 
 ## 25.4 The Morrow VM
 
