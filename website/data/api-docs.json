@@ -1,6 +1,6 @@
 {
   "schema": "morrow-api-docs-v1",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "modules": [
     {
       "source": "examples/morrow-library/src/lib.morrow",

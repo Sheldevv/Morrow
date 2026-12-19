@@ -4121,6 +4121,13 @@ impl<'a> Checker<'a> {
         if segments.len() == 2 && segments[0] == "Json" && segments[1] == "Null" {
             return Ty::Json;
         }
+        if segments.len() == 3
+            && segments[0] == "std"
+            && segments[1] == "math"
+            && is_math_constant(&segments[2])
+        {
+            return Ty::Float;
+        }
         if segments.len() >= 2
             && !self.enums.contains_key(&segments[0])
             && !self.structs.contains_key(&segments[0])
@@ -4240,6 +4247,9 @@ impl<'a> Checker<'a> {
                     Box::new(sig.ret.clone()),
                     sig.errors.clone(),
                 );
+            }
+            if is_math_constant(name) {
+                return Ty::Float;
             }
             if let Some(origins) = self.project_ambiguous_values.get(name).cloned() {
                 self.report_project_ambiguity(name, &origins, span);
@@ -4766,6 +4776,11 @@ impl<'a> Checker<'a> {
                     return ty;
                 }
             }
+            if segments.len() == 3 && segments[0] == "std" && segments[1] == "math" {
+                if let Some(ty) = self.check_math_builtin(&segments[2], args, span) {
+                    return ty;
+                }
+            }
             if let Some(ty) = self.check_static_builtin(segments, args, span, expected) {
                 return ty;
             }
@@ -4819,7 +4834,247 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_math_builtin(&mut self, name: &str, args: &[Arg], span: Span) -> Option<Ty> {
+        const FLOAT_UNARY: &[&str] = &[
+            "sqrt", "cbrt", "exp", "ln", "log2", "log10", "sin", "cos", "tan", "asin", "acos",
+            "atan", "sinh", "cosh", "tanh", "floor", "ceil", "round", "trunc", "degrees",
+            "radians", "sign",
+        ];
+        const FLOAT_BINARY: &[&str] = &["pow", "atan2", "hypot"];
+        const FLOAT_TERNARY: &[&str] = &["lerp", "inverseLerp", "smoothstep"];
+        const NON_PURE: &[&str] = &[
+            "seed",
+            "random",
+            "randomRange",
+            "randomInt",
+            "randomBool",
+            "randomNormal",
+            "randomGaussian",
+        ];
+        let known = matches!(
+            name,
+            "abs"
+                | "min"
+                | "max"
+                | "clamp"
+                | "remap"
+                | "isNaN"
+                | "isInfinite"
+                | "gcd"
+                | "lcm"
+                | "isPrime"
+                | "factorial"
+                | "seed"
+                | "random"
+                | "randomRange"
+                | "randomInt"
+                | "randomBool"
+                | "randomNormal"
+                | "randomGaussian"
+                | "noise"
+                | "noise2"
+                | "perlin"
+                | "perlin2"
+                | "fbm"
+                | "fbm1"
+        ) || FLOAT_UNARY.contains(&name)
+            || FLOAT_BINARY.contains(&name)
+            || FLOAT_TERNARY.contains(&name);
+        if !known {
+            return None;
+        }
+        if self.pure && NON_PURE.contains(&name) {
+            self.error(
+                "E010",
+                format!("a `pure` function cannot call `std.math.{name}`"),
+                span,
+            );
+        }
+        let arity = |checker: &mut Self, min: usize, max: usize| {
+            if args.len() < min || args.len() > max {
+                let expected = if min == max {
+                    format!("{min}")
+                } else {
+                    format!("{min} to {max}")
+                };
+                checker.error(
+                    "T031",
+                    format!(
+                        "`std.math.{name}` takes {expected} argument(s), found {}",
+                        args.len()
+                    ),
+                    span,
+                );
+            }
+        };
+        let float_args = |checker: &mut Self, count: usize| {
+            for index in 0..count.min(args.len()) {
+                let arg = &args[index];
+                let ty = checker.check_expr(&arg.value, Some(&Ty::Float));
+                checker.expect(&ty, &Ty::Float, arg.value.span);
+            }
+            for arg in args.iter().skip(count) {
+                checker.check_expr(&arg.value, None);
+            }
+        };
+        let int_args = |checker: &mut Self, count: usize| {
+            for index in 0..count.min(args.len()) {
+                let arg = &args[index];
+                let ty = checker.check_expr(&arg.value, Some(&Ty::Int));
+                checker.expect(&ty, &Ty::Int, arg.value.span);
+            }
+            for arg in args.iter().skip(count) {
+                checker.check_expr(&arg.value, None);
+            }
+        };
+        match name {
+            "abs" => {
+                arity(self, 1, 1);
+                if let Some(arg) = args.first() {
+                    let ty = self.check_expr(&arg.value, None);
+                    match ty {
+                        Ty::Int => return Some(Ty::Int),
+                        Ty::Float => return Some(Ty::Float),
+                        other => {
+                            self.error(
+                                "T030",
+                                format!("`std.math.abs` needs Int or Float, found `{other}`"),
+                                arg.value.span,
+                            );
+                            return Some(Ty::Unknown);
+                        }
+                    }
+                }
+                Some(Ty::Unknown)
+            }
+            "min" | "max" | "clamp" => {
+                let count = if name == "clamp" { 3 } else { 2 };
+                arity(self, count, count);
+                let mut selected = None;
+                for index in 0..count.min(args.len()) {
+                    let arg = &args[index];
+                    let ty = self.check_expr(&arg.value, selected.as_ref());
+                    let base = selected.get_or_insert_with(|| ty.clone());
+                    if !matches!(ty, Ty::Int | Ty::Float) {
+                        self.error(
+                            "T030",
+                            format!("`std.math.{name}` needs Int or Float, found `{ty}`"),
+                            arg.value.span,
+                        );
+                    } else if *base != ty {
+                        self.error(
+                            "T030",
+                            format!(
+                                "`std.math.{name}` needs arguments of the same Int or Float type"
+                            ),
+                            arg.value.span,
+                        );
+                    }
+                }
+                for arg in args.iter().skip(count) {
+                    self.check_expr(&arg.value, None);
+                }
+                Some(selected.unwrap_or(Ty::Unknown))
+            }
+            "gcd" | "lcm" => {
+                arity(self, 2, 2);
+                int_args(self, 2);
+                Some(Ty::Int)
+            }
+            "isPrime" => {
+                arity(self, 1, 1);
+                int_args(self, 1);
+                Some(Ty::Bool)
+            }
+            "factorial" => {
+                arity(self, 1, 1);
+                int_args(self, 1);
+                Some(Ty::Int)
+            }
+            "isNaN" | "isInfinite" => {
+                arity(self, 1, 1);
+                float_args(self, 1);
+                Some(Ty::Bool)
+            }
+            "remap" => {
+                arity(self, 5, 5);
+                float_args(self, 5);
+                Some(Ty::Float)
+            }
+            "seed" => {
+                arity(self, 1, 1);
+                int_args(self, 1);
+                Some(Ty::Unit)
+            }
+            "random" | "randomGaussian" => {
+                arity(self, 0, 0);
+                Some(Ty::Float)
+            }
+            "randomBool" => {
+                arity(self, 0, 0);
+                Some(Ty::Bool)
+            }
+            "randomRange" | "randomNormal" => {
+                arity(self, 2, 2);
+                float_args(self, 2);
+                Some(Ty::Float)
+            }
+            "randomInt" => {
+                arity(self, 2, 2);
+                int_args(self, 2);
+                Some(Ty::Int)
+            }
+            "noise" | "perlin" => {
+                arity(self, 1, 1);
+                float_args(self, 1);
+                Some(Ty::Float)
+            }
+            "noise2" | "perlin2" => {
+                arity(self, 2, 2);
+                float_args(self, 2);
+                Some(Ty::Float)
+            }
+            "fbm" => {
+                arity(self, 2, 3);
+                float_args(self, 2);
+                if let Some(arg) = args.get(2) {
+                    let ty = self.check_expr(&arg.value, Some(&Ty::Int));
+                    self.expect(&ty, &Ty::Int, arg.value.span);
+                }
+                Some(Ty::Float)
+            }
+            "fbm1" => {
+                arity(self, 1, 2);
+                float_args(self, 1);
+                if let Some(arg) = args.get(1) {
+                    let ty = self.check_expr(&arg.value, Some(&Ty::Int));
+                    self.expect(&ty, &Ty::Int, arg.value.span);
+                }
+                Some(Ty::Float)
+            }
+            other if FLOAT_UNARY.contains(&other) => {
+                arity(self, 1, 1);
+                float_args(self, 1);
+                Some(Ty::Float)
+            }
+            other if FLOAT_BINARY.contains(&other) => {
+                arity(self, 2, 2);
+                float_args(self, 2);
+                Some(Ty::Float)
+            }
+            other if FLOAT_TERNARY.contains(&other) => {
+                arity(self, 3, 3);
+                float_args(self, 3);
+                Some(Ty::Float)
+            }
+            _ => None,
+        }
+    }
+
     fn check_free_builtin(&mut self, name: &str, args: &[Arg], span: Span) -> Option<Ty> {
+        if let Some(ty) = self.check_math_builtin(name, args, span) {
+            return Some(ty);
+        }
         match name {
             "print" | "println" | "writeln" | "writeLine" | "eprintln" | "eprint" | "write" => {
                 if self.pure {
@@ -6816,6 +7071,10 @@ fn literal_text(expr: &Expr) -> Option<String> {
 }
 
 /// Dotted path of a `Path` or nested `Field` expression.
+fn is_math_constant(name: &str) -> bool {
+    matches!(name, "PI" | "TAU" | "E")
+}
+
 fn expression_path_segments(expr: &Expr) -> Option<Vec<String>> {
     match &expr.kind {
         ExprKind::Path(segments) => Some(segments.clone()),

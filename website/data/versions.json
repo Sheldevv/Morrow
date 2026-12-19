@@ -1,6 +1,6 @@
 {
   "schema": "morrow-docs-versions-v1",
-  "current": "0.6.2",
+  "current": "0.6.3",
   "stable_version": "0.6.2",
   "channels": [
     {
@@ -11,8 +11,8 @@
     },
     {
       "id": "dev",
-      "label": "Development 0.6.2",
-      "version": "0.6.2",
+      "label": "Development 0.6.3",
+      "version": "0.6.3",
       "docs": "data/docs.json"
     }
   ]

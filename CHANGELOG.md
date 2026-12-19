@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.6.3 — 19 December 2026
+
+### Added
+
+- **`std.math` math, random numbers and noise**: `use std.math` (or
+  qualified `std.math.*`) now provides predeclared constants `PI`, `TAU` and
+  `E`; numeric helpers `abs`, `min`, `max`, `clamp`, `sqrt`, `cbrt`, `pow`,
+  `exp`, `ln`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`,
+  `atan2`, `sinh`, `cosh`, `tanh`, `floor`, `ceil`, `round`, `trunc`, `hypot`,
+  `sign`, `lerp`, `inverseLerp`, `remap`, `smoothstep`, `degrees`, `radians`,
+  `isNaN` and `isInfinite`; integer helpers `gcd`, `lcm`, `isPrime` and
+  `factorial`; a deterministic SplitMix64 generator with `seed`, `random`,
+  `randomRange`, `randomInt`, `randomBool`, `randomGaussian` and
+  `randomNormal`; and deterministic noise with `noise`, `noise2`, `perlin`,
+  `perlin2`, `fbm` and `fbm1`. Math and noise helpers are allowed in `pure`
+  functions; generator helpers report `E010` there. User declarations shadow
+  unqualified names while qualified forms always call the builtin. The
+  interpreter, bytecode VM, standalone VM, `--fused` executables, native C
+  backend and WebAssembly share the same algorithms and produce matching
+  results for the same seed and coordinates. Added `docs/math.md`,
+  `examples/math.morrow`, language-server hover docs, `crates/morrow-cli/tests/math.rs`
+  end-to-end and parity tests, and `std.math` reference updates.
+- Rebuilt v0.6.3 release assets: CLI and standalone MorrowVM runtimes for all
+  five targets, VS Code and Zed extension packages (`0.6.3`), checksums,
+  release metadata and regenerated website documentation data.
+
 ## 0.6.2 — 19 December 2026
 
 ### Fixed

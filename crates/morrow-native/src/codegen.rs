@@ -3296,6 +3296,9 @@ static void m_assets_prepare(void) {
             if let Some(constant) = self.resolve_constant(path) {
                 return self.literal_typed(&constant.value, Some(constant.ty));
             }
+            if let Some(constant) = Self::math_constant_expr(name) {
+                return Ok(constant.into());
+            }
             return Err(Diagnostic::error(
                 "N001",
                 format!("the native backend cannot use `{name}` as a value"),
@@ -3326,6 +3329,16 @@ static void m_assets_prepare(void) {
                     self.field_chain(global.c_name.clone(), global.ty, &path[1..], span)?;
                 return Ok(code);
             }
+        }
+        let constant = if path.len() == 1 {
+            Self::math_constant_expr(&path[0])
+        } else if path.len() == 3 && path[0] == "std" && path[1] == "math" {
+            Self::math_constant_expr(&path[2])
+        } else {
+            None
+        };
+        if let Some(constant) = constant {
+            return Ok(constant.into());
         }
         Err(Diagnostic::error(
             "N001",
@@ -3453,6 +3466,12 @@ static void m_assets_prepare(void) {
                 callee.span,
             ));
         };
+        if path.len() == 3 && path[0] == "std" && path[1] == "math" {
+            if let Some(code) = self.call_math(&path[2], args, expr.span)? {
+                return Ok(code);
+            }
+            return self.call_user(&path, args, expr);
+        }
         if path.len() != 1 {
             return self.call_user(&path, args, expr);
         }
@@ -3464,6 +3483,9 @@ static void m_assets_prepare(void) {
             && self.resolve_function(&path).is_some()
         {
             return self.call_user(&path, args, expr);
+        }
+        if let Some(code) = self.call_math(name, args, expr.span)? {
+            return Ok(code);
         }
         match name.as_str() {
             "print" | "eprintln" => {
@@ -3515,6 +3537,260 @@ static void m_assets_prepare(void) {
                 Ok(format!("m_assert({condition}, {message})"))
             }
             _ => self.call_user(&path, args, expr),
+        }
+    }
+
+    fn math_constant_expr(name: &str) -> Option<&'static str> {
+        match name {
+            "PI" => Some("(3.141592653589793)"),
+            "TAU" => Some("(6.283185307179586)"),
+            "E" => Some("(2.718281828459045)"),
+            _ => None,
+        }
+    }
+
+    fn math_call_type(&self, name: &str, args: &[Arg]) -> Option<CType> {
+        match name {
+            "abs" | "min" | "max" | "clamp" => args
+                .first()
+                .and_then(|arg| self.ty(&arg.value).ok())
+                .filter(|ty| matches!(ty, CType::Int | CType::Float)),
+            "gcd" | "lcm" | "factorial" | "randomInt" => Some(CType::Int),
+            "isPrime" | "isNaN" | "isInfinite" | "randomBool" => Some(CType::Bool),
+            "seed" => Some(CType::Unit),
+            "sqrt" | "cbrt" | "pow" | "exp" | "ln" | "log2" | "log10" | "sin" | "cos" | "tan"
+            | "asin" | "acos" | "atan" | "atan2" | "sinh" | "cosh" | "tanh" | "floor" | "ceil"
+            | "round" | "trunc" | "hypot" | "sign" | "lerp" | "inverseLerp" | "remap"
+            | "smoothstep" | "degrees" | "radians" | "random" | "randomRange" | "randomNormal"
+            | "randomGaussian" | "noise" | "noise2" | "perlin" | "perlin2" | "fbm" | "fbm1" => {
+                Some(CType::Float)
+            }
+            _ => None,
+        }
+    }
+
+    fn math_float_arg(&mut self, args: &[Arg], index: usize, name: &str, span: Span) -> Cg<String> {
+        let Some(arg) = args.get(index) else {
+            return Err(self.unsupported(&format!("`std.math.{name}` argument {index}"), span));
+        };
+        self.coerce_expr(&arg.value, CType::Float)
+    }
+
+    fn math_int_arg(&mut self, args: &[Arg], index: usize, name: &str, span: Span) -> Cg<String> {
+        let Some(arg) = args.get(index) else {
+            return Err(self.unsupported(&format!("`std.math.{name}` argument {index}"), span));
+        };
+        self.coerce_expr(&arg.value, CType::Int)
+    }
+
+    fn call_math(&mut self, name: &str, args: &[Arg], span: Span) -> Cg<Option<String>> {
+        let code = match name {
+            "abs" => {
+                let Some(arg) = args.first() else {
+                    return Err(self.unsupported("`std.math.abs` argument", span));
+                };
+                let code = self.expr(&arg.value)?;
+                match self.ty(&arg.value)? {
+                    CType::Int => format!("m_math_abs_i({code})"),
+                    CType::Float => format!("fabs({code})"),
+                    _ => return Err(self.unsupported("`std.math.abs` argument type", span)),
+                }
+            }
+            "min" | "max" | "clamp" => {
+                let Some(first) = args.first() else {
+                    return Err(self.unsupported(&format!("`std.math.{name}` argument"), span));
+                };
+                let ty = self.ty(&first.value)?;
+                let count = if name == "clamp" { 3 } else { 2 };
+                let mut values = Vec::new();
+                for index in 0..count {
+                    values.push(self.math_float_or_int_arg(args, index, ty, name, span)?);
+                }
+                let (a, b) = (values[0].clone(), values[1].clone());
+                match (name, ty) {
+                    ("min", CType::Int) => format!("m_math_min_i({a}, {b})"),
+                    ("max", CType::Int) => format!("m_math_max_i({a}, {b})"),
+                    ("min", CType::Float) => format!("fmin({a}, {b})"),
+                    ("max", CType::Float) => format!("fmax({a}, {b})"),
+                    ("clamp", CType::Int) => {
+                        format!("m_math_clamp_i({a}, {b}, {})", values[2])
+                    }
+                    ("clamp", CType::Float) => {
+                        format!("m_math_clamp({a}, {b}, {})", values[2])
+                    }
+                    _ => return Err(self.unsupported("this std.math function", span)),
+                }
+            }
+            "sqrt" | "cbrt" | "exp" | "ln" | "log2" | "log10" | "sin" | "cos" | "tan" | "asin"
+            | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "floor" | "ceil" | "round" | "trunc"
+            | "sign" => {
+                let value = self.math_float_arg(args, 0, name, span)?;
+                let function = match name {
+                    "sqrt" => "sqrt",
+                    "cbrt" => "cbrt",
+                    "exp" => "exp",
+                    "ln" => "log",
+                    "log2" => "log2",
+                    "log10" => "log10",
+                    "sin" => "sin",
+                    "cos" => "cos",
+                    "tan" => "tan",
+                    "asin" => "asin",
+                    "acos" => "acos",
+                    "atan" => "atan",
+                    "sinh" => "sinh",
+                    "cosh" => "cosh",
+                    "tanh" => "tanh",
+                    "floor" => "floor",
+                    "ceil" => "ceil",
+                    "round" => "round",
+                    "trunc" => "trunc",
+                    "sign" => "m_math_sign",
+                    _ => unreachable!(),
+                };
+                format!("{function}({value})")
+            }
+            "pow" | "atan2" | "hypot" => {
+                let a = self.math_float_arg(args, 0, name, span)?;
+                let b = self.math_float_arg(args, 1, name, span)?;
+                let function = match name {
+                    "pow" => "pow",
+                    "atan2" => "atan2",
+                    "hypot" => "hypot",
+                    _ => unreachable!(),
+                };
+                format!("{function}({a}, {b})")
+            }
+            "degrees" | "radians" => {
+                let value = self.math_float_arg(args, 0, name, span)?;
+                let factor = if name == "degrees" {
+                    "57.29577951308232"
+                } else {
+                    "0.017453292519943295"
+                };
+                format!("({value} * {factor})")
+            }
+            "isNaN" => {
+                let value = self.math_float_arg(args, 0, name, span)?;
+                format!("(isnan({value}) != 0)")
+            }
+            "isInfinite" => {
+                let value = self.math_float_arg(args, 0, name, span)?;
+                format!("(isinf({value}) != 0)")
+            }
+            "lerp" | "inverseLerp" | "smoothstep" => {
+                let a = self.math_float_arg(args, 0, name, span)?;
+                let b = self.math_float_arg(args, 1, name, span)?;
+                let c = self.math_float_arg(args, 2, name, span)?;
+                let function = match name {
+                    "lerp" => "m_math_lerp",
+                    "inverseLerp" => "m_math_inverse_lerp",
+                    "smoothstep" => "m_math_smoothstep",
+                    _ => unreachable!(),
+                };
+                format!("{function}({a}, {b}, {c})")
+            }
+            "remap" => {
+                let value = self.math_float_arg(args, 0, name, span)?;
+                let in_min = self.math_float_arg(args, 1, name, span)?;
+                let in_max = self.math_float_arg(args, 2, name, span)?;
+                let out_min = self.math_float_arg(args, 3, name, span)?;
+                let out_max = self.math_float_arg(args, 4, name, span)?;
+                format!("m_math_remap({value}, {in_min}, {in_max}, {out_min}, {out_max})")
+            }
+            "gcd" | "lcm" => {
+                let a = self.math_int_arg(args, 0, name, span)?;
+                let b = self.math_int_arg(args, 1, name, span)?;
+                let function = if name == "gcd" {
+                    "m_math_gcd"
+                } else {
+                    "m_math_lcm"
+                };
+                format!("{function}({a}, {b})")
+            }
+            "isPrime" => {
+                let value = self.math_int_arg(args, 0, name, span)?;
+                format!("m_math_is_prime({value})")
+            }
+            "factorial" => {
+                let value = self.math_int_arg(args, 0, name, span)?;
+                format!("m_math_factorial({value})")
+            }
+            "seed" => {
+                let value = self.math_int_arg(args, 0, name, span)?;
+                format!("m_math_seed({value})")
+            }
+            "random" => "m_math_random()".into(),
+            "randomBool" => "m_math_random_bool()".into(),
+            "randomGaussian" => "m_math_random_gaussian()".into(),
+            "randomRange" => {
+                let min = self.math_float_arg(args, 0, name, span)?;
+                let max = self.math_float_arg(args, 1, name, span)?;
+                format!("m_math_random_range({min}, {max})")
+            }
+            "randomNormal" => {
+                let mean = self.math_float_arg(args, 0, name, span)?;
+                let stddev = self.math_float_arg(args, 1, name, span)?;
+                format!("m_math_random_normal({mean}, {stddev})")
+            }
+            "randomInt" => {
+                let min = self.math_int_arg(args, 0, name, span)?;
+                let max = self.math_int_arg(args, 1, name, span)?;
+                format!("m_math_random_int({min}, {max})")
+            }
+            "noise" | "perlin" => {
+                let value = self.math_float_arg(args, 0, name, span)?;
+                let function = if name == "noise" {
+                    "m_math_noise"
+                } else {
+                    "m_math_perlin"
+                };
+                format!("{function}({value})")
+            }
+            "noise2" | "perlin2" => {
+                let x = self.math_float_arg(args, 0, name, span)?;
+                let y = self.math_float_arg(args, 1, name, span)?;
+                let function = if name == "noise2" {
+                    "m_math_noise2"
+                } else {
+                    "m_math_perlin2"
+                };
+                format!("{function}({x}, {y})")
+            }
+            "fbm" => {
+                let x = self.math_float_arg(args, 0, name, span)?;
+                let y = self.math_float_arg(args, 1, name, span)?;
+                let octaves = match args.get(2) {
+                    Some(_) => self.math_int_arg(args, 2, name, span)?,
+                    None => "INT64_C(4)".into(),
+                };
+                format!("m_math_fbm({x}, {y}, {octaves})")
+            }
+            "fbm1" => {
+                let x = self.math_float_arg(args, 0, name, span)?;
+                let octaves = match args.get(1) {
+                    Some(_) => self.math_int_arg(args, 1, name, span)?,
+                    None => "INT64_C(4)".into(),
+                };
+                format!("m_math_fbm1({x}, {octaves})")
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(code))
+    }
+
+    fn math_float_or_int_arg(
+        &mut self,
+        args: &[Arg],
+        index: usize,
+        ty: CType,
+        name: &str,
+        span: Span,
+    ) -> Cg<String> {
+        match ty {
+            CType::Int => self.math_int_arg(args, index, name, span),
+            CType::Float => self.math_float_arg(args, index, name, span),
+            _ => Err(self.unsupported("this std.math argument type", span)),
         }
     }
 
@@ -3767,7 +4043,20 @@ static void m_assets_prepare(void) {
                         }
                     }
                 }
-                self.resolve_constant(path).map(|constant| constant.ty)
+                if let Some(constant) = self.resolve_constant(path) {
+                    return Ok(constant.ty);
+                }
+                if path.len() == 1 && Self::math_constant_expr(&path[0]).is_some() {
+                    return Ok(CType::Float);
+                }
+                if path.len() == 3
+                    && path[0] == "std"
+                    && path[1] == "math"
+                    && Self::math_constant_expr(&path[2]).is_some()
+                {
+                    return Ok(CType::Float);
+                }
+                None
             }
             ExprKind::Field { base, name } => {
                 if let ExprKind::Path(path) = &base.kind {
@@ -3854,7 +4143,7 @@ static void m_assets_prepare(void) {
                 }
                 _ => None,
             },
-            ExprKind::Call { callee, .. } => match callee_path(callee) {
+            ExprKind::Call { callee, args } => match callee_path(callee) {
                 Some(path) if path.len() == 1 => match path[0].as_str() {
                     "print" | "eprintln" | "panic" | "assert" => Some(CType::Unit),
                     _ => {
@@ -3872,9 +4161,18 @@ static void m_assets_prepare(void) {
                                 }
                             }
                         }
-                        self.resolve_function(&path).map(|signature| signature.ret)
+                        if let Some(signature) = self.resolve_function(&path) {
+                            return Ok(signature.ret);
+                        }
+                        if let Some(ty) = self.math_call_type(&path[0], args) {
+                            return Ok(ty);
+                        }
+                        None
                     }
                 },
+                Some(path) if path.len() == 3 && path[0] == "std" && path[1] == "math" => {
+                    self.math_call_type(&path[2], args)
+                }
                 Some(path) => self.resolve_function(&path).map(|signature| signature.ret),
                 None => None,
             },
@@ -4585,5 +4883,199 @@ static void m_panic(MStr *message) {
 
 static void m_assert(bool condition, MStr *message) {
     if (!condition) m_panic(message);
+}
+
+/* std.math helpers: mirrored by crates/morrow-interpreter/src/host_math.rs. */
+static uint64_t m_math_rng_state = 0x4D4F52524F572121ULL;
+static uint64_t m_math_mix64(uint64_t value) {
+    value = (value ^ (value >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    value = (value ^ (value >> 27)) * 0x94D049BB133111EBULL;
+    return value ^ (value >> 31);
+}
+static uint64_t m_math_hash1(int64_t index) {
+    return m_math_mix64(((uint64_t)index * 0x9E3779B97F4A7C15ULL) ^ 0x6A09E667F3BCC908ULL);
+}
+static uint64_t m_math_hash2(int64_t x, int64_t y) {
+    return m_math_mix64(((uint64_t)x * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)y * 0xC2B2AE3D27D4EB4FULL) ^ 0x6A09E667F3BCC908ULL);
+}
+static double m_math_hash_unit(uint64_t hash) {
+    return (double)(hash >> 11) * (1.0 / 9007199254740992.0);
+}
+static double m_math_fade(double t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0); }
+static double m_math_lerp(double a, double b, double t) { return a + (b - a) * t; }
+static double m_math_inverse_lerp(double a, double b, double value) {
+    double range = b - a;
+    return range == 0.0 ? 0.0 : (value - a) / range;
+}
+static double m_math_clamp(double value, double min, double max) {
+    return value < min ? min : (value > max ? max : value);
+}
+static double m_math_sign(double x) {
+    return x > 0.0 ? 1.0 : (x < 0.0 ? -1.0 : x);
+}
+static double m_math_smoothstep(double edge0, double edge1, double x) {
+    double t = m_math_clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+static double m_math_remap(double value, double in_min, double in_max, double out_min, double out_max) {
+    return m_math_lerp(out_min, out_max, m_math_inverse_lerp(in_min, in_max, value));
+}
+static double m_math_noise(double x) {
+    double base = floor(x);
+    int64_t ix = (int64_t)base;
+    double fx = x - base;
+    double a = m_math_hash_unit(m_math_hash1(ix));
+    double b = m_math_hash_unit(m_math_hash1(ix + 1));
+    return m_math_lerp(a, b, m_math_fade(fx));
+}
+static double m_math_noise2(double x, double y) {
+    double bx = floor(x);
+    double by = floor(y);
+    int64_t ix = (int64_t)bx;
+    int64_t iy = (int64_t)by;
+    double fx = x - bx;
+    double fy = y - by;
+    double a = m_math_hash_unit(m_math_hash2(ix, iy));
+    double b = m_math_hash_unit(m_math_hash2(ix + 1, iy));
+    double c = m_math_hash_unit(m_math_hash2(ix, iy + 1));
+    double d = m_math_hash_unit(m_math_hash2(ix + 1, iy + 1));
+    return m_math_lerp(m_math_lerp(a, b, m_math_fade(fx)), m_math_lerp(c, d, m_math_fade(fx)), m_math_fade(fy));
+}
+static double m_math_perlin(double x) {
+    double base = floor(x);
+    int64_t ix = (int64_t)base;
+    double fx = x - base;
+    double g0 = (m_math_hash1(ix) & 1) == 0 ? 1.0 : -1.0;
+    double g1 = (m_math_hash1(ix + 1) & 1) == 0 ? 1.0 : -1.0;
+    double a = g0 * fx;
+    double b = g1 * (fx - 1.0);
+    return m_math_lerp(a, b, m_math_fade(fx));
+}
+static void m_math_gradient(uint64_t index, double *gx, double *gy) {
+    const double s = 0.7071067811865476;
+    switch (index & 7) {
+        case 0: *gx = 1.0; *gy = 0.0; break;
+        case 1: *gx = s; *gy = s; break;
+        case 2: *gx = 0.0; *gy = 1.0; break;
+        case 3: *gx = -s; *gy = s; break;
+        case 4: *gx = -1.0; *gy = 0.0; break;
+        case 5: *gx = -s; *gy = -s; break;
+        case 6: *gx = 0.0; *gy = -1.0; break;
+        default: *gx = s; *gy = -s; break;
+    }
+}
+static double m_math_perlin2(double x, double y) {
+    double bx = floor(x);
+    double by = floor(y);
+    int64_t ix = (int64_t)bx;
+    int64_t iy = (int64_t)by;
+    double fx = x - bx;
+    double fy = y - by;
+    double gx00, gy00, gx10, gy10, gx01, gy01, gx11, gy11;
+    m_math_gradient(m_math_hash2(ix, iy), &gx00, &gy00);
+    m_math_gradient(m_math_hash2(ix + 1, iy), &gx10, &gy10);
+    m_math_gradient(m_math_hash2(ix, iy + 1), &gx01, &gy01);
+    m_math_gradient(m_math_hash2(ix + 1, iy + 1), &gx11, &gy11);
+    double n00 = gx00 * fx + gy00 * fy;
+    double n10 = gx10 * (fx - 1.0) + gy10 * fy;
+    double n01 = gx01 * fx + gy01 * (fy - 1.0);
+    double n11 = gx11 * (fx - 1.0) + gy11 * (fy - 1.0);
+    double nx0 = m_math_lerp(n00, n10, m_math_fade(fx));
+    double nx1 = m_math_lerp(n01, n11, m_math_fade(fx));
+    return m_math_lerp(nx0, nx1, m_math_fade(fy)) * 1.4142135623730951;
+}
+static double m_math_fbm(double x, double y, int64_t octaves) {
+    if (octaves < 1 || octaves > 16) m_panic(m_text("fbm: octaves must be between 1 and 16"));
+    double total = 0.0, amplitude = 1.0, normal = 0.0, frequency = 1.0;
+    for (int64_t index = 0; index < octaves; index++) {
+        total += m_math_noise2(x * frequency + (double)index * 17.0, y * frequency - (double)index * 13.0) * amplitude;
+        normal += amplitude;
+        amplitude *= 0.5;
+        frequency *= 2.0;
+    }
+    return total / normal;
+}
+static double m_math_fbm1(double x, int64_t octaves) {
+    if (octaves < 1 || octaves > 16) m_panic(m_text("fbm: octaves must be between 1 and 16"));
+    double total = 0.0, amplitude = 1.0, normal = 0.0, frequency = 1.0;
+    for (int64_t index = 0; index < octaves; index++) {
+        total += m_math_noise(x * frequency + (double)index * 17.0) * amplitude;
+        normal += amplitude;
+        amplitude *= 0.5;
+        frequency *= 2.0;
+    }
+    return total / normal;
+}
+static void m_math_seed(int64_t value) { m_math_rng_state = (uint64_t)value; }
+static uint64_t m_math_next(void) {
+    m_math_rng_state += 0x9E3779B97F4A7C15ULL;
+    return m_math_mix64(m_math_rng_state);
+}
+static double m_math_random(void) {
+    return (double)(m_math_next() >> 11) * (1.0 / 9007199254740992.0);
+}
+static double m_math_random_range(double min, double max) {
+    if (min > max) m_panic(m_text("randomRange: min must not be greater than max"));
+    return min + m_math_random() * (max - min);
+}
+static int64_t m_math_random_int(int64_t min, int64_t max) {
+    if (min > max) m_panic(m_text("randomInt: min must not be greater than max"));
+    uint64_t span = (uint64_t)max - (uint64_t)min + 1;
+    uint64_t next = m_math_next();
+    uint64_t offset = span == 0 ? next : next % span;
+    return (int64_t)((uint64_t)min + offset);
+}
+static bool m_math_random_bool(void) { return (m_math_next() & 1) != 0; }
+static double m_math_random_gaussian(void) {
+    double u1 = 1.0 - m_math_random();
+    double u2 = m_math_random();
+    return sqrt(-2.0 * log(u1)) * cos(6.283185307179586 * u2);
+}
+static double m_math_random_normal(double mean, double stddev) {
+    return mean + stddev * m_math_random_gaussian();
+}
+static int64_t m_math_abs_i(int64_t value) {
+    if (value == INT64_MIN) m_panic(m_text("math.abs: result overflows Int"));
+    return value < 0 ? -value : value;
+}
+static int64_t m_math_min_i(int64_t a, int64_t b) { return a < b ? a : b; }
+static int64_t m_math_max_i(int64_t a, int64_t b) { return a > b ? a : b; }
+static int64_t m_math_clamp_i(int64_t value, int64_t min, int64_t max) {
+    return value < min ? min : (value > max ? max : value);
+}
+static int64_t m_math_gcd(int64_t a, int64_t b) {
+    uint64_t x = a < 0 ? (uint64_t)(-(a + 1)) + 1 : (uint64_t)a;
+    uint64_t y = b < 0 ? (uint64_t)(-(b + 1)) + 1 : (uint64_t)b;
+    while (y != 0) {
+        uint64_t rest = x % y;
+        x = y;
+        y = rest;
+    }
+    if (x > (uint64_t)INT64_MAX) m_panic(m_text("gcd: result overflows Int"));
+    return (int64_t)x;
+}
+static int64_t m_math_lcm(int64_t a, int64_t b) {
+    if (a == 0 || b == 0) return 0;
+    uint64_t a_abs = a < 0 ? (uint64_t)(-(a + 1)) + 1 : (uint64_t)a;
+    uint64_t b_abs = b < 0 ? (uint64_t)(-(b + 1)) + 1 : (uint64_t)b;
+    uint64_t divisor = (uint64_t)m_math_gcd(a, b);
+    unsigned __int128 result = (unsigned __int128)(a_abs / divisor) * (unsigned __int128)b_abs;
+    if (result > (unsigned __int128)INT64_MAX) m_panic(m_text("lcm: result overflows Int"));
+    return (int64_t)result;
+}
+static bool m_math_is_prime(int64_t n) {
+    if (n < 2) return false;
+    if (n < 4) return true;
+    if (n % 2 == 0 || n % 3 == 0) return false;
+    for (int64_t factor = 5; factor <= n / factor; factor += 6) {
+        if (n % factor == 0 || n % (factor + 2) == 0) return false;
+    }
+    return true;
+}
+static int64_t m_math_factorial(int64_t n) {
+    if (n < 0 || n > 20) m_panic(m_text("factorial: argument must be between 0 and 20"));
+    int64_t result = 1;
+    for (int64_t value = 2; value <= n; value++) result *= value;
+    return result;
 }
 "#;

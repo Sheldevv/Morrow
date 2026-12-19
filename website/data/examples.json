@@ -146,6 +146,14 @@
       "source": "// Maps hold arbitrary keys. A map is not a record: keys are looked up at\n// runtime, so use a map when the key is not fixed in the source.\nfn main() {\n    var scores = map { \"Ada\": 42, \"Grace\": 51 }\n    scores[\"Linus\"] = 37\n    let ada = scores[\"Ada\"] ?? 0\n    print(\"Ada has {ada}\")\n    let missing = scores.get(\"Nobody\") ?? 0\n    print(\"missing: {missing}\")\n\n    // Iteration order is not specified; `sorted` gives a stable order by key.\n    for (name, score) in scores.sorted() {\n        print(\"{name} -> {score}\")\n    }\n\n    var heights: Map<Int, Text> = Map.new()\n    heights.insert(1, \"one\")\n    heights.insert(2, \"two\")\n    print(heights[2] ?? \"missing\")\n}\n"
     },
     {
+      "name": "math",
+      "file": "examples/math.morrow",
+      "mode": "run",
+      "args": null,
+      "description": "std.math math, random numbers and noise",
+      "source": "use std.math\n\nfn main() {\n    print(sqrt(81.0))\n    print(gcd(48, 18))\n    print(isPrime(97))\n    print(factorial(5))\n    print(lerp(10.0, 20.0, 0.25))\n    print(perlin2(1.25, 2.5))\n    seed(42)\n    print(randomInt(1, 6))\n    print(noise(1.25))\n}\n"
+    },
+    {
       "name": "models",
       "file": "examples/models.morrow",
       "mode": "run",

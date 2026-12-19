@@ -9,6 +9,7 @@ They describe what the toolchain does today.
 | [Installation](installation.md) | prebuilt releases, support levels, checksums, building from source, file locations |
 | [Command reference](cli.md) | every implemented command, options, environment variables and exit codes |
 | [Input and output](io.md) | `std.io`, Python-style `input`, `readLine`, `readAll`, output helpers and the stream capabilities |
+| [Math, random numbers and noise](math.md) | `std.math` constants, floating-point and integer helpers, seeded random generators and deterministic noise |
 | [Configurable leniency](leniency.md) | leniency profiles, attribute targets, project `[syntax]` configuration, conversions, `isolate` error boundaries and safety guarantees |
 | [Numbers, aliases, classes and struct attributes](types-and-classes.md) | the `Number` type, transparent aliases, class declaration styles, `@struct` / `@cstruct` / `extern c type` and concise type disambiguation |
 | [Project organization, packages and imports](modules.md) | OOP modes (`project`, `file`, `hybrid`), logical `package` declarations, file/package/glob imports, aliases, visibility, ambiguity, cycles and migration |

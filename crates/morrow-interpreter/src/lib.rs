@@ -17,6 +17,7 @@ use morrow_syntax::*;
 pub mod ffi;
 mod host_fs;
 mod host_io;
+mod host_math;
 
 /// Reset the in-memory filesystem used by the WebAssembly playground build.
 /// Native builds read and write real files and do not use this function.
@@ -197,6 +198,7 @@ struct Interpreter<'a> {
     assets: Vec<(String, Vec<u8>)>,
     ffi: Option<ffi::FfiRuntime>,
     input: InputSource,
+    math_rng: host_math::MathRng,
     live_output: bool,
     steps: u64,
     depth: usize,
@@ -614,6 +616,7 @@ impl<'a> Interpreter<'a> {
             assets,
             ffi: None,
             input: InputSource::new(stdin),
+            math_rng: host_math::MathRng::new(),
             live_output,
             steps: 0,
             depth: 0,
@@ -1747,6 +1750,11 @@ impl<'a> Interpreter<'a> {
         if segments.len() == 2 && segments[0] == "Json" && segments[1] == "Null" {
             return Ok(Value::Json(JsonValue::Null));
         }
+        if segments.len() == 3 && segments[0] == "std" && segments[1] == "math" {
+            if let Some(value) = host_math::constant(&segments[2]) {
+                return Ok(Value::Float(value));
+            }
+        }
         // An enum or struct declared in the current program shadows a project
         // module with the same name (`GameState.Playing` vs GameState.morrow).
         let type_in_scope =
@@ -1789,6 +1797,9 @@ impl<'a> Interpreter<'a> {
             }
             if self.functions.contains_key(name) {
                 return Ok(Value::Function(name.clone()));
+            }
+            if let Some(value) = host_math::constant(name) {
+                return Ok(Value::Float(value));
             }
             return Err(Signal::Panic(format!("unknown name `{name}`")));
         }
@@ -1853,6 +1864,9 @@ impl<'a> Interpreter<'a> {
                 if is_io_builtin_name(name) {
                     return self.eval_io_builtin(name, &values);
                 }
+                if host_math::is_builtin(name) {
+                    return self.eval_math_builtin(name, &values);
+                }
                 match name.as_str() {
                     "panic" => {
                         let message = values
@@ -1901,6 +1915,11 @@ impl<'a> Interpreter<'a> {
             if segments.len() == 3 && segments[0] == "std" && segments[1] == "io" {
                 if is_io_builtin_name(&segments[2]) {
                     return self.eval_io_builtin(&segments[2], &values);
+                }
+            }
+            if segments.len() == 3 && segments[0] == "std" && segments[1] == "math" {
+                if host_math::is_builtin(&segments[2]) {
+                    return self.eval_math_builtin(&segments[2], &values);
                 }
             }
             if segments.len() >= 2 {
@@ -2224,6 +2243,224 @@ impl<'a> Interpreter<'a> {
                 }
             }
             other => Err(Signal::Panic(format!("unknown std.io function `{other}`"))),
+        }
+    }
+
+    fn eval_math_builtin(&mut self, name: &str, values: &[Value]) -> Eval {
+        match name {
+            "abs" => match values.first() {
+                Some(Value::Int(value)) => value
+                    .checked_abs()
+                    .map(Value::Int)
+                    .ok_or_else(|| Signal::Panic("math.abs: result overflows Int".into())),
+                Some(Value::Float(value)) => Ok(Value::Float(value.abs())),
+                _ => Err(Signal::Panic("std.math.abs needs an Int or Float".into())),
+            },
+            "min" | "max" | "clamp" => {
+                let numeric = |values: &[Value]| -> Result<Vec<Value>, Signal> {
+                    if values.iter().all(|value| matches!(value, Value::Int(_))) {
+                        return Ok(values.to_vec());
+                    }
+                    if values.iter().all(|value| matches!(value, Value::Float(_))) {
+                        return Ok(values.to_vec());
+                    }
+                    Err(Signal::Panic(format!(
+                        "std.math.{name} needs arguments of the same Int or Float type"
+                    )))
+                };
+                let values = numeric(values)?;
+                match name {
+                    "min" | "max" if values.len() == 2 => match (&values[0], &values[1]) {
+                        (Value::Int(a), Value::Int(b)) => Ok(Value::Int(if name == "min" {
+                            (*a).min(*b)
+                        } else {
+                            (*a).max(*b)
+                        })),
+                        (Value::Float(a), Value::Float(b)) => Ok(Value::Float(if name == "min" {
+                            a.min(*b)
+                        } else {
+                            a.max(*b)
+                        })),
+                        _ => unreachable!(),
+                    },
+                    "clamp" if values.len() == 3 => match (&values[0], &values[1], &values[2]) {
+                        (Value::Int(value), Value::Int(min), Value::Int(max)) => {
+                            Ok(Value::Int((*value).max(*min).min(*max)))
+                        }
+                        (Value::Float(value), Value::Float(min), Value::Float(max)) => {
+                            Ok(Value::Float(host_math::clamp(*value, *min, *max)))
+                        }
+                        _ => unreachable!(),
+                    },
+                    _ => Err(Signal::Panic(format!(
+                        "std.math.{name} got the wrong number of arguments"
+                    ))),
+                }
+            }
+            "sqrt" | "cbrt" | "exp" | "ln" | "log2" | "log10" | "sin" | "cos" | "tan" | "asin"
+            | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "floor" | "ceil" | "round" | "trunc" => {
+                let value = math_float(values, 0, name)?;
+                let result = match name {
+                    "sqrt" => value.sqrt(),
+                    "cbrt" => value.cbrt(),
+                    "exp" => value.exp(),
+                    "ln" => value.ln(),
+                    "log2" => value.log2(),
+                    "log10" => value.log10(),
+                    "sin" => value.sin(),
+                    "cos" => value.cos(),
+                    "tan" => value.tan(),
+                    "asin" => value.asin(),
+                    "acos" => value.acos(),
+                    "atan" => value.atan(),
+                    "sinh" => value.sinh(),
+                    "cosh" => value.cosh(),
+                    "tanh" => value.tanh(),
+                    "floor" => value.floor(),
+                    "ceil" => value.ceil(),
+                    "round" => value.round(),
+                    "trunc" => value.trunc(),
+                    _ => unreachable!(),
+                };
+                Ok(Value::Float(result))
+            }
+            "pow" | "atan2" | "hypot" => {
+                let a = math_float(values, 0, name)?;
+                let b = math_float(values, 1, name)?;
+                let result = match name {
+                    "pow" => a.powf(b),
+                    "atan2" => a.atan2(b),
+                    "hypot" => a.hypot(b),
+                    _ => unreachable!(),
+                };
+                Ok(Value::Float(result))
+            }
+            "sign" | "degrees" | "radians" => {
+                let value = math_float(values, 0, name)?;
+                let result = match name {
+                    "sign" => host_math::sign(value),
+                    "degrees" => value.to_degrees(),
+                    "radians" => value.to_radians(),
+                    _ => unreachable!(),
+                };
+                Ok(Value::Float(result))
+            }
+            "isNaN" => Ok(Value::Bool(math_float(values, 0, name)?.is_nan())),
+            "isInfinite" => Ok(Value::Bool(math_float(values, 0, name)?.is_infinite())),
+            "lerp" | "inverseLerp" | "smoothstep" => {
+                let a = math_float(values, 0, name)?;
+                let b = math_float(values, 1, name)?;
+                let c = math_float(values, 2, name)?;
+                Ok(Value::Float(match name {
+                    "lerp" => host_math::lerp(a, b, c),
+                    "inverseLerp" => host_math::inverse_lerp(a, b, c),
+                    "smoothstep" => host_math::smoothstep(a, b, c),
+                    _ => unreachable!(),
+                }))
+            }
+            "remap" => {
+                let value = math_float(values, 0, name)?;
+                let in_min = math_float(values, 1, name)?;
+                let in_max = math_float(values, 2, name)?;
+                let out_min = math_float(values, 3, name)?;
+                let out_max = math_float(values, 4, name)?;
+                Ok(Value::Float(host_math::remap(
+                    value, in_min, in_max, out_min, out_max,
+                )))
+            }
+            "gcd" | "lcm" => {
+                let a = math_int(values, 0, name)?;
+                let b = math_int(values, 1, name)?;
+                let result = if name == "gcd" {
+                    host_math::gcd(a, b)
+                } else {
+                    host_math::lcm(a, b)
+                }
+                .map_err(Signal::Panic)?;
+                Ok(Value::Int(result))
+            }
+            "isPrime" => Ok(Value::Bool(host_math::is_prime(math_int(values, 0, name)?))),
+            "factorial" => Ok(Value::Int(
+                host_math::factorial(math_int(values, 0, name)?).map_err(Signal::Panic)?,
+            )),
+            "seed" => {
+                self.math_rng.seed(math_int(values, 0, name)?);
+                Ok(Value::Unit)
+            }
+            "random" => Ok(Value::Float(self.math_rng.random())),
+            "randomRange" => {
+                let min = math_float(values, 0, name)?;
+                let max = math_float(values, 1, name)?;
+                Ok(Value::Float(
+                    self.math_rng
+                        .random_range(min, max)
+                        .map_err(Signal::Panic)?,
+                ))
+            }
+            "randomInt" => {
+                let min = math_int(values, 0, name)?;
+                let max = math_int(values, 1, name)?;
+                Ok(Value::Int(
+                    self.math_rng.random_int(min, max).map_err(Signal::Panic)?,
+                ))
+            }
+            "randomBool" => Ok(Value::Bool(self.math_rng.random_bool())),
+            "randomGaussian" => Ok(Value::Float(self.math_rng.random_gaussian())),
+            "randomNormal" => {
+                let mean = math_float(values, 0, name)?;
+                let stddev = math_float(values, 1, name)?;
+                Ok(Value::Float(self.math_rng.random_normal(mean, stddev)))
+            }
+            "noise" => Ok(Value::Float(host_math::value_noise(math_float(
+                values, 0, name,
+            )?))),
+            "noise2" => {
+                let x = math_float(values, 0, name)?;
+                let y = math_float(values, 1, name)?;
+                Ok(Value::Float(host_math::value_noise2(x, y)))
+            }
+            "perlin" => Ok(Value::Float(host_math::perlin(math_float(
+                values, 0, name,
+            )?))),
+            "perlin2" => {
+                let x = math_float(values, 0, name)?;
+                let y = math_float(values, 1, name)?;
+                Ok(Value::Float(host_math::perlin2(x, y)))
+            }
+            "fbm" => {
+                let x = math_float(values, 0, name)?;
+                let y = math_float(values, 1, name)?;
+                let octaves = match values.get(2) {
+                    Some(Value::Int(value)) => *value,
+                    Some(_) => {
+                        return Err(Signal::Panic(
+                            "std.math.fbm needs an Int octave count".into(),
+                        ))
+                    }
+                    None => 4,
+                };
+                Ok(Value::Float(
+                    host_math::fbm(x, y, octaves).map_err(Signal::Panic)?,
+                ))
+            }
+            "fbm1" => {
+                let x = math_float(values, 0, name)?;
+                let octaves = match values.get(1) {
+                    Some(Value::Int(value)) => *value,
+                    Some(_) => {
+                        return Err(Signal::Panic(
+                            "std.math.fbm1 needs an Int octave count".into(),
+                        ))
+                    }
+                    None => 4,
+                };
+                Ok(Value::Float(
+                    host_math::fbm1(x, octaves).map_err(Signal::Panic)?,
+                ))
+            }
+            other => Err(Signal::Panic(format!(
+                "unknown std.math function `{other}`"
+            ))),
         }
     }
 
@@ -5171,6 +5408,24 @@ impl<'a> JsonParser<'a> {
                 _ => return Err(format!("expected `,` or `}}` at byte {}", self.pos)),
             }
         }
+    }
+}
+
+fn math_float(values: &[Value], index: usize, name: &str) -> Result<f64, Signal> {
+    match values.get(index) {
+        Some(Value::Float(value)) => Ok(*value),
+        _ => Err(Signal::Panic(format!(
+            "std.math.{name} needs a Float argument"
+        ))),
+    }
+}
+
+fn math_int(values: &[Value], index: usize, name: &str) -> Result<i64, Signal> {
+    match values.get(index) {
+        Some(Value::Int(value)) => Ok(*value),
+        _ => Err(Signal::Panic(format!(
+            "std.math.{name} needs an Int argument"
+        ))),
     }
 }
 

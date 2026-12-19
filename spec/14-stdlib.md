@@ -7,9 +7,11 @@ individual APIs, which are not frozen and are marked as such in `morrow doc`.
 but real subset of this chapter: `List`, `Map`, `Text`, `Option`, `Result`,
 `Json`, `std.io` (`input`, `readLine`, `readAll`, `write`, `print`, `println`,
 `writeln`, `writeLine`, `eprint`, `eprintln`, `flush`, and the `Stdin`, `Stdout`, `Stderr`
-capabilities), and the `Fs`, `Args`, `Clock` and `Assets` capabilities. All four
-execution models share the same subset, except that the native tier covers only
-the scalar core and refuses the rest with `N001`. Everything else below is a
+capabilities), `std.math` (constants, floating-point and integer helpers, seeded
+random numbers and deterministic noise), and the `Fs`, `Args`, `Clock` and
+`Assets` capabilities. All four execution models share the same `std.math`
+subset; the native tier covers only the scalar core for other APIs and refuses
+the rest with `N001`. Everything else below is a
 design sketch. When this chapter and
 [IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md) disagree, the status file
 is correct for the reference implementation.
@@ -90,6 +92,7 @@ capability as a parameter; none uses a global.
 | Module | Contents | Capability |
 |---|---|---|
 | `std.io` | implemented: `input`, `readLine`, `readAll`, `write`, `print`, `println`, `writeln`, `eprint`, `eprintln`, `flush`, `Stdin`, `Stdout`, `Stderr`; design: `Reader`, `Writer`, `Buffered` | `Stdout`/`Stderr`/`Stdin` |
+| `std.math` | implemented: `PI`, `TAU`, `E`, `abs`, `min`, `max`, `clamp`, `sqrt`, `cbrt`, `pow`, `exp`, `ln`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `floor`, `ceil`, `round`, `trunc`, `hypot`, `sign`, `lerp`, `inverseLerp`, `remap`, `smoothstep`, `degrees`, `radians`, `isNaN`, `isInfinite`, `gcd`, `lcm`, `isPrime`, `factorial`, `seed`, `random`, `randomRange`, `randomInt`, `randomBool`, `randomGaussian`, `randomNormal`, `noise`, `noise2`, `perlin`, `perlin2`, `fbm`, `fbm1` | none (seeded deterministic generator; random helpers are not `pure`) |
 | `std.fs` | `File`, `Dir`, `Metadata`, `Path`; `File.readText`, `readAll`, `writeText`, `writeAll`, `open`, `chunks(size)`, `chunkBatches(chunk, maxInFlight)` (bounded streaming), `MappedFile`; `Dir.open`, `createAll`, `entries`, `join`; atomic replace | `Fs` |
 | `std.net` | `TcpListener`, `TcpStream`, `UdpSocket`, `resolve` | `Net` |
 | `std.http` | `Client` (pooling, TLS, redirects, timeouts), `Server` primitives (routing is a package) | `Net` + a `Tls` config |

@@ -20,6 +20,7 @@ cargo build
 | [functions.morrow](functions.morrow) | functions, defaults, extension methods |
 | [args.morrow](args.morrow) | program arguments |
 | [io.morrow](io.morrow) | `std.io` standard input and output |
+| [math.morrow](math.morrow) | `std.math` math, random numbers and noise |
 | [tests.morrow](tests.morrow) | `@test` functions and `assert` |
 
 ## Data and types

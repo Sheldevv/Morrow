@@ -54,6 +54,7 @@ SECTION_ORDER = {
         "docs/installation",
         "docs/cli",
         "docs/io",
+        "docs/math",
         "docs/leniency",
         "docs/types-and-classes",
         "docs/modules",

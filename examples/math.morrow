@@ -1,0 +1,13 @@
+use std.math
+
+fn main() {
+    print(sqrt(81.0))
+    print(gcd(48, 18))
+    print(isPrime(97))
+    print(factorial(5))
+    print(lerp(10.0, 20.0, 0.25))
+    print(perlin2(1.25, 2.5))
+    seed(42)
+    print(randomInt(1, 6))
+    print(noise(1.25))
+}

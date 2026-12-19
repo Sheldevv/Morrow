@@ -18,6 +18,7 @@ iteration	run	-	examples/expected/iteration.out
 json-decode	run	-	examples/expected/json-decode.out
 json	run	-	examples/expected/json.out
 maps	run	-	examples/expected/maps.out
+math	run	-	examples/expected/math.out
 models	run	-	examples/expected/models.out
 nested	run	-	examples/expected/nested.out
 nullable	run	-	examples/expected/nullable.out

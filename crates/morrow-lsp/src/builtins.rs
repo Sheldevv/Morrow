@@ -300,6 +300,266 @@ pub const PATH_FUNCTIONS: &[FunctionDoc] = &[
         signature: "fn Map.new() -> Map<K, V>",
         doc: "Create an empty map. The key and value types come from the binding.",
     },
+    FunctionDoc {
+        name: "std.math.abs",
+        signature: "fn std.math.abs<T: Int|Float>(value: T) -> T",
+        doc: "Absolute value. Keeps the argument type.",
+    },
+    FunctionDoc {
+        name: "std.math.min",
+        signature: "fn std.math.min<T: Int|Float>(a: T, b: T) -> T",
+        doc: "Smaller of two values of the same numeric type.",
+    },
+    FunctionDoc {
+        name: "std.math.max",
+        signature: "fn std.math.max<T: Int|Float>(a: T, b: T) -> T",
+        doc: "Larger of two values of the same numeric type.",
+    },
+    FunctionDoc {
+        name: "std.math.clamp",
+        signature: "fn std.math.clamp<T: Int|Float>(value: T, min: T, max: T) -> T",
+        doc: "Limit a value to the inclusive range `min..max`.",
+    },
+    FunctionDoc {
+        name: "std.math.sqrt",
+        signature: "fn std.math.sqrt(x: Float) -> Float",
+        doc: "Square root.",
+    },
+    FunctionDoc {
+        name: "std.math.cbrt",
+        signature: "fn std.math.cbrt(x: Float) -> Float",
+        doc: "Cube root.",
+    },
+    FunctionDoc {
+        name: "std.math.pow",
+        signature: "fn std.math.pow(base: Float, exponent: Float) -> Float",
+        doc: "Raise `base` to `exponent`.",
+    },
+    FunctionDoc {
+        name: "std.math.exp",
+        signature: "fn std.math.exp(x: Float) -> Float",
+        doc: "`e` raised to `x`.",
+    },
+    FunctionDoc {
+        name: "std.math.ln",
+        signature: "fn std.math.ln(x: Float) -> Float",
+        doc: "Natural logarithm.",
+    },
+    FunctionDoc {
+        name: "std.math.log2",
+        signature: "fn std.math.log2(x: Float) -> Float",
+        doc: "Base-2 logarithm.",
+    },
+    FunctionDoc {
+        name: "std.math.log10",
+        signature: "fn std.math.log10(x: Float) -> Float",
+        doc: "Base-10 logarithm.",
+    },
+    FunctionDoc {
+        name: "std.math.sin",
+        signature: "fn std.math.sin(x: Float) -> Float",
+        doc: "Sine of an angle in radians.",
+    },
+    FunctionDoc {
+        name: "std.math.cos",
+        signature: "fn std.math.cos(x: Float) -> Float",
+        doc: "Cosine of an angle in radians.",
+    },
+    FunctionDoc {
+        name: "std.math.tan",
+        signature: "fn std.math.tan(x: Float) -> Float",
+        doc: "Tangent of an angle in radians.",
+    },
+    FunctionDoc {
+        name: "std.math.asin",
+        signature: "fn std.math.asin(x: Float) -> Float",
+        doc: "Inverse sine in radians.",
+    },
+    FunctionDoc {
+        name: "std.math.acos",
+        signature: "fn std.math.acos(x: Float) -> Float",
+        doc: "Inverse cosine in radians.",
+    },
+    FunctionDoc {
+        name: "std.math.atan",
+        signature: "fn std.math.atan(x: Float) -> Float",
+        doc: "Inverse tangent in radians.",
+    },
+    FunctionDoc {
+        name: "std.math.atan2",
+        signature: "fn std.math.atan2(y: Float, x: Float) -> Float",
+        doc: "Angle in radians from the positive x axis to point `(x, y)`.",
+    },
+    FunctionDoc {
+        name: "std.math.sinh",
+        signature: "fn std.math.sinh(x: Float) -> Float",
+        doc: "Hyperbolic sine.",
+    },
+    FunctionDoc {
+        name: "std.math.cosh",
+        signature: "fn std.math.cosh(x: Float) -> Float",
+        doc: "Hyperbolic cosine.",
+    },
+    FunctionDoc {
+        name: "std.math.tanh",
+        signature: "fn std.math.tanh(x: Float) -> Float",
+        doc: "Hyperbolic tangent.",
+    },
+    FunctionDoc {
+        name: "std.math.floor",
+        signature: "fn std.math.floor(x: Float) -> Float",
+        doc: "Round down to an integer-valued Float.",
+    },
+    FunctionDoc {
+        name: "std.math.ceil",
+        signature: "fn std.math.ceil(x: Float) -> Float",
+        doc: "Round up to an integer-valued Float.",
+    },
+    FunctionDoc {
+        name: "std.math.round",
+        signature: "fn std.math.round(x: Float) -> Float",
+        doc: "Round to the nearest integer-valued Float; halves round away from zero.",
+    },
+    FunctionDoc {
+        name: "std.math.trunc",
+        signature: "fn std.math.trunc(x: Float) -> Float",
+        doc: "Drop the fractional part and keep the sign.",
+    },
+    FunctionDoc {
+        name: "std.math.hypot",
+        signature: "fn std.math.hypot(x: Float, y: Float) -> Float",
+        doc: "Euclidean distance `sqrt(x*x + y*y)`.",
+    },
+    FunctionDoc {
+        name: "std.math.sign",
+        signature: "fn std.math.sign(x: Float) -> Float",
+        doc: "`-1.0`, `0.0` or `1.0` for the sign of `x`; preserves NaN and signed zero.",
+    },
+    FunctionDoc {
+        name: "std.math.lerp",
+        signature: "fn std.math.lerp(a: Float, b: Float, t: Float) -> Float",
+        doc: "Linear interpolation between `a` and `b` by `t`.",
+    },
+    FunctionDoc {
+        name: "std.math.inverseLerp",
+        signature: "fn std.math.inverseLerp(a: Float, b: Float, value: Float) -> Float",
+        doc: "Inverse of `lerp`: position of `value` between `a` and `b`. Returns 0 when `a == b`.",
+    },
+    FunctionDoc {
+        name: "std.math.remap",
+        signature: "fn std.math.remap(value: Float, inMin: Float, inMax: Float, outMin: Float, outMax: Float) -> Float",
+        doc: "Map a value from one interval to another.",
+    },
+    FunctionDoc {
+        name: "std.math.smoothstep",
+        signature: "fn std.math.smoothstep(edge0: Float, edge1: Float, x: Float) -> Float",
+        doc: "Smooth Hermite interpolation from 0 to 1 between `edge0` and `edge1`.",
+    },
+    FunctionDoc {
+        name: "std.math.degrees",
+        signature: "fn std.math.degrees(radians: Float) -> Float",
+        doc: "Convert radians to degrees.",
+    },
+    FunctionDoc {
+        name: "std.math.radians",
+        signature: "fn std.math.radians(degrees: Float) -> Float",
+        doc: "Convert degrees to radians.",
+    },
+    FunctionDoc {
+        name: "std.math.isNaN",
+        signature: "fn std.math.isNaN(x: Float) -> Bool",
+        doc: "True when `x` is NaN.",
+    },
+    FunctionDoc {
+        name: "std.math.isInfinite",
+        signature: "fn std.math.isInfinite(x: Float) -> Bool",
+        doc: "True when `x` is positive or negative infinity.",
+    },
+    FunctionDoc {
+        name: "std.math.gcd",
+        signature: "fn std.math.gcd(a: Int, b: Int) -> Int",
+        doc: "Greatest common divisor; the result is non-negative.",
+    },
+    FunctionDoc {
+        name: "std.math.lcm",
+        signature: "fn std.math.lcm(a: Int, b: Int) -> Int",
+        doc: "Least common multiple; returns 0 when either argument is 0.",
+    },
+    FunctionDoc {
+        name: "std.math.isPrime",
+        signature: "fn std.math.isPrime(n: Int) -> Bool",
+        doc: "True when `n` is a prime integer.",
+    },
+    FunctionDoc {
+        name: "std.math.factorial",
+        signature: "fn std.math.factorial(n: Int) -> Int",
+        doc: "Factorial for `n` in `0..20`; panics outside that range.",
+    },
+    FunctionDoc {
+        name: "std.math.seed",
+        signature: "fn std.math.seed(seed: Int) -> Unit",
+        doc: "Reset the deterministic random generator to a seed. Not allowed in `pure` functions.",
+    },
+    FunctionDoc {
+        name: "std.math.random",
+        signature: "fn std.math.random() -> Float",
+        doc: "Random Float in `[0, 1)`. Not allowed in `pure` functions.",
+    },
+    FunctionDoc {
+        name: "std.math.randomRange",
+        signature: "fn std.math.randomRange(min: Float, max: Float) -> Float",
+        doc: "Random Float in `[min, max)`. Panics when `min > max`. Not allowed in `pure` functions.",
+    },
+    FunctionDoc {
+        name: "std.math.randomInt",
+        signature: "fn std.math.randomInt(min: Int, max: Int) -> Int",
+        doc: "Random Int in inclusive `min..=max`. Panics when `min > max`. Not allowed in `pure` functions.",
+    },
+    FunctionDoc {
+        name: "std.math.randomBool",
+        signature: "fn std.math.randomBool() -> Bool",
+        doc: "Random Bool. Not allowed in `pure` functions.",
+    },
+    FunctionDoc {
+        name: "std.math.randomGaussian",
+        signature: "fn std.math.randomGaussian() -> Float",
+        doc: "Random Float with mean 0 and standard deviation 1. Not allowed in `pure` functions.",
+    },
+    FunctionDoc {
+        name: "std.math.randomNormal",
+        signature: "fn std.math.randomNormal(mean: Float, stddev: Float) -> Float",
+        doc: "Random Float with the given mean and standard deviation. Not allowed in `pure` functions.",
+    },
+    FunctionDoc {
+        name: "std.math.noise",
+        signature: "fn std.math.noise(x: Float) -> Float",
+        doc: "Smooth deterministic 1D value noise in `[0, 1]`.",
+    },
+    FunctionDoc {
+        name: "std.math.noise2",
+        signature: "fn std.math.noise2(x: Float, y: Float) -> Float",
+        doc: "Smooth deterministic 2D value noise in `[0, 1]`.",
+    },
+    FunctionDoc {
+        name: "std.math.perlin",
+        signature: "fn std.math.perlin(x: Float) -> Float",
+        doc: "Deterministic 1D gradient noise, about `[-1, 1]`.",
+    },
+    FunctionDoc {
+        name: "std.math.perlin2",
+        signature: "fn std.math.perlin2(x: Float, y: Float) -> Float",
+        doc: "Deterministic 2D gradient noise, about `[-1, 1]`.",
+    },
+    FunctionDoc {
+        name: "std.math.fbm",
+        signature: "fn std.math.fbm(x: Float, y: Float, octaves: Int = 4) -> Float",
+        doc: "Fractal 2D value noise from 1 to 16 octaves (default 4).",
+    },
+    FunctionDoc {
+        name: "std.math.fbm1",
+        signature: "fn std.math.fbm1(x: Float, octaves: Int = 4) -> Float",
+        doc: "Fractal 1D value noise from 1 to 16 octaves (default 4).",
+    },
 ];
 
 const TEXT_METHODS: &[MethodDoc] = &[
