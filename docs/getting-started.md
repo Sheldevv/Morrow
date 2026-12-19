@@ -130,7 +130,7 @@ adds the program payload and reports the total size.
 
 With `--fused --target NAME`, the compiler compiles the program to one MPK
 bytecode image and obtains the matching official `morrowvm-*` runtime for the
-target. It uses GitHub release metadata (tag `v0.6.3` by default), verifies the
+target. It uses GitHub release metadata (tag `v0.6.4` by default), verifies the
 archive checksum when the release publishes one, extracts it safely, caches it
 under the Morrow cache, and fuses the runtime with the image. The five targets
 are `linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64` and

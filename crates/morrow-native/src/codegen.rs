@@ -4886,11 +4886,27 @@ static void m_assert(bool condition, MStr *message) {
 }
 
 /* std.math helpers: mirrored by crates/morrow-interpreter/src/host_math.rs. */
-static uint64_t m_math_rng_state = 0x4D4F52524F572121ULL;
+static uint64_t m_math_rng_state = 0;
+static bool m_math_rng_ready = false;
 static uint64_t m_math_mix64(uint64_t value) {
     value = (value ^ (value >> 30)) * 0xBF58476D1CE4E5B9ULL;
     value = (value ^ (value >> 27)) * 0x94D049BB133111EBULL;
     return value ^ (value >> 31);
+}
+static uint64_t m_math_fresh_seed(void) {
+    struct timespec ts;
+    if (timespec_get(&ts, TIME_UTC) == 0) {
+        ts.tv_sec = time(NULL);
+        ts.tv_nsec = 0;
+    }
+    uint64_t nanos = (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+#ifdef _WIN32
+    uint64_t pid = (uint64_t)_getpid();
+#else
+    uint64_t pid = (uint64_t)getpid();
+#endif
+    uint8_t marker = 0;
+    return m_math_mix64(nanos ^ (pid * 0x9E3779B97F4A7C15ULL) ^ (uint64_t)(uintptr_t)&marker);
 }
 static uint64_t m_math_hash1(int64_t index) {
     return m_math_mix64(((uint64_t)index * 0x9E3779B97F4A7C15ULL) ^ 0x6A09E667F3BCC908ULL);
@@ -5006,8 +5022,15 @@ static double m_math_fbm1(double x, int64_t octaves) {
     }
     return total / normal;
 }
-static void m_math_seed(int64_t value) { m_math_rng_state = (uint64_t)value; }
+static void m_math_seed(int64_t value) {
+    m_math_rng_state = (uint64_t)value;
+    m_math_rng_ready = true;
+}
 static uint64_t m_math_next(void) {
+    if (!m_math_rng_ready) {
+        m_math_rng_state = m_math_fresh_seed();
+        m_math_rng_ready = true;
+    }
     m_math_rng_state += 0x9E3779B97F4A7C15ULL;
     return m_math_mix64(m_math_rng_state);
 }

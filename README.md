@@ -281,7 +281,7 @@ and toolchain pages, accounts and a dashboard, and a downloads page that reads
 GitHub Releases directly. CI and release automation are in
 `.github/workflows/`; the first published release was
 [v0.5.0](https://github.com/Sheldevv/Morrow/releases/tag/v0.5.0), and the latest
-is [v0.6.3](https://github.com/Sheldevv/Morrow/releases/tag/v0.6.3). Releases
+is [v0.6.4](https://github.com/Sheldevv/Morrow/releases/tag/v0.6.4). Releases
 include CLI and VM archives for five targets (also used as prebuilt runtimes by
 multi-target fused builds), the VS Code `.vsix` and the Zed extension package.
 See [docs/ci-cd.md](docs/ci-cd.md).

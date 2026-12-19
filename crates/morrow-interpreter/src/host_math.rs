@@ -5,7 +5,6 @@
 //! interpreter, bytecode VM, VM-fused runtime and native executables produce
 //! the same values for the same seed and coordinates.
 
-pub const DEFAULT_SEED: u64 = 0x4D4F52524F572121; // "MORROW!!"
 const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 const C2: u64 = 0xC2B2_AE3D_27D4_EB4F;
 const NOISE_SEED: u64 = 0x6A09_E667_F3BC_C908;
@@ -83,10 +82,34 @@ pub struct MathRng {
     state: u64,
 }
 
+/// A fresh seed for one program run. Explicit `seed(value)` calls stay
+/// deterministic; this value only picks the starting state for runs that do
+/// not seed the generator.
+fn fresh_seed() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let step = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let marker = 0u8;
+        mix64(NOISE_SEED ^ step.wrapping_mul(GAMMA) ^ (&marker as *const u8 as usize as u64))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos() as u64)
+            .unwrap_or(0);
+        let pid = std::process::id() as u64;
+        let marker = 0u8;
+        mix64(nanos ^ pid.wrapping_mul(GAMMA) ^ (&marker as *const u8 as usize as u64))
+    }
+}
+
 impl MathRng {
     pub fn new() -> Self {
         Self {
-            state: DEFAULT_SEED,
+            state: fresh_seed(),
         }
     }
 

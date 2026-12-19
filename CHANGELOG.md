@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.4 — 19 December 2026
+
+### Fixed
+
+- **Fresh default random seed**: `std.math` random helpers now start each
+  program run from a fresh seed instead of a fixed default seed, so `random`,
+  `randomRange`, `randomInt`, `randomBool`, `randomNormal` and
+  `randomGaussian` give different values across runs. Explicit `seed(value)`
+  still reproduces a sequence and keeps results equal in the interpreter,
+  bytecode VM, standalone VM, `--fused` executables, native C backend and
+  WebAssembly. Updated `docs/math.md`, language-server hover text,
+  `IMPLEMENTATION_STATUS.md`, the CLI runtime tag, the website documentation
+  data and the WebAssembly playground build. The CLI, VS Code extension and
+  Zed extension are version `0.6.4`.
+
 ## 0.6.3 — 19 December 2026
 
 ### Added

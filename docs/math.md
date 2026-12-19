@@ -90,11 +90,11 @@ Morrow numeric literals do not implicitly become `Float`, so pass `4.0`, not
 
 ## Random numbers
 
-The generator is deterministic SplitMix64. Every program starts from the same
-default seed, and `seed(value)` resets the state to `value`. The same seed and
-the same sequence of calls give the same results in the interpreter, bytecode
-VM, fused executables and the native backend. Reset the seed to reproduce a
-sequence:
+The generator is deterministic SplitMix64. Each program run starts from a fresh
+seed, so runs give different values. `seed(value)` resets the state to `value`.
+The same seed and the same sequence of calls give the same results in the
+interpreter, bytecode VM, fused executables and the native backend. Set the seed
+to reproduce a sequence:
 
 ```morrow
 seed(42)

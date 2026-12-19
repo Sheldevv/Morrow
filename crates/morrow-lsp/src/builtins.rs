@@ -498,7 +498,7 @@ pub const PATH_FUNCTIONS: &[FunctionDoc] = &[
     FunctionDoc {
         name: "std.math.seed",
         signature: "fn std.math.seed(seed: Int) -> Unit",
-        doc: "Reset the deterministic random generator to a seed. Not allowed in `pure` functions.",
+        doc: "Reset the random generator to a seed. Each run starts from a fresh seed; the same seed reproduces a sequence. Not allowed in `pure` functions.",
     },
     FunctionDoc {
         name: "std.math.random",

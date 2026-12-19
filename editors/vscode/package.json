@@ -2,7 +2,7 @@
   "name": "morrow",
   "displayName": "Morrow",
   "description": "Morrow language support: syntax highlighting, language server, completion, hints and run commands.",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "publisher": "morrow",
   "license": "MIT",
   "repository": {
