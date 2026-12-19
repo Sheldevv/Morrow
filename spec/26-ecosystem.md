@@ -128,6 +128,7 @@ Native-library packages use this layout:
 ```text
 raylib.mpk
 ├── manifest
+├── bytecode/lib.mbc          optional Morrow helpers + C binding stubs
 ├── native/
 │   ├── linux-x86_64/libraylib.so
 │   ├── linux-x86_64/libraylib.a
@@ -138,6 +139,16 @@ raylib.mpk
 ├── docs/
 └── metadata/
 ```
+
+A native-library project with `src/lib.morrow` compiles its pure Morrow helpers
+together with generated C-header declaration stubs into `bytecode/lib.mbc`.
+`metadata/package.toml` records `bytecode = "bytecode/lib.mbc"` when the
+package contains that module. Native-only packages with no Morrow source omit
+both and continue to expose synthetic declaration stubs. A consumer MUST use
+the real packaged bytecode when present, MUST report an invalid bytecode entry
+with the package and entry name, MUST report a missing entry for library
+packages or when metadata declares bytecode, and MUST NOT silently replace a
+missing or invalid helper module with synthetic external-function stubs.
 
 Not every platform needs both static and dynamic libraries. A consumer must
 select a compatible platform directory. C interoperability is still **not

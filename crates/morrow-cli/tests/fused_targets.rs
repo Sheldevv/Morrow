@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use morrow_cli::runtime::{self, ArchiveFormat, RuntimeTarget};
-use morrow_package::{hex, sha256};
+use morrow_package::{hex, sha256, PackageBuilder, PackageManifest, PackageReader};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -3644,5 +3644,349 @@ fn vm_fused_assets_directory_preserves_relative_paths_after_moving_executable() 
         leftovers.is_empty(),
         "temporary extraction dir was not cleaned: {leftovers:?}"
     );
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn native_library_package_compiles_morrow_helpers_for_every_execution_model() {
+    let base = temp_dir("native-morrow-package");
+    let home = base.join("home");
+    let library = base.join("nativehelper");
+    write(
+        &library.join("morrow.toml"),
+        "[package]\nname = \"nativehelper\"\nversion = \"1.0.0\"\nkind = \"native-library\"\n",
+    );
+    write(
+        &library.join("src/lib.morrow"),
+        r#"pub type Rectangle = {
+    x: Float,
+    y: Float,
+    width: Float,
+    height: Float
+}
+
+pub fn rectangle(x: Float, y: Float, width: Float, height: Float) -> Rectangle {
+    let result: Rectangle = {
+        x: x,
+        y: y,
+        width: width,
+        height: height
+    }
+    return result
+}
+
+pub fn twice(value: Int) -> Int {
+    return value * 2
+}
+"#,
+    );
+    // A package-native resource remains in the archive beside the helpers.
+    write(
+        &library.join("native/linux-x86_64/notes.txt"),
+        "native resource\n",
+    );
+    let archive = base.join("nativehelper-1.0.0.mpk");
+    let packaged = morrow(
+        &library,
+        &home,
+        None,
+        &["package", ".", "-o", archive.to_str().unwrap()],
+    );
+    ok(&packaged, "package native-library with Morrow helpers");
+
+    let inspected = morrow(
+        &library,
+        &home,
+        None,
+        &["inspect", archive.to_str().unwrap(), "--list", "--verify"],
+    );
+    let listing = ok(&inspected, "inspect native helper package");
+    assert!(listing.contains("kind: native-library"), "{listing}");
+    assert!(listing.contains("bytecode/lib.mbc"), "{listing}");
+    assert!(listing.contains("headers/nativehelper.mh"), "{listing}");
+    assert!(
+        listing.contains("native/linux-x86_64/notes.txt"),
+        "{listing}"
+    );
+    let reader = PackageReader::open(&archive).unwrap();
+    let metadata = String::from_utf8(reader.read("metadata/package.toml").unwrap()).unwrap();
+    assert!(
+        metadata.contains("bytecode = \"bytecode/lib.mbc\""),
+        "{metadata}"
+    );
+    let module = reader
+        .read_bytecode("bytecode/lib.mbc")
+        .expect("package bytecode decodes");
+    assert!(
+        module
+            .program
+            .items
+            .iter()
+            .any(|item| item.name() == Some("rectangle")),
+        "compiled helper module is missing rectangle"
+    );
+
+    let project = base.join("app");
+    write(
+        &project.join("morrow.toml"),
+        &format!(
+            "[package]\nname = \"NativeHelperApp\"\nversion = \"0.1.0\"\nkind = \"application\"\n\n[dependencies]\nnativehelper = {{ path = \"{}\" }}\n",
+            archive.display().to_string().replace('\\', "/")
+        ),
+    );
+    write(
+        &project.join("src/main.morrow"),
+        r#"use nativehelper
+
+fn main() {
+    let r = rectangle(1.0, 2.0, 3.0, 4.0)
+    print(r.x == 1.0 && r.y == 2.0 && r.width == 3.0 && r.height == 4.0)
+    print(twice(21))
+}
+"#,
+    );
+    let expected = "true\n42\n";
+    assert_eq!(
+        ok(
+            &morrow(&project, &home, None, &["run", "src/main.morrow"]),
+            "interpreter package helper run"
+        ),
+        expected
+    );
+    assert_eq!(
+        ok(
+            &morrow(
+                &project,
+                &home,
+                None,
+                &["run", "--bytecode", "src/main.morrow"],
+            ),
+            "temporary bytecode package helper run"
+        ),
+        expected
+    );
+    let image = base.join("NativeHelperApp.mbc");
+    ok(
+        &morrow(
+            &project,
+            &home,
+            None,
+            &[
+                "build",
+                "--bytecode",
+                "src/main.morrow",
+                "-o",
+                image.to_str().unwrap(),
+            ],
+        ),
+        "standalone bytecode package helper build",
+    );
+    assert_eq!(
+        ok(
+            &morrow(&project, &home, None, &["vm", image.to_str().unwrap()]),
+            "standalone bytecode package helper run"
+        ),
+        expected
+    );
+
+    let archives = default_archives(None);
+    let server = MockReleaseServer::start(&release_tag(), archives, MockOptions::default());
+    let built = base.join("NativeHelperApp");
+    let build = morrow(
+        &project,
+        &home,
+        Some(&server),
+        &[
+            "build",
+            "--fused-vm",
+            "--target",
+            host_target().id,
+            "-o",
+            built.to_str().unwrap(),
+            "src/main.morrow",
+        ],
+    );
+    let build_text = ok(&build, "VM-fused native helper package build");
+    assert!(
+        build_text.contains("no native compiler was used"),
+        "{build_text}"
+    );
+    let moved_dir = base.join("moved");
+    std::fs::create_dir_all(&moved_dir).unwrap();
+    let moved = moved_dir.join("NativeHelperApp");
+    std::fs::copy(&built, &moved).unwrap();
+    std::fs::remove_dir_all(&project).unwrap();
+    let run = Command::new(&moved)
+        .output()
+        .expect("run moved VM-fused native helper app");
+    assert!(
+        run.status.success(),
+        "stdout: {}\nstderr: {}",
+        stdout(&run),
+        stderr(&run)
+    );
+    assert_eq!(stdout(&run), expected);
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn native_only_packages_keep_fallbacks_and_broken_bytecode_is_reported() {
+    let base = temp_dir("native-bytecode-errors");
+    let home = base.join("home");
+
+    // A legitimate native-only package has no Morrow source and no bytecode.
+    let nativeonly = base.join("nativeonly");
+    write(
+        &nativeonly.join("morrow.toml"),
+        "[package]\nname = \"nativeonly\"\nversion = \"1.0.0\"\nkind = \"native-library\"\n",
+    );
+    write(
+        &nativeonly.join("headers/nativeonly.h"),
+        "#ifndef NATIVEONLY_H\n#define NATIVEONLY_H\nint native_value(void);\n#endif\n",
+    );
+    let nativeonly_archive = base.join("nativeonly-1.0.0.mpk");
+    ok(
+        &morrow(
+            &nativeonly,
+            &home,
+            None,
+            &["package", ".", "-o", nativeonly_archive.to_str().unwrap()],
+        ),
+        "package native-only library",
+    );
+    let listing = ok(
+        &morrow(
+            &nativeonly,
+            &home,
+            None,
+            &[
+                "inspect",
+                nativeonly_archive.to_str().unwrap(),
+                "--list",
+                "--verify",
+            ],
+        ),
+        "inspect native-only library",
+    );
+    assert!(!listing.contains("bytecode/lib.mbc"), "{listing}");
+    let nativeonly_app = base.join("nativeonly-app");
+    write(
+        &nativeonly_app.join("morrow.toml"),
+        &format!(
+            "[package]\nname = \"NativeOnlyApp\"\nversion = \"0.1.0\"\nkind = \"application\"\n\n[dependencies]\nnativeonly = {{ path = \"{}\" }}\n",
+            nativeonly_archive.display().to_string().replace('\\', "/")
+        ),
+    );
+    write(
+        &nativeonly_app.join("src/main.morrow"),
+        "use nativeonly\n\nfn main() {\n    print(native_value())\n}\n",
+    );
+    ok(
+        &morrow(&nativeonly_app, &home, None, &["check", "src/main.morrow"]),
+        "native-only external declaration check",
+    );
+
+    // A native-library with Morrow source declares its module in metadata.
+    let library = base.join("brokenhelper");
+    write(
+        &library.join("morrow.toml"),
+        "[package]\nname = \"brokenhelper\"\nversion = \"1.0.0\"\nkind = \"native-library\"\n",
+    );
+    write(
+        &library.join("src/lib.morrow"),
+        "pub fn helper() -> Int {\n    return 7\n}\n",
+    );
+    let valid = base.join("brokenhelper.mpk");
+    ok(
+        &morrow(
+            &library,
+            &home,
+            None,
+            &["package", ".", "-o", valid.to_str().unwrap()],
+        ),
+        "package helper library",
+    );
+    let original = PackageReader::open(&valid).unwrap();
+    let manifest =
+        PackageManifest::parse(&String::from_utf8(original.read("manifest").unwrap()).unwrap())
+            .unwrap();
+
+    let rewrite = |output: &Path, bytecode: Option<&[u8]>| {
+        let mut builder = PackageBuilder::new(manifest.clone());
+        for path in original.entry_paths() {
+            if path == "manifest" || path == "bytecode/lib.mbc" {
+                continue;
+            }
+            builder.add_bytes(path.clone(), original.read(&path).unwrap());
+        }
+        if let Some(bytes) = bytecode {
+            builder.add_bytes("bytecode/lib.mbc", bytes.to_vec());
+        }
+        builder.write(output).unwrap();
+    };
+    let missing = base.join("brokenhelper-missing.mpk");
+    rewrite(&missing, None);
+    let invalid = base.join("brokenhelper-invalid.mpk");
+    rewrite(&invalid, Some(b"not a Morrow bytecode image"));
+
+    for (archive, expected) in [
+        (
+            &missing,
+            ["brokenhelper", "bytecode/lib.mbc", "missing"].as_slice(),
+        ),
+        (
+            &invalid,
+            ["brokenhelper", "bytecode/lib.mbc", "invalid bytecode"].as_slice(),
+        ),
+    ] {
+        let app = base.join(format!(
+            "broken-app-{}",
+            archive.file_stem().unwrap().to_string_lossy()
+        ));
+        write(
+            &app.join("morrow.toml"),
+            &format!(
+                "[package]\nname = \"BrokenApp\"\nversion = \"0.1.0\"\nkind = \"application\"\n\n[dependencies]\nbrokenhelper = {{ path = \"{}\" }}\n",
+                archive.display().to_string().replace('\\', "/")
+            ),
+        );
+        write(
+            &app.join("src/main.morrow"),
+            "use brokenhelper\n\nfn main() {\n    print(helper())\n}\n",
+        );
+        let result = morrow(&app, &home, None, &["check", "src/main.morrow"]);
+        assert_eq!(result.status.code(), Some(1), "{}", stdout(&result));
+        let message = stderr(&result);
+        for needle in expected {
+            assert!(message.contains(needle), "{message}");
+        }
+    }
+
+    // A Morrow library package also requires bytecode even without metadata.
+    let broken_manifest = PackageManifest::parse(
+        "[package]\nname = \"brokenlib\"\nversion = \"1.0.0\"\nkind = \"library\"\n",
+    )
+    .unwrap();
+    let broken_package = base.join("brokenlib.mpk");
+    PackageBuilder::new(broken_manifest)
+        .write(&broken_package)
+        .unwrap();
+    let broken_app = base.join("broken-lib-app");
+    write(
+        &broken_app.join("morrow.toml"),
+        &format!(
+            "[package]\nname = \"BrokenLibApp\"\nversion = \"0.1.0\"\nkind = \"application\"\n\n[dependencies]\nbrokenlib = {{ path = \"{}\" }}\n",
+            broken_package.display().to_string().replace('\\', "/")
+        ),
+    );
+    write(
+        &broken_app.join("src/main.morrow"),
+        "use brokenlib\n\nfn main() {}\n",
+    );
+    let result = morrow(&broken_app, &home, None, &["check", "src/main.morrow"]);
+    assert_eq!(result.status.code(), Some(1), "{}", stdout(&result));
+    let message = stderr(&result);
+    assert!(message.contains("brokenlib"), "{message}");
+    assert!(message.contains("bytecode/lib.mbc"), "{message}");
     let _ = std::fs::remove_dir_all(base);
 }

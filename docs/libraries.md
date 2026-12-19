@@ -167,7 +167,12 @@ morrow inspect morrowmath-1.0.0.mpk --list --verify
 
 The package then contains `native/linux-x86_64/libmorrowmath.a`,
 `native/linux-x86_64/libmorrowmath.so` (`.dylib` on macOS) and the public
-header. Publish files for each supported platform under `native/<platform>/`;
+header. If the project also has pure Morrow helpers in `src/lib.morrow`,
+`morrow package` compiles them together with generated C-header binding
+declarations into `bytecode/lib.mbc`; the helper functions execute in the
+interpreter, bytecode VM and VM-fused executable while C declarations remain
+external FFI stubs. A package without Morrow source has no bytecode module and
+keeps the declaration fallback. Publish files for each supported platform under `native/<platform>/`;
 the consumer selects the directory for its build target. Native builds prefer
 the static archive; `--fused-vm` needs the shared library.
 

@@ -25,6 +25,9 @@ pub struct LoadedModules {
     pub apis: Vec<ModuleApi>,
     pub runtime: Vec<RuntimeModule>,
     pub warnings: Vec<String>,
+    /// Package module failures that must stop the command instead of falling
+    /// back to a synthetic binding surface.
+    pub errors: Vec<String>,
     pub project: Option<ProjectSources>,
     pub mode: OopMode,
     pub root: Option<PathBuf>,
@@ -387,7 +390,11 @@ pub fn load_project_modules(path: &str, source: &str) -> LoadedModules {
     for (name, spec) in &manifest.dependencies {
         let dependency = match load_dependency(&root, name, spec) {
             Ok(dependency) => dependency,
-            Err(error) => {
+            Err(DependencyLoadError::Module(error)) => {
+                loaded.errors.push(format!("dependency `{name}`: {error}"));
+                continue;
+            }
+            Err(DependencyLoadError::Warning(error)) => {
                 loaded
                     .warnings
                     .push(format!("dependency `{name}`: {error}"));
@@ -574,7 +581,25 @@ fn collect_uses(source: &str) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
-fn load_dependency(root: &Path, name: &str, spec: &DependencySpec) -> Result<Dependency, String> {
+enum DependencyLoadError {
+    /// The dependency cannot be used, but loading continues without it.
+    Warning(String),
+    /// A package module is corrupt or does not match what the package
+    /// declares. Falling back to header stubs would hide the packaging error.
+    Module(String),
+}
+
+impl From<String> for DependencyLoadError {
+    fn from(message: String) -> Self {
+        DependencyLoadError::Warning(message)
+    }
+}
+
+fn load_dependency(
+    root: &Path,
+    name: &str,
+    spec: &DependencySpec,
+) -> Result<Dependency, DependencyLoadError> {
     if let Some(path) = &spec.path {
         let path = if path.is_absolute() {
             path.clone()
@@ -599,7 +624,8 @@ fn load_dependency(root: &Path, name: &str, spec: &DependencySpec) -> Result<Dep
         return Err(format!(
             "path `{}` is neither a package nor a directory",
             path.display()
-        ));
+        )
+        .into());
     }
     if let Some(reader) = cached_reader(root, name, spec.version.as_deref()) {
         return package_dependency(reader);
@@ -627,18 +653,62 @@ fn load_dependency(root: &Path, name: &str, spec: &DependencySpec) -> Result<Dep
     package_dependency(reader)
 }
 
-fn package_dependency(reader: PackageReader) -> Result<Dependency, String> {
-    let canonical = Some(reader.manifest().package.name.clone());
+fn package_declared_bytecode(reader: &PackageReader) -> Result<Option<String>, String> {
+    let package = &reader.manifest().package.name;
+    let metadata_path = "metadata/package.toml";
+    if !reader
+        .entry_paths()
+        .iter()
+        .any(|path| path == metadata_path)
+    {
+        return Ok(None);
+    }
+    let bytes = reader.read(metadata_path).map_err(|error| {
+        format!("package `{package}` has unreadable `{metadata_path}`: {error}")
+    })?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|error| format!("package `{package}` has non-UTF-8 `{metadata_path}`: {error}"))?;
+    let metadata: toml::Value = toml::from_str(text).map_err(|error| {
+        format!("package `{package}` has invalid TOML in `{metadata_path}`: {error}")
+    })?;
+    match metadata.get("bytecode") {
+        None => Ok(None),
+        Some(toml::Value::String(entry)) if !entry.is_empty() => Ok(Some(entry.clone())),
+        Some(toml::Value::String(_)) => Err(format!(
+            "package `{package}` has an empty `bytecode` entry in `{metadata_path}`"
+        )),
+        Some(_) => Err(format!(
+            "package `{package}` has a non-string `bytecode` entry in `{metadata_path}`"
+        )),
+    }
+}
+
+fn package_dependency(reader: PackageReader) -> Result<Dependency, DependencyLoadError> {
+    let package = reader.manifest().package.name.clone();
+    let canonical = Some(package.clone());
     let native = if reader.project_type() == ProjectType::NativeLibrary {
         collect_package_native(&reader)
     } else {
         None
     };
-    let surface = surface_from_package(&reader).map_err(|error| error.to_string())?;
-    let bytecode = reader
-        .read_bytecode("bytecode/lib.mbc")
-        .ok()
-        .map(|module| RuntimeSource {
+    let declared_bytecode =
+        package_declared_bytecode(&reader).map_err(DependencyLoadError::Module)?;
+    let expected_entry = declared_bytecode
+        .clone()
+        .unwrap_or_else(|| "bytecode/lib.mbc".to_string());
+    let has_entry = reader
+        .entry_paths()
+        .iter()
+        .any(|path| path == &expected_entry);
+    let expects_bytecode =
+        reader.project_type() == ProjectType::Library || declared_bytecode.is_some();
+    let bytecode = if has_entry {
+        let module = reader.read_bytecode(&expected_entry).map_err(|error| {
+            DependencyLoadError::Module(format!(
+                "package `{package}` has invalid bytecode entry `{expected_entry}`: {error}"
+            ))
+        })?;
+        Some(RuntimeSource {
             program: module.program,
             types: module
                 .types
@@ -650,7 +720,21 @@ fn package_dependency(reader: PackageReader) -> Result<Dependency, String> {
                 .into_iter()
                 .map(|((start, end), ty)| ((start as usize, end as usize), ty))
                 .collect(),
-        });
+        })
+    } else if expects_bytecode {
+        let reason = if declared_bytecode.is_some() {
+            "declares a Morrow module in `metadata/package.toml` but is missing"
+        } else {
+            "is missing required"
+        };
+        return Err(DependencyLoadError::Module(format!(
+            "package `{package}` {reason} bytecode entry `{expected_entry}`; rebuild the package to include its compiled Morrow module"
+        )));
+    } else {
+        None
+    };
+    let surface = surface_from_package(&reader)
+        .map_err(|error| DependencyLoadError::Warning(error.to_string()))?;
     Ok(Dependency::Package {
         surface,
         canonical,

@@ -296,6 +296,7 @@ The archive contains platform directories and headers, for example:
 ```text
 raylib.mpk
 ├── manifest
+├── bytecode/lib.mbc          optional pure Morrow helpers + binding stubs
 ├── native/linux-x86_64/libraylib.so
 ├── native/linux-x86_64/libraylib.a
 ├── native/windows-x86_64/raylib.dll
@@ -303,6 +304,12 @@ raylib.mpk
 ├── headers/raylib.h
 └── docs/
 ```
+
+When a native-library project supplies pure Morrow helpers, its packaged
+`bytecode/lib.mbc` contains those real implementations plus generated external
+stubs for the C declarations. Loaders select this module instead of synthetic
+header stubs; missing or corrupt expected bytecode is an error naming the
+package and entry.
 
 - **X-8.** A consumer selects a `native/<platform>/` directory compatible with
   its target. A platform may provide a static library, a dynamic library or both.

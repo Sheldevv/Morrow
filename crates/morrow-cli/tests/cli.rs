@@ -1367,3 +1367,59 @@ fn language_server_serves_diagnostics_hover_and_completion() {
         .expect("read stderr");
     assert!(errors.is_empty(), "{errors}");
 }
+
+#[test]
+fn shipped_raylib_native_package_contains_compiled_morrow_helpers() {
+    let repository = repo_root();
+    let directory = temp_project();
+    let archive = directory.join("raylib.mpk");
+    let packaged = run(&[
+        "package",
+        repository.join("libraries/raylib").to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
+    ]);
+    assert!(packaged.status.success(), "{}", stderr(&packaged));
+    let inspected = run(&["inspect", archive.to_str().unwrap(), "--list", "--verify"]);
+    assert!(inspected.status.success(), "{}", stderr(&inspected));
+    let entries = stdout(&inspected);
+    assert!(entries.contains("kind: native-library"), "{entries}");
+    assert!(entries.contains("bytecode/lib.mbc"), "{entries}");
+    assert!(entries.contains("headers/raylib.h"), "{entries}");
+    assert!(entries.contains("headers/raylib.mh"), "{entries}");
+    assert!(
+        entries.contains("native/linux-x86_64/libraylib.so.6.2.0"),
+        "{entries}"
+    );
+    assert!(
+        entries.contains("native/windows-x86_64/raylib.dll"),
+        "{entries}"
+    );
+    let reader = morrow_package::PackageReader::open(&archive).unwrap();
+    let metadata = String::from_utf8(reader.read("metadata/package.toml").unwrap()).unwrap();
+    assert!(
+        metadata.contains("bytecode = \"bytecode/lib.mbc\""),
+        "{metadata}"
+    );
+    let module = reader
+        .read_bytecode("bytecode/lib.mbc")
+        .expect("raylib helper bytecode decodes");
+    for helper in [
+        "rectangle",
+        "vector2",
+        "color",
+        "camera2D",
+        "SetTraceLogLevel",
+        "DrawTexturePro",
+    ] {
+        assert!(
+            module
+                .program
+                .items
+                .iter()
+                .any(|item| item.name() == Some(helper)),
+            "raylib helper module is missing `{helper}`"
+        );
+    }
+    let _ = std::fs::remove_dir_all(directory);
+}

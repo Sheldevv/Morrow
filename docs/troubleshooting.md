@@ -35,6 +35,22 @@ matching `native/<platform>/` library and require a C compiler for that target.
 Pure-Morrow `--fused --target NAME` and `--target all` builds use prebuilt
 MorrowVM runtimes and accept multiple targets.
 
+## A package reports missing or invalid bytecode
+
+The dependency loader reports the package name and entry path, for example:
+
+```text
+morrow: dependency `raylib`: package `@morrow/raylib` declares a Morrow module in `metadata/package.toml` but is missing bytecode entry `bytecode/lib.mbc`; rebuild the package to include its compiled Morrow module
+morrow: dependency `raylib`: package `@morrow/raylib` has invalid bytecode entry `bytecode/lib.mbc`: ...
+```
+
+Rebuild the dependency with the current `morrow package`; a native-library
+project with `src/lib.morrow` then includes `bytecode/lib.mbc` containing its
+Morrow helpers and C binding stubs. A native-only package with no Morrow source
+has no bytecode entry and keeps its declaration fallback. An invalid bytecode
+entry is never treated as an absent module or replaced by an external-function
+stub.
+
 ## A native build fails with `N001`
 
 The native backend covers a core of the language: scalars, control flow,

@@ -12,8 +12,8 @@ use morrow_cli::{
     analyze_with_leniency, bytecode_image, collect_assets, read_source, resolve_main_path,
 };
 use morrow_package::{
-    generate_header, validate_docs, DependencyRepresentation, DependencySpec, PackageBuilder,
-    PackageInfo, PackageManifest, PackageReader, ProjectType, MANIFEST_FILE,
+    generate_header, import_name, validate_docs, DependencyRepresentation, DependencySpec,
+    PackageBuilder, PackageInfo, PackageManifest, PackageReader, ProjectType, MANIFEST_FILE,
 };
 
 use crate::plugins;
@@ -55,8 +55,13 @@ pub(crate) fn load_manifest(root: &Path) -> Result<PackageManifest, String> {
 pub(crate) fn source_path(root: &Path, kind: ProjectType) -> Option<PathBuf> {
     let candidates: &[&str] = match kind {
         ProjectType::Application => &["src/main.morrow", "main.morrow"],
-        ProjectType::Library => &["src/lib.morrow", "src/main.morrow", "lib.morrow"],
-        ProjectType::NativeLibrary | ProjectType::Toolchain => &[],
+        // A native-library may also ship pure Morrow helpers next to its C
+        // headers and platform libraries. Toolchain packages carry their files
+        // verbatim instead.
+        ProjectType::Library | ProjectType::NativeLibrary => {
+            &["src/lib.morrow", "src/main.morrow", "lib.morrow"]
+        }
+        ProjectType::Toolchain => &[],
     };
     candidates
         .iter()
@@ -143,29 +148,52 @@ fn build_project_package_inner(
     let mut builder = PackageBuilder::new(manifest.clone());
     builder.set_compression(!store);
 
-    if matches!(
-        manifest.package.kind,
-        ProjectType::Application | ProjectType::Library
-    ) {
-        let source_path = source_path(root, manifest.package.kind).ok_or_else(|| {
-            format!(
-                "{} project needs `src/main.morrow` or `src/lib.morrow`",
-                manifest.package.kind
-            )
-        })?;
+    let source_path = match manifest.package.kind {
+        ProjectType::Application | ProjectType::Library => {
+            Some(source_path(root, manifest.package.kind).ok_or_else(|| {
+                format!(
+                    "{} project needs `src/main.morrow` or `src/lib.morrow`",
+                    manifest.package.kind
+                )
+            })?)
+        }
+        // A native-library package may be native-only (no Morrow source), or it
+        // may carry pure Morrow helpers compiled into `bytecode/lib.mbc`.
+        ProjectType::NativeLibrary => source_path(root, manifest.package.kind),
+        ProjectType::Toolchain => None,
+    };
+    let mut bytecode_entry: Option<&str> = None;
+    if let Some(source_path) = source_path {
         let source_name = source_path.display().to_string();
         let source = read_source(&source_name)?;
         let syntax_config = manifest
             .syntax_config()
             .map_err(|error| format!("invalid `[syntax]` configuration: {error}"))?;
-        let analysis = analyze_with_leniency(
-            &source,
-            manifest.package.kind != ProjectType::Library,
-            syntax_config,
-        );
-        if analysis.has_errors() {
-            return Err(analysis.render(&source_name, &source));
+        let require_main = manifest.package.kind == ProjectType::Application;
+        let pure_analysis = analyze_with_leniency(&source, require_main, syntax_config.clone());
+        if pure_analysis.has_errors() {
+            return Err(pure_analysis.render(&source_name, &source));
         }
+        let header = generate_header(&manifest, &pure_analysis.program, &source)
+            .map_err(|error| format!("cannot generate Morrow header: {error}"))?;
+        for warning in validate_docs(&header) {
+            eprintln!("warning[D001]: {}: {}", warning.item, warning.message);
+        }
+        // Native-library helpers share a module with generated stubs for the
+        // C binding declarations, so the packaged bytecode can call native
+        // functions through FFI while keeping pure Morrow helpers executable.
+        let (runtime_source, analysis) = if manifest.package.kind == ProjectType::NativeLibrary {
+            let combined = morrow_package::combine_native_source(&source, &root.join("headers"))
+                .map_err(|error| error.to_string())?;
+            let combined_analysis = analyze_with_leniency(&combined, require_main, syntax_config);
+            // The pure source was checked above. Generated C declarations
+            // can include constructs the checker parses but rejects, such
+            // as variadic native functions; the runtime FFI reports those
+            // at call time, just like directory dependencies do.
+            (combined, combined_analysis)
+        } else {
+            (source.clone(), pure_analysis)
+        };
         let resource_dirs = ["resources", "assets"]
             .into_iter()
             .map(|name| root.join(name))
@@ -175,32 +203,37 @@ fn build_project_package_inner(
         let assets = collect_assets(&[], &resource_dirs)?;
         let image = bytecode_image(
             &source_name,
-            source.len(),
+            runtime_source.len(),
             &analysis.program,
             &analysis.types,
             &analysis.conversions,
             assets,
         )?;
-        let bytecode_name = if manifest.package.kind == ProjectType::Library {
-            "bytecode/lib.mbc"
-        } else {
+        let bytecode_name = if manifest.package.kind == ProjectType::Application {
             "bytecode/main.mbc"
+        } else {
+            "bytecode/lib.mbc"
         };
         builder.add_bytes(bytecode_name, image);
-        let header = generate_header(&manifest, &analysis.program, &source)
-            .map_err(|error| format!("cannot generate Morrow header: {error}"))?;
-        for warning in validate_docs(&header) {
-            eprintln!("warning[D001]: {}: {}", warning.item, warning.message);
-        }
+        bytecode_entry = Some(bytecode_name);
+        // Native-library headers are named by their import name (for example
+        // `headers/raylib.mh`) so they match the checked-in binding header.
+        // Existing project files added below overwrite generated copies when
+        // present.
+        let header_name = if manifest.package.kind == ProjectType::NativeLibrary {
+            import_name(&manifest.package.name)
+        } else {
+            manifest.package.name.clone()
+        };
         builder.add_bytes(
-            format!("headers/{}.mh", manifest.package.name),
+            format!("headers/{header_name}.mh"),
             header
                 .to_json_pretty()
                 .map_err(|error| format!("cannot encode header: {error}"))?
                 .into_bytes(),
         );
         builder.add_bytes(
-            format!("docs/{}.md", manifest.package.name),
+            format!("docs/{header_name}.md"),
             header.to_markdown().into_bytes(),
         );
     }
@@ -254,8 +287,11 @@ fn build_project_package_inner(
         }
     }
 
+    let bytecode_metadata = bytecode_entry
+        .map(|entry| format!("bytecode = \"{entry}\"\n"))
+        .unwrap_or_default();
     let metadata = format!(
-        "format = \"mpk-{}.{}\"\ntool = \"morrow {}\"\nname = \"{}\"\nversion = \"{}\"\nkind = \"{}\"\n",
+        "format = \"mpk-{}.{}\"\ntool = \"morrow {}\"\nname = \"{}\"\nversion = \"{}\"\nkind = \"{}\"\n{bytecode_metadata}",
         morrow_package::FORMAT_MAJOR,
         morrow_package::FORMAT_MINOR,
         env!("CARGO_PKG_VERSION"),

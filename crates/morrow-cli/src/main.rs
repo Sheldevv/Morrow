@@ -447,6 +447,12 @@ fn load(path: &str) -> Result<(String, Analysis, modules::LoadedModules), ExitCo
     for warning in &loaded_modules.warnings {
         eprintln!("morrow: {warning}");
     }
+    if !loaded_modules.errors.is_empty() {
+        for error in &loaded_modules.errors {
+            eprintln!("morrow: {error}");
+        }
+        return Err(ExitCode::from(1));
+    }
     let check_config = if let Some(project) = &loaded_modules.project {
         project.config_for_path(Path::new(path))
     } else {

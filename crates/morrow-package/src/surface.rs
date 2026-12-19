@@ -42,11 +42,83 @@ pub fn import_name(package_name: &str) -> String {
         .to_string()
 }
 
+/// Combine a native-library's pure Morrow source with declarations generated
+/// from its C headers. The C declarations become external-function stubs that
+/// the VM-fused FFI layer dispatches instead of executing their panic bodies.
+/// Names declared by the Morrow source win over duplicate C declarations.
+pub fn combine_native_source(
+    source: &str,
+    header_directory: &Path,
+) -> Result<String, PackageError> {
+    let mut mh_items: Vec<HeaderItem> = Vec::new();
+    let mut c_headers: Vec<String> = Vec::new();
+    if header_directory.is_dir() {
+        let mut entries: Vec<PathBuf> = Vec::new();
+        collect_files(header_directory, &mut entries).map_err(|error| {
+            PackageError::Invalid(format!(
+                "cannot read `{}`: {error}",
+                header_directory.display()
+            ))
+        })?;
+        entries.sort();
+        for path in entries {
+            let Some(extension) = path.extension().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            match extension {
+                "mh" => {
+                    if let Ok(text) = std::fs::read_to_string(&path) {
+                        if let Ok(header) = ApiHeader::from_json(&text) {
+                            mh_items.extend(header.items);
+                        }
+                    }
+                }
+                "h" => {
+                    if let Ok(text) = std::fs::read_to_string(&path) {
+                        c_headers.push(text);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut combined = source.to_string();
+    let mut skip = declared_names_from_source(&combined);
+    let mut extra_types = declared_type_names_from_source(&combined);
+    for item in &mh_items {
+        if matches!(item.kind.as_str(), "type" | "enum") {
+            extra_types.insert(item.name.clone());
+            skip.insert(item.name.clone());
+        }
+    }
+    let c_source = render_c_headers(&c_headers, &skip, &extra_types);
+    if !c_source.trim().is_empty() {
+        combined.push_str("\n\n// --- Declarations from C headers ---\n\n");
+        combined.push_str(&c_source);
+    }
+    Ok(combined)
+}
+
 /// Build the surface of a library directory (a path dependency).
 pub fn surface_from_directory(directory: &Path) -> Result<PackageSurface, PackageError> {
     let manifest = PackageManifest::load(directory)?;
     let name = import_name(&manifest.package.name);
     let header_dir = directory.join("headers");
+    let source_path = ["src/lib.morrow", "lib.morrow"]
+        .iter()
+        .map(|relative| directory.join(relative))
+        .find(|path| path.is_file());
+    if let Some(source_path) = source_path {
+        let source = std::fs::read_to_string(&source_path).map_err(|error| {
+            PackageError::Invalid(format!("cannot read `{}`: {error}", source_path.display()))
+        })?;
+        let combined = combine_native_source(&source, &header_dir)?;
+        return Ok(PackageSurface {
+            name,
+            source: combined,
+            runnable: true,
+        });
+    }
     let mut mh_items: Vec<HeaderItem> = Vec::new();
     let mut c_headers: Vec<String> = Vec::new();
     if header_dir.is_dir() {
@@ -75,33 +147,6 @@ pub fn surface_from_directory(directory: &Path) -> Result<PackageSurface, Packag
                 _ => {}
             }
         }
-    }
-    let source_path = ["src/lib.morrow", "lib.morrow"]
-        .iter()
-        .map(|relative| directory.join(relative))
-        .find(|path| path.is_file());
-    if let Some(source_path) = source_path {
-        let mut source = std::fs::read_to_string(&source_path).map_err(|error| {
-            PackageError::Invalid(format!("cannot read `{}`: {error}", source_path.display()))
-        })?;
-        let mut skip = declared_names_from_source(&source);
-        let mut extra_types = declared_type_names_from_source(&source);
-        for item in &mh_items {
-            if matches!(item.kind.as_str(), "type" | "enum") {
-                extra_types.insert(item.name.clone());
-                skip.insert(item.name.clone());
-            }
-        }
-        let c_source = render_c_headers(&c_headers, &skip, &extra_types);
-        if !c_source.trim().is_empty() {
-            source.push_str("\n\n// --- Declarations from C headers ---\n\n");
-            source.push_str(&c_source);
-        }
-        return Ok(PackageSurface {
-            name,
-            source,
-            runnable: true,
-        });
     }
     let mh_source = mh_source(&mh_items);
     let skip = header_item_names(&mh_items);

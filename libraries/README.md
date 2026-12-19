@@ -38,18 +38,20 @@ morrow inspect dist/packages/raylib-0.1.0.mpk --list --verify
 `morrow-gfx` and `morrow-gui` are pure Morrow libraries. Their packages contain
 a checked bytecode image, generated API header and docs, README and metadata.
 `raylib` is a native-library package with the official raylib 6.2 headers and
-native libraries for Linux, macOS and Windows, plus its planned Morrow header.
+native libraries for Linux, macOS and Windows, its checked-in Morrow header,
+and `bytecode/lib.mbc` containing the compiled Morrow helpers and external C
+declaration stubs.
 
 ## Current limits
 
 - `morrow check`, `morrow run`, `morrow test` and `morrow lsp` import project
-  dependencies with `use`, including the Morrow source, `.mh` headers and C
-  header declarations of these libraries. Bytecode and native `morrow build`
-  still do not link library imports, so the `.mpk` files are also complete
-  distribution artifacts.
-- Morrow cannot call C yet. `raylib` bundles the real C headers and libraries,
-  and `use raylib` exposes its header declarations, docs and parameters to the
-  checker and language server, but calling a C function panics in the
-  interpreter and FFI calls are future work.
+  dependencies with `use`, including the Morrow source, `.mh` headers, C header
+  declarations and packaged bytecode of these libraries. Native builds link a
+  packaged C library, and VM-fused C-library applications embed its target
+  shared library and FFI manifest. Pure bytecode images cannot call C bindings.
+- `raylib` bundles the real C headers and libraries. Its pure Morrow helpers
+  run in the interpreter, bytecode VM and VM-fused executable; C functions
+  such as `InitWindow` require a native or VM-fused build and report an explicit
+  error in a plain interpreter or bytecode image without FFI.
 - `morrow-gfx` has a software frame model, not a GPU/window backend.
   `morrow-gui` has layout and hit testing, not a window or renderer.

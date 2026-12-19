@@ -16,7 +16,7 @@ The format is defined in [spec/26](../spec/26-ecosystem.md).
 |---|---|---|
 | Application | `application` | `bytecode/main.mbc`, assets, generated docs |
 | Morrow library | `library` | `bytecode/lib.mbc`, generated header `headers/<name>.mh`, docs, README |
-| Morrow C library | `native-library` | Platform native libraries, optional Morrow and C headers, docs |
+| Morrow C library | `native-library` | Platform native libraries, optional Morrow source compiled to `bytecode/lib.mbc`, C/Morrow headers, docs |
 | Toolchain | `toolchain` | `toolchain.toml`, compiler and VM components, SDKs, native binaries |
 
 All four use the same archive, registry API, search, ownership and signature
@@ -103,6 +103,17 @@ morrow doc --json src/lib.morrow      # machine-readable API header
 (`headers/<name>.mh`), renders API documentation (`docs/<name>.md`), includes
 the README and writes `<name>-<version>.mpk`. `morrow inspect PKG` shows
 metadata; `--list` lists entries; `--verify` validates every hash.
+
+For a `native-library` project, `morrow package` also compiles optional
+`src/lib.morrow` helpers together with the generated C-header binding
+declarations into `bytecode/lib.mbc`, beside the platform libraries and
+headers. `metadata/package.toml` records the `bytecode` entry when the package
+contains a Morrow module. Packages without Morrow source remain native-only
+and keep the synthetic header declaration fallback. The dependency loader
+always prefers real packaged bytecode; an invalid bytecode entry, a library
+package without `bytecode/lib.mbc`, or a native-library package whose metadata
+declares bytecode but omits the entry is an error that names the package and
+entry instead of silently falling back to external-function stubs.
 
 `morrow doc` reads JSDoc-style comments (`@param`, `@returns`, `@throws`,
 `@example`, `@deprecated`, `@since`, `@see`, `@internal`) and attribute-style

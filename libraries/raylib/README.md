@@ -2,11 +2,15 @@
 
 `morrow-raylib` is the official raylib package for Morrow. It bundles the
 official raylib 6.2 C headers and native libraries for the supported desktop
-platforms, plus the planned Morrow-facing header and documentation.
+platforms, plus the Morrow helper module, header and documentation.
 
 The package is a `native-library` package. Its `.mpk` contains the platform
 archives under `native/`, the C headers and Morrow header under `headers/`,
-generated docs, the raylib license, this README and package metadata.
+the compiled helper module `bytecode/lib.mbc`, generated docs, the raylib
+license, this README and package metadata. The bytecode module contains the
+pure Morrow helpers from `src/lib.morrow` together with external stubs for the
+C header declarations, so helpers such as `rectangle` execute normally while
+native calls such as `DrawTexturePro` go through VM-fused FFI.
 
 ## Bundled raylib 6.2 artifacts
 
@@ -53,17 +57,22 @@ exposes them as `rl.InitWindow(...)`, `rl.Vector2`, `rl.LIGHTGRAY`, and so on.
 
 ## Build, test and package
 
-The package builder does not compile `kind = "native-library"` sources, so
-check the binding helpers separately, then package:
+`morrow package` compiles `src/lib.morrow` with the generated C-header binding
+declarations into `bytecode/lib.mbc`. Check and test the helpers, then package:
 
 ```bash
 morrow check src/lib.morrow
 morrow test src/lib.morrow
+morrow package . -o ../../dist/packages/raylib-0.1.0.mpk
+morrow inspect ../../dist/packages/raylib-0.1.0.mpk --list --verify
+```
+
+To refresh the checked-in documentation and header:
+
+```bash
 morrow doc --json src/lib.morrow > headers/raylib.mh
 morrow doc src/lib.morrow > docs/raylib.md
 morrow doc --from-header headers/raylib.mh > /dev/null
-morrow package . -o ../../dist/packages/raylib-0.1.0.mpk
-morrow inspect ../../dist/packages/raylib-0.1.0.mpk --list --verify
 ```
 
 The checked-in deliverable is `dist/packages/raylib-0.1.0.mpk`. Publish it with

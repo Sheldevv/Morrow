@@ -41,6 +41,24 @@
   native compiler. The runtime cache schema is now v2, so an updated CLI
   re-downloads the rebuilt v0.6.2 runtime instead of reusing an earlier cached
   runtime under the same tag.
+- **Native-library packages include their compiled Morrow helper module**:
+  fixed VM-fused applications using the packaged `@morrow/raylib` MPK crashing
+  with `panic: external function 'rectangle' cannot run in the Morrow
+  interpreter yet`. The package builder now compiles pure Morrow source in a
+  `native-library` project (`src/lib.morrow`) together with generated C-header
+  binding declarations into `bytecode/lib.mbc`; native-only packages without
+  Morrow source stay supported and keep the declaration fallback. Package
+  metadata records the bytecode entry when present. The loader now selects and
+  decodes real packaged bytecode, reports invalid bytecode and missing declared
+  or library bytecode entries with the package name and entry path, and never
+  replaces a missing or corrupt helper module with synthetic stubs. Directory
+  dependencies and packages use the same source-plus-header combination, so
+  real helpers and native external declarations share one runtime module.
+  Regression tests cover interpreter, temporary bytecode, standalone bytecode,
+  VM-fused execution, native-only packages and missing/invalid bytecode
+  diagnostics. `dist/packages/raylib-0.1.0.mpk` was rebuilt with its compiled
+  helpers, and a FlappyBird build using the packaged helper module completed
+  rendering on Linux x86_64 under Xvfb.
 - **Release separation for the VM-fused runtime fixes**: v0.6.1 release assets
   were built before the expanded VM-fused C FFI and Windows x64 trampoline fix,
   so a v0.6.1 CLI still downloaded the old runtimes. v0.6.2 is the release with
