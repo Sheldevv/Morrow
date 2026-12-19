@@ -2836,11 +2836,11 @@ void call_cb(void (*cb)(int));
     let vec2 = find_struct(&unix, "Vec2");
     assert_eq!((vec2.size, vec2.align), (8, 4));
     assert_eq!(
-        vec2.fields.iter().map(|field| (field.name.as_str(), field.offset, field.ty.clone())).collect::<Vec<_>>(),
-        vec![
-            ("x", 0, CAbiType::Float(32)),
-            ("y", 4, CAbiType::Float(32)),
-        ]
+        vec2.fields
+            .iter()
+            .map(|field| (field.name.as_str(), field.offset, field.ty.clone()))
+            .collect::<Vec<_>>(),
+        vec![("x", 0, CAbiType::Float(32)), ("y", 4, CAbiType::Float(32)),]
     );
 
     let pad = find_struct(&unix, "Pad");
@@ -2859,7 +2859,11 @@ void call_cb(void (*cb)(int));
 
     let nested = find_struct(&unix, "Nested");
     assert_eq!((nested.size, nested.align), (24, 4));
-    let nested_fields: Vec<_> = nested.fields.iter().map(|field| (field.name.as_str(), field.offset)).collect();
+    let nested_fields: Vec<_> = nested
+        .fields
+        .iter()
+        .map(|field| (field.name.as_str(), field.offset))
+        .collect();
     assert_eq!(nested_fields, vec![("c", 0), ("v", 4), ("arr", 12)]);
     assert_eq!(nested.fields[1].ty, CAbiType::Struct("Vec2".to_string()));
     assert_eq!(
@@ -2870,8 +2874,18 @@ void call_cb(void (*cb)(int));
     let texture = find_struct(&unix, "Texture");
     assert_eq!((texture.size, texture.align), (20, 4));
     assert_eq!(
-        texture.fields.iter().map(|field| (field.name.as_str(), field.offset)).collect::<Vec<_>>(),
-        vec![("id", 0), ("width", 4), ("height", 8), ("mipmaps", 12), ("format", 16)]
+        texture
+            .fields
+            .iter()
+            .map(|field| (field.name.as_str(), field.offset))
+            .collect::<Vec<_>>(),
+        vec![
+            ("id", 0),
+            ("width", 4),
+            ("height", 8),
+            ("mipmaps", 12),
+            ("format", 16)
+        ]
     );
     assert_eq!(texture.fields[0].ty, CAbiType::Int(32, false));
 
@@ -2887,11 +2901,17 @@ void call_cb(void (*cb)(int));
     assert_eq!(windows_longs.fields[0].ty, CAbiType::Int(32, true));
 
     let take_texture = find_function(&unix, "take_texture");
-    assert_eq!(take_texture.params, vec![CAbiType::Struct("Texture".to_string())]);
+    assert_eq!(
+        take_texture.params,
+        vec![CAbiType::Struct("Texture".to_string())]
+    );
     let make_texture = find_function(&unix, "make_texture");
     assert_eq!(make_texture.ret, CAbiType::Struct("Texture".to_string()));
     let sum_points = find_function(&unix, "sum_points");
-    assert_eq!(sum_points.params[0], CAbiType::StructPointer("Vec2".to_string()));
+    assert_eq!(
+        sum_points.params[0],
+        CAbiType::StructPointer("Vec2".to_string())
+    );
     assert_eq!(sum_points.params[1], CAbiType::Int(32, true));
     let point_new = find_function(&unix, "point_new");
     assert_eq!(point_new.ret, CAbiType::StructPointer("Vec2".to_string()));
@@ -2899,20 +2919,50 @@ void call_cb(void (*cb)(int));
     assert_eq!(take_ptr.params[0], CAbiType::Pointer);
     let opaque_call = find_function(&unix, "opaque_call");
     assert_eq!(opaque_call.params[0], CAbiType::Pointer);
-    assert_eq!(find_function(&unix, "host_long").ret, CAbiType::Int(64, true));
-    assert_eq!(find_function(&windows, "host_long").ret, CAbiType::Int(32, true));
-    assert_eq!(find_function(&unix, "host_long").params[0], CAbiType::Int(64, true));
-    assert_eq!(find_function(&windows, "host_long").params[0], CAbiType::Int(32, true));
+    assert_eq!(
+        find_function(&unix, "host_long").ret,
+        CAbiType::Int(64, true)
+    );
+    assert_eq!(
+        find_function(&windows, "host_long").ret,
+        CAbiType::Int(32, true)
+    );
+    assert_eq!(
+        find_function(&unix, "host_long").params[0],
+        CAbiType::Int(64, true)
+    );
+    assert_eq!(
+        find_function(&windows, "host_long").params[0],
+        CAbiType::Int(32, true)
+    );
 
     // Bitfields and unions cannot be laid out portably; functions using them
     // must carry an explicit Unsupported marker instead of a guessed layout.
     for descriptor in [&unix, &windows] {
-        assert!(descriptor.structs.iter().all(|structure| structure.name != "Choice"));
-        assert!(descriptor.structs.iter().all(|structure| structure.name != "Bits"));
-        assert_eq!(find_function(descriptor, "get_choice").ret, CAbiType::Unsupported);
-        assert!(matches!(find_function(descriptor, "bit_sum").params[0], CAbiType::Unsupported));
-        assert_eq!(find_function(descriptor, "variadic_sum").params, vec![CAbiType::Int(32, true), CAbiType::Unsupported]);
-        assert_eq!(find_function(descriptor, "call_cb").params, vec![CAbiType::Unsupported]);
+        assert!(descriptor
+            .structs
+            .iter()
+            .all(|structure| structure.name != "Choice"));
+        assert!(descriptor
+            .structs
+            .iter()
+            .all(|structure| structure.name != "Bits"));
+        assert_eq!(
+            find_function(descriptor, "get_choice").ret,
+            CAbiType::Unsupported
+        );
+        assert!(matches!(
+            find_function(descriptor, "bit_sum").params[0],
+            CAbiType::Unsupported
+        ));
+        assert_eq!(
+            find_function(descriptor, "variadic_sum").params,
+            vec![CAbiType::Int(32, true), CAbiType::Unsupported]
+        );
+        assert_eq!(
+            find_function(descriptor, "call_cb").params,
+            vec![CAbiType::Unsupported]
+        );
     }
     // The legacy helper returns the same function set.
     assert_eq!(
@@ -3153,12 +3203,26 @@ fn main() {
     let manifest: serde_json::Value = serde_json::from_slice(&manifest_asset.bytes).unwrap();
     assert_eq!(manifest["version"], 2);
     assert_eq!(manifest["target"], host_target().id);
-    assert!(manifest["functions"].as_array().unwrap().iter().any(|function| function["name"] == "make_texture"));
-    assert!(manifest["structs"].as_array().unwrap().iter().any(|structure| structure["name"] == "Big"));
+    assert!(manifest["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|function| function["name"] == "make_texture"));
+    assert!(manifest["structs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|structure| structure["name"] == "Big"));
     let structs = manifest["structs"].as_array().unwrap();
-    let big = structs.iter().find(|structure| structure["name"] == "Big").unwrap();
+    let big = structs
+        .iter()
+        .find(|structure| structure["name"] == "Big")
+        .unwrap();
     assert_eq!(big["size"], 56);
-    let tex = structs.iter().find(|structure| structure["name"] == "Texture").unwrap();
+    let tex = structs
+        .iter()
+        .find(|structure| structure["name"] == "Texture")
+        .unwrap();
     assert_eq!(tex["size"], 20);
     assert_eq!(tex["align"], 4);
 
@@ -3168,7 +3232,12 @@ fn main() {
     std::fs::copy(&built, &moved).unwrap();
     std::fs::remove_dir_all(&project).unwrap();
     let run = Command::new(&moved).output().expect("run moved FFI app");
-    assert!(run.status.success(), "stdout: {}\nstderr: {}", stdout(&run), stderr(&run));
+    assert!(
+        run.status.success(),
+        "stdout: {}\nstderr: {}",
+        stdout(&run),
+        stderr(&run)
+    );
     let expected = "1.5\n2.25\n3.75\n5\n6.5\nhello\n5.0\n6.5\n7\n9\n7\n8.0\n6.0\n107\n142\n9\n0.5\n9.5\n14\n21\n42\n16\n9\n186\n123\n-1\n333\n3\n33\n77\n";
     assert_eq!(stdout(&run), expected);
 
@@ -3207,8 +3276,13 @@ fn main() {
         ],
     );
     ok(&bad_build, "unsupported FFI VM-fused build");
-    let bad_run = Command::new(&bad_out).output().expect("run unsupported FFI app");
-    assert!(!bad_run.status.success(), "unsupported FFI call unexpectedly succeeded");
+    let bad_run = Command::new(&bad_out)
+        .output()
+        .expect("run unsupported FFI app");
+    assert!(
+        !bad_run.status.success(),
+        "unsupported FFI call unexpectedly succeeded"
+    );
     let bad_error = format!("{}{}", stdout(&bad_run), stderr(&bad_run));
     assert!(bad_error.contains("wide_add"), "{bad_error}");
     assert!(bad_error.contains("unsupported C"), "{bad_error}");
@@ -3272,7 +3346,10 @@ fn vm_fused_windows_target_assembly_keeps_pe_payload_target_manifest_and_dll() {
         ],
     );
     let text = ok(&build, "Windows VM-fused assembly");
-    assert!(text.contains("built VM-fused executable for windows-x86_64"), "{text}");
+    assert!(
+        text.contains("built VM-fused executable for windows-x86_64"),
+        "{text}"
+    );
     assert!(text.contains("no native compiler was used"), "{text}");
     let bytes = std::fs::read(&built).unwrap();
     assert!(
@@ -3298,7 +3375,9 @@ fn vm_fused_windows_target_assembly_keeps_pe_payload_target_manifest_and_dll() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|structure| structure["name"] == "WinPair" && structure["size"] == 8 && structure["align"] == 4));
+        .any(|structure| structure["name"] == "WinPair"
+            && structure["size"] == 8
+            && structure["align"] == 4));
     let dll = module
         .assets
         .iter()
@@ -3355,10 +3434,18 @@ fn vm_fused_windows_runtime_starts_and_runs_a_pure_morrow_app() {
         .env("TMPDIR", &child_tmp)
         .output()
         .expect("run Windows VM-fused app");
-    assert!(run.status.success(), "stdout: {}\nstderr: {}", stdout(&run), stderr(&run));
+    assert!(
+        run.status.success(),
+        "stdout: {}\nstderr: {}",
+        stdout(&run),
+        stderr(&run)
+    );
     assert_eq!(stdout(&run), "windows runtime started\n");
     let leftovers: Vec<_> = std::fs::read_dir(&child_tmp).unwrap().flatten().collect();
-    assert!(leftovers.is_empty(), "temporary extraction dir was not cleaned: {leftovers:?}");
+    assert!(
+        leftovers.is_empty(),
+        "temporary extraction dir was not cleaned: {leftovers:?}"
+    );
     let _ = std::fs::remove_dir_all(base);
 }
 
@@ -3401,9 +3488,16 @@ fn vm_fused_assets_directory_preserves_relative_paths_after_moving_executable() 
     let payload = morrow_bytecode::embedded_payload(&bytes).expect("embedded MPK payload");
     let module = morrow_bytecode::decode(payload).expect("decode payload");
     assert!(
-        module.assets.iter().any(|asset| asset.name == "assets/note.txt"),
+        module
+            .assets
+            .iter()
+            .any(|asset| asset.name == "assets/note.txt"),
         "asset names: {:?}",
-        module.assets.iter().map(|asset| &asset.name).collect::<Vec<_>>()
+        module
+            .assets
+            .iter()
+            .map(|asset| &asset.name)
+            .collect::<Vec<_>>()
     );
 
     let moved_dir = base.join("moved");
@@ -3417,9 +3511,17 @@ fn vm_fused_assets_directory_preserves_relative_paths_after_moving_executable() 
         .env("TMPDIR", &child_tmp)
         .output()
         .expect("run moved asset app");
-    assert!(run.status.success(), "stdout: {}\nstderr: {}", stdout(&run), stderr(&run));
+    assert!(
+        run.status.success(),
+        "stdout: {}\nstderr: {}",
+        stdout(&run),
+        stderr(&run)
+    );
     assert_eq!(stdout(&run), "relative asset works\n");
     let leftovers: Vec<_> = std::fs::read_dir(&child_tmp).unwrap().flatten().collect();
-    assert!(leftovers.is_empty(), "temporary extraction dir was not cleaned: {leftovers:?}");
+    assert!(
+        leftovers.is_empty(),
+        "temporary extraction dir was not cleaned: {leftovers:?}"
+    );
     let _ = std::fs::remove_dir_all(base);
 }

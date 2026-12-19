@@ -824,9 +824,7 @@ fn map_tokens(
                 }
             }
             Tok::Ident(name) => {
-                if !is_c_qualifier(name)
-                    || matches!(name.as_str(), "signed" | "unsigned")
-                {
+                if !is_c_qualifier(name) || matches!(name.as_str(), "signed" | "unsigned") {
                     idents.push(name.clone());
                 }
             }
@@ -905,11 +903,7 @@ fn map_tokens(
     if base == "Unit" || base == "Any" {
         return base;
     }
-    if base == "Text"
-        || base == "List<Text>"
-        || base == "List<Int>"
-        || base == "Char"
-    {
+    if base == "Text" || base == "List<Text>" || base == "List<Int>" || base == "Char" {
         return base;
     }
     if stars > 0 {
@@ -2629,10 +2623,7 @@ pub fn c_abi_descriptor(headers: &[String], platform: &str) -> CAbiDescriptor {
         let mut stack = Vec::new();
         let _ = context.layout(name, &mut layouts, &mut stack);
     }
-    let mut structs: Vec<CAbiStruct> = layouts
-        .values()
-        .filter_map(|entry| entry.clone())
-        .collect();
+    let mut structs: Vec<CAbiStruct> = layouts.values().filter_map(|entry| entry.clone()).collect();
     structs.sort_by(|a, b| a.name.cmp(&b.name));
     let valid: HashSet<String> = structs.iter().map(|entry| entry.name.clone()).collect();
     let mut functions = Vec::new();
@@ -3041,11 +3032,14 @@ impl CAbiContext {
             return base;
         }
         // Named types: aliases, enums, structs, or opaque tags.
-        let name = words.iter().find(|word| {
-            self.raw_structs.contains_key(*word)
-                || self.aliases.contains_key(*word)
-                || self.enums.contains(*word)
-        }).cloned();
+        let name = words
+            .iter()
+            .find(|word| {
+                self.raw_structs.contains_key(*word)
+                    || self.aliases.contains_key(*word)
+                    || self.enums.contains(*word)
+            })
+            .cloned();
         if let Some(name) = name {
             if self.enums.contains(&name) {
                 if is_array_pointer {
@@ -3061,7 +3055,13 @@ impl CAbiContext {
                 return self.apply_pointer_suffix(resolved, stars, array, &array_dims, mode);
             }
             if self.raw_structs.contains_key(&name) {
-                return self.apply_pointer_suffix(CAbiType::Struct(name), stars, array, &array_dims, mode);
+                return self.apply_pointer_suffix(
+                    CAbiType::Struct(name),
+                    stars,
+                    array,
+                    &array_dims,
+                    mode,
+                );
             }
         }
         // Unknown tag/name: pointers to it are opaque handles; values are unsupported.

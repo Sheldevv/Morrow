@@ -18,18 +18,27 @@ pub const NATIVE_MANIFEST_ASSET: &str = "__morrow_native/manifest.json";
 pub const NATIVE_LIBRARY_PREFIX: &str = "__morrow_native/lib/";
 pub const FFI_MANIFEST_VERSION: u32 = 2;
 
-
 fn current_runtime_target() -> &'static str {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    { "linux-x86_64" }
+    {
+        "linux-x86_64"
+    }
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    { "linux-aarch64" }
+    {
+        "linux-aarch64"
+    }
     #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-    { "macos-x86_64" }
+    {
+        "macos-x86_64"
+    }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    { "macos-aarch64" }
+    {
+        "macos-aarch64"
+    }
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    { "windows-x86_64" }
+    {
+        "windows-x86_64"
+    }
     #[cfg(not(any(
         all(target_os = "linux", target_arch = "x86_64"),
         all(target_os = "linux", target_arch = "aarch64"),
@@ -37,7 +46,9 @@ fn current_runtime_target() -> &'static str {
         all(target_os = "macos", target_arch = "aarch64"),
         all(target_os = "windows", target_arch = "x86_64"),
     )))]
-    { "unsupported" }
+    {
+        "unsupported"
+    }
 }
 
 /// C ABI type of one FFI function parameter or return value.
@@ -64,11 +75,18 @@ pub enum FfiType {
     /// Opaque pointer or handle (`void *`, function pointer, unknown pointer).
     Pointer,
     /// C struct passed or returned by value (name indexes `FfiManifest::structs`).
-    Struct { name: String },
+    Struct {
+        name: String,
+    },
     /// Pointer to a C struct (name indexes `FfiManifest::structs`).
-    StructPointer { name: String },
+    StructPointer {
+        name: String,
+    },
     /// Fixed-size array embedded in a C struct field.
-    Array { element: Box<FfiType>, length: usize },
+    Array {
+        element: Box<FfiType>,
+        length: usize,
+    },
     Unsupported,
 }
 
@@ -508,9 +526,9 @@ impl FfiRuntime {
                     };
                     let rewritten = self.rewrite_asset_path(text);
                     let mut buffer = vec![0u8; 8];
-                    let pointer = scratch.c_string(&rewritten).map_err(|_| {
-                        format!("{context} contains a NUL byte")
-                    })?;
+                    let pointer = scratch
+                        .c_string(&rewritten)
+                        .map_err(|_| format!("{context} contains a NUL byte"))?;
                     buffer[0..8].copy_from_slice(&(pointer as usize as u64).to_le_bytes());
                     buffer
                 }
@@ -646,7 +664,13 @@ fn bounds(dst: &[u8], offset: usize, len: usize, context: &str) -> Result<(), St
     }
 }
 
-fn write_int_bytes(dst: &mut [u8], offset: usize, value: i64, bits: u8, context: &str) -> Result<(), String> {
+fn write_int_bytes(
+    dst: &mut [u8],
+    offset: usize,
+    value: i64,
+    bits: u8,
+    context: &str,
+) -> Result<(), String> {
     let size = (bits as usize + 7) / 8;
     bounds(dst, offset, size, context)?;
     let bytes = (value as u64).to_le_bytes();
@@ -867,8 +891,9 @@ fn write_value(
                 }
             };
             for field in &definition.fields {
-                let Some((_, field_value)) =
-                    fields.iter().find(|(field_name, _)| field_name == &field.name)
+                let Some((_, field_value)) = fields
+                    .iter()
+                    .find(|(field_name, _)| field_name == &field.name)
                 else {
                     return Err(format!(
                         "{context}: C struct `{name}` is missing field `{}`",
@@ -923,7 +948,17 @@ fn write_value(
                 return Err(format!("{context} does not match its fixed C array type"));
             };
             let mut cursor = 0usize;
-            write_array_flat(element, *length, items, &mut cursor, dst, offset, structs, scratch, context)
+            write_array_flat(
+                element,
+                *length,
+                items,
+                &mut cursor,
+                dst,
+                offset,
+                structs,
+                scratch,
+                context,
+            )
         }
         FfiType::Unsupported => Err(format!("{context} has an unsupported C type")),
     }
@@ -940,7 +975,9 @@ fn pointer_value(
         return Ok(*number as usize);
     }
     let Some(name) = struct_name else {
-        return Err(format!("{context} does not match its opaque C pointer type (expected Int or a pointer handle)"));
+        return Err(format!(
+            "{context} does not match its opaque C pointer type (expected Int or a pointer handle)"
+        ));
     };
     let definition = structs.get(name).ok_or_else(|| {
         format!("{context}: C struct `{name}` is missing from the embedded FFI manifest")
@@ -1001,9 +1038,22 @@ fn write_array_flat(
     context: &str,
 ) -> Result<(), String> {
     match element {
-        FfiType::Array { element: inner, length: inner_length } => {
+        FfiType::Array {
+            element: inner,
+            length: inner_length,
+        } => {
             for _ in 0..length {
-                write_array_flat(inner, *inner_length, items, cursor, dst, offset, structs, scratch, context)?;
+                write_array_flat(
+                    inner,
+                    *inner_length,
+                    items,
+                    cursor,
+                    dst,
+                    offset,
+                    structs,
+                    scratch,
+                    context,
+                )?;
             }
             Ok(())
         }
@@ -1044,8 +1094,14 @@ fn read_value(
 ) -> Result<Value, String> {
     match ty {
         FfiType::Void => Ok(Value::Unit),
-        FfiType::I8 | FfiType::U8 | FfiType::I16 | FfiType::U16 | FfiType::I32 | FfiType::U32
-        | FfiType::I64 | FfiType::U64 => {
+        FfiType::I8
+        | FfiType::U8
+        | FfiType::I16
+        | FfiType::U16
+        | FfiType::I32
+        | FfiType::U32
+        | FfiType::I64
+        | FfiType::U64 => {
             let (bits, signed) = match ty {
                 FfiType::I8 => (8, true),
                 FfiType::U8 => (8, false),
@@ -1105,10 +1161,10 @@ fn read_value(
             }
             Ok(Value::List(items))
         }
-        FfiType::IntList32 | FfiType::IntList64 | FfiType::Pointer
-        | FfiType::StructPointer { .. } => {
-            Ok(Value::Int(bytes_u64(src, offset) as i64))
-        }
+        FfiType::IntList32
+        | FfiType::IntList64
+        | FfiType::Pointer
+        | FfiType::StructPointer { .. } => Ok(Value::Int(bytes_u64(src, offset) as i64)),
         FfiType::Struct { name } => {
             let definition = structs.get(name).ok_or_else(|| {
                 format!("{context}: C struct `{name}` is missing from the embedded FFI manifest")
@@ -1132,8 +1188,13 @@ fn read_value(
                 let start = offset.min(src.len());
                 let end = (offset + *length).min(src.len());
                 let slice = &src[start..end];
-                let end = slice.iter().position(|byte| *byte == 0).unwrap_or(slice.len());
-                return Ok(Value::Text(String::from_utf8_lossy(&slice[..end]).to_string()));
+                let end = slice
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .unwrap_or(slice.len());
+                return Ok(Value::Text(
+                    String::from_utf8_lossy(&slice[..end]).to_string(),
+                ));
             }
             let element_size = ffi_type_size(element, structs)?;
             let mut items = Vec::new();
@@ -1155,17 +1216,34 @@ fn read_array_flat(
     context: &str,
 ) -> Result<(), String> {
     match element {
-        FfiType::Array { element: inner, length: inner_length } => {
+        FfiType::Array {
+            element: inner,
+            length: inner_length,
+        } => {
             let size = ffi_type_size(element, structs)?;
             for index in 0..length {
-                read_array_flat(inner, *inner_length, src, offset + index * size, items, structs, context)?;
+                read_array_flat(
+                    inner,
+                    *inner_length,
+                    src,
+                    offset + index * size,
+                    items,
+                    structs,
+                    context,
+                )?;
             }
             Ok(())
         }
         _ => {
             let size = ffi_type_size(element, structs)?;
             for index in 0..length {
-                items.push(read_value(element, src, offset + index * size, structs, context)?);
+                items.push(read_value(
+                    element,
+                    src,
+                    offset + index * size,
+                    structs,
+                    context,
+                )?);
             }
             Ok(())
         }
@@ -1180,10 +1258,11 @@ fn decode_return(
 ) -> Result<Value, String> {
     match ty {
         FfiType::Void => Ok(Value::Unit),
-        FfiType::Pointer | FfiType::StructPointer { .. } | FfiType::TextList
-        | FfiType::IntList32 | FfiType::IntList64 => {
-            Ok(Value::Int(bytes_u64(raw, 0) as i64))
-        }
+        FfiType::Pointer
+        | FfiType::StructPointer { .. }
+        | FfiType::TextList
+        | FfiType::IntList32
+        | FfiType::IntList64 => Ok(Value::Int(bytes_u64(raw, 0) as i64)),
         FfiType::Unsupported => Err(format!("{context}: unsupported C return type")),
         _ => read_value(ty, raw, 0, structs, context),
     }
@@ -1275,10 +1354,7 @@ enum SysVType {
 }
 
 #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
-fn classify_sysv(
-    ty: &FfiType,
-    structs: &HashMap<String, FfiStruct>,
-) -> Result<SysVType, String> {
+fn classify_sysv(ty: &FfiType, structs: &HashMap<String, FfiStruct>) -> Result<SysVType, String> {
     match ty {
         FfiType::Void => Ok(SysVType::Void),
         FfiType::F32 | FfiType::F64 => Ok(SysVType::Sse),
@@ -1308,10 +1384,7 @@ fn classify_sysv(
 }
 
 #[cfg(target_arch = "aarch64")]
-fn hfa_info(
-    ty: &FfiType,
-    structs: &HashMap<String, FfiStruct>,
-) -> Option<(u8, usize)> {
+fn hfa_info(ty: &FfiType, structs: &HashMap<String, FfiStruct>) -> Option<(u8, usize)> {
     match ty {
         FfiType::F32 => Some((32, 1)),
         FfiType::F64 => Some((64, 1)),
@@ -1388,7 +1461,10 @@ struct AbiReturn {
     flt: [u64; 4],
 }
 
-#[cfg(any(all(target_arch = "x86_64", not(target_os = "windows")), target_arch = "aarch64"))]
+#[cfg(any(
+    all(target_arch = "x86_64", not(target_os = "windows")),
+    target_arch = "aarch64"
+))]
 fn stack_place(stack: &mut Vec<u8>, bytes: &[u8], align: usize) {
     let align = align.max(1);
     let offset = (stack.len() + align - 1) / align * align;
@@ -1424,9 +1500,8 @@ unsafe fn call_abi(
     }
     let mut flt_next = 0usize;
     for (index, (param, bytes)) in params.iter().zip(arguments.iter()).enumerate() {
-        let kind = classify_sysv(param, structs).map_err(|error| {
-            format!("argument {}: {error}", index + 1)
-        })?;
+        let kind = classify_sysv(param, structs)
+            .map_err(|error| format!("argument {}: {error}", index + 1))?;
         match kind {
             SysVType::Void => {
                 return Err(format!("argument {} has C void type", index + 1));
@@ -1453,8 +1528,14 @@ unsafe fn call_abi(
                 stack_place(&mut stack, bytes, 8);
             }
             SysVType::Aggregate(classes) => {
-                let need_gpr = classes.iter().filter(|class| **class == AbiClass::Integer).count();
-                let need_flt = classes.iter().filter(|class| **class == AbiClass::Sse).count();
+                let need_gpr = classes
+                    .iter()
+                    .filter(|class| **class == AbiClass::Integer)
+                    .count();
+                let need_flt = classes
+                    .iter()
+                    .filter(|class| **class == AbiClass::Sse)
+                    .count();
                 if gpr_used + need_gpr <= gpr.len() && flt_next + need_flt <= flt.len() {
                     for (chunk, class) in classes.iter().enumerate() {
                         let value = bytes_u64(bytes, chunk * 8);
@@ -1523,7 +1604,8 @@ unsafe fn call_abi(
                 let start = chunk * 8;
                 if start < out.len() {
                     let available = (out.len() - start).min(8);
-                    out[start..start + available].copy_from_slice(&value.to_le_bytes()[..available]);
+                    out[start..start + available]
+                        .copy_from_slice(&value.to_le_bytes()[..available]);
                 }
             }
             Ok(out)
@@ -1824,7 +1906,10 @@ unsafe fn call_abi(
     Err("VM-fused C interop is not supported on this CPU architecture".to_string())
 }
 
-#[cfg(all(target_arch = "x86_64", not(any(target_os = "windows", target_os = "macos"))))]
+#[cfg(all(
+    target_arch = "x86_64",
+    not(any(target_os = "windows", target_os = "macos"))
+))]
 core::arch::global_asm!(
     r#"
 .text

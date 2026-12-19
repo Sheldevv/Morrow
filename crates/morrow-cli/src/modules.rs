@@ -149,7 +149,14 @@ impl LoadedModules {
     pub fn vm_fused_native_for_target(
         &self,
         target_id: &str,
-    ) -> Result<Option<(Vec<(String, Vec<u8>)>, Vec<FfiFunction>, Vec<morrow_interpreter::ffi::FfiStruct>)>, String> {
+    ) -> Result<
+        Option<(
+            Vec<(String, Vec<u8>)>,
+            Vec<FfiFunction>,
+            Vec<morrow_interpreter::ffi::FfiStruct>,
+        )>,
+        String,
+    > {
         let platform_dirs = runtime_platform_dirs(target_id).ok_or_else(|| {
             format!("`{target_id}` has no MorrowVM runtime target mapping for packaged C libraries")
         })?;
@@ -228,9 +235,8 @@ impl LoadedModules {
                 .unwrap_or_default();
             let descriptor = c_abi_descriptor(&headers, platform);
             for structure in descriptor.structs {
-                structs
-                    .entry(structure.name.clone())
-                    .or_insert_with(|| morrow_interpreter::ffi::FfiStruct {
+                structs.entry(structure.name.clone()).or_insert_with(|| {
+                    morrow_interpreter::ffi::FfiStruct {
                         name: structure.name,
                         size: structure.size,
                         align: structure.align,
@@ -243,7 +249,8 @@ impl LoadedModules {
                                 ty: map_c_abi_type(&field.ty),
                             })
                             .collect(),
-                    });
+                    }
+                });
             }
             for function in descriptor.functions {
                 functions

@@ -1633,15 +1633,10 @@ impl<'a> Checker<'a> {
                 self.remember_module_type_depth(index, &target, depth + 1);
                 self.merge_module_methods(index, Some(&target));
             }
-            Ty::List(inner)
-            | Ty::Option(inner)
-            | Ty::Slice(inner)
-            | Ty::Array(inner, _) => {
+            Ty::List(inner) | Ty::Option(inner) | Ty::Slice(inner) | Ty::Array(inner, _) => {
                 self.remember_types_in_module_depth(index, inner, depth + 1)
             }
-            Ty::Result(inner, _) => {
-                self.remember_types_in_module_depth(index, inner, depth + 1)
-            }
+            Ty::Result(inner, _) => self.remember_types_in_module_depth(index, inner, depth + 1),
             Ty::Map(key, value) => {
                 self.remember_types_in_module_depth(index, key, depth + 1);
                 self.remember_types_in_module_depth(index, value, depth + 1);
