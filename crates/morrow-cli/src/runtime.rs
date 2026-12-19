@@ -238,7 +238,7 @@ pub fn describe_runtime_targets() -> String {
 pub struct RuntimeOptions {
     /// Runtime cache root, normally `<cache_root>/runtimes`.
     pub cache_root: PathBuf,
-    /// Release tag used in metadata URLs and the cache layout, e.g. `v0.6.1`.
+    /// Release tag used in metadata URLs and the cache layout, e.g. `v0.6.2`.
     pub release_tag: String,
     /// GitHub API base URL.
     pub release_api_base: String,
@@ -604,7 +604,7 @@ impl RuntimeManager {
             || tag.contains('\0')
         {
             return Err(format!(
-                "invalid runtime release tag `{}`; use a tag such as `v0.6.1`",
+                "invalid runtime release tag `{}`; use a tag such as `v0.6.2`",
                 self.options.release_tag
             ));
         }

@@ -48,7 +48,7 @@ Every Morrow release publishes `morrow-vscode-<version>.vsix`. Download it and
 install it with:
 
 ```bash
-code --install-extension morrow-vscode-0.6.1.vsix
+code --install-extension morrow-vscode-0.6.2.vsix
 ```
 
 Or open **Extensions: Install from VSIX...** in VS Code.
@@ -56,8 +56,8 @@ Or open **Extensions: Install from VSIX...** in VS Code.
 ## Package the extension
 
 ```bash
-npx @vscode/vsce@4.1.1 package --out ../../dist/morrow-vscode-0.6.1.vsix
-code --install-extension ../../dist/morrow-vscode-0.6.1.vsix
+npx @vscode/vsce@4.1.1 package --out ../../dist/morrow-vscode-0.6.2.vsix
+code --install-extension ../../dist/morrow-vscode-0.6.2.vsix
 ```
 
 ## Settings

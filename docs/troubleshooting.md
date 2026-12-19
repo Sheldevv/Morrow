@@ -104,7 +104,7 @@ Runtime errors name the target and include the failed step:
 | `SHA-256 mismatch` or `checksum metadata does not list` | The download or `SHA256SUMS`/`release-metadata.json` is inconsistent; retry, verify the release, and check mirrors. No cache entry is kept. |
 | `invalid runtime archive` | The archive is corrupt, has an unsafe path/link, exceeds limits, or does not contain the target executable. |
 | `missing MORROW-FUSE-IDLE marker` | The runtime release is older than v0.6.0 or not a fused-capable `morrowvm`; use a newer runtime release. |
-| `missing the MorrowVM VM-fusion marker` | `--fused-vm` needs a v0.6.1 or newer runtime with `MORROW-VMFUSE-1`; pass a compatible `--runtime-tag` or update the runtime. |
+| `missing the MorrowVM VM-fusion marker` | `--fused-vm` needs a v0.6.2 or newer runtime with `MORROW-VMFUSE-1`; pass a compatible `--runtime-tag` or update the runtime. |
 | `cannot fetch release metadata` | Network failure, GitHub rate limit or blocked API; retry, set `MORROW_RUNTIME_METADATA`/`MORROW_RELEASE_API_BASE`, or use `--offline` with a populated cache. |
 
 The cache lives at `<cache>/runtimes/<tag>/<target>/` (`$MORROW_HOME/cache`
@@ -155,11 +155,35 @@ needs a prebuilt shared library for the requested target in each dependency's
 - A library builds and embeds but fails to load on the target with `cannot load
   native library`: the shared library's own system dependencies (X11, GL,
   libc++/MinGW runtime, frameworks) are missing on that machine. Install them
-  there or statically link them into the packaged shared library.
-- A C call reports an unsupported signature (struct by value, callback,
-  variadic or non-char pointer return): the VM FFI does not implement that ABI
-  yet. Use a native build for that function or wrap it in a C helper with
-  scalar/string parameters.
+  there or statically link them into the packaged shared library. Under Wine,
+  make sure Wine's own system DLL dependencies (for example `zlib1.dll` in some
+  Wine builds) are present in the prefix.
+- A C call reports an unsupported signature (union, bitfield, complex number,
+  callback/function pointer, variadic parameter or unresolved struct layout):
+  the VM FFI does not implement that construct. Use a native build for that
+  function or wrap it in a C helper with supported types. Structs by value,
+  nested structs, arrays, typedef aliases and struct pointers are supported.
+- An embedded asset opens by relative path from C but fails with `Failed to
+  open file`: build with `--assets assets/` so names preserve the relative path
+  (`assets/bird.png`), or pass a path that matches the embedded asset name. The
+  runtime resolves relative paths and trailing path suffixes against its private
+  extraction directory; verify with `morrow inspect` or the payload's asset list
+  that the asset was embedded.
+- The Windows executable crashes before raylib initialization output: old
+  Windows runtimes from v0.6.1 and earlier used the SysV register order in the Win64 FFI
+  trampoline. Rebuild/repackage with a v0.6.2 runtime that carries this fix.
+  Pure-Morrow Windows fused executables may still run on the old runtime because
+  they never enter the FFI trampoline.
+
+## A VM-fused Windows executable fails under Wine
+
+Check the Wine prefix's system DLL dependencies first (for example a missing
+`zlib1.dll` makes Wine's own `user32.dll` fail to load, which surfaces as
+`cannot load bundled native library raylib.dll ... Module not found`). Then
+confirm the runtime is v0.6.2 or newer (`MORROW-VMFUSE-1` marker) and that the
+executable was built for `windows-x86_64` with the matching packaged DLL. The
+v0.6.2 FFI regression fixture and `examples/raylib-flappybird` are verified
+under Wine here; physical Windows hardware was not used in this environment.
 
 ## "completed with errors" in a package or doc command
 

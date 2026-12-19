@@ -318,16 +318,37 @@ raylib.mpk
   metadata.
 - **X-12.** In `--fused-vm` mode a packaged C library is loaded at runtime from
   its target's prebuilt shared library in `native/<platform>/`, embedded with a
-  C ABI manifest derived from the headers. Missing or static-only target
-  libraries are errors, not reasons to invoke a native compiler. The runtime
-  extracts the library and user assets into a private temporary directory,
-  loads and calls the library with target ABI conventions, resolves asset paths
-  passed to C functions to extracted copies, and removes the directory on exit.
+  version 2 C ABI manifest derived from the headers. The manifest records the
+  target and resolved struct layouts (`size`, `align`, field offsets and field
+  types) computed for that target. Missing or static-only target libraries are
+  errors, not reasons to invoke a native compiler. The runtime preserves
+  relative embedded asset paths (for example `assets/bird.png` from
+  `--assets assets/`), extracts the library and user assets into a private
+  temporary directory, loads and calls the library with target ABI conventions,
+  resolves relative asset paths passed to C functions to extracted copies
+  (including trailing-suffix fallback for older packs), and removes the
+  directory on exit.
 - **X-13.** Runtime FFI supports scalar integers of standard widths and
   signedness, `float`/`double`, `_Bool`, `char`, C strings as input and return,
-  `char **`, integer arrays/pointers, `void *` and enum values as 32-bit
-  integers. Structs by value, callbacks, variadic functions, non-`char` pointer
-  returns, mutable array write-back and ownership transfer are reported as
-  unsupported at call time. ABI dispatch covers x86_64 System V, Windows x64
-  and AArch64. Existing native `--fused`, native and bytecode behavior is
-  unchanged.
+  `char **`, integer arrays/pointers, `void *` opaque handles, enum values as
+  32-bit integers, C structs passed and returned by value (including nested
+  structs, fixed-size arrays, character arrays and typedef aliases such as
+  `Texture2D = Texture`), pointers to C structs, and pointer/string/path
+  returns. Struct-pointer arguments accept a single struct, a list/array of
+  structs or an opaque `Int` pointer handle; returned struct/opaque pointers are
+  exposed as `Int` handles for passing back to C accessor/cleanup functions.
+  Struct fields MUST be accessible through imported C struct types and aliases,
+  including nested fields. Struct layouts MUST follow target ABI rules for size,
+  alignment and padding (for example `long` is 32-bit on Windows and 64-bit on
+  Unix); calling conventions MUST implement x86_64 System V (INTEGER/SSE/MEMORY
+  classification, hidden `sret` pointer, stack slots), Windows x64 (positional
+  register slots, small 1/2/4/8-byte aggregates by value, larger aggregates by
+  pointer, hidden return pointer in `rcx`) and AArch64 (HFA in `v` registers,
+  aggregates up to 16 bytes in `x` registers, larger aggregates by reference,
+  hidden return pointer in `x8`). Temporary strings/arrays/struct copies MUST
+  remain valid for the duration of the call and returned values MUST be copied
+  into Morrow values. Unions, bitfields, complex numbers, unresolved struct
+  layouts, callbacks/function-pointer fields, variadic functions, mutable array
+  write-back and ownership transfer are unsupported and MUST be reported as
+  explicit call-time errors naming the function or argument rather than guessed.
+  Existing native `--fused`, native and bytecode behavior is unchanged.

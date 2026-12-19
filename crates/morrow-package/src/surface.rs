@@ -824,7 +824,9 @@ fn map_tokens(
                 }
             }
             Tok::Ident(name) => {
-                if !is_c_qualifier(name) {
+                if !is_c_qualifier(name)
+                    || matches!(name.as_str(), "signed" | "unsigned")
+                {
                     idents.push(name.clone());
                 }
             }
@@ -849,8 +851,8 @@ fn map_tokens(
             "Char".to_string()
         }
     } else if has("void") {
-        if stars > 0 {
-            "Any".to_string()
+        if stars > 0 || array {
+            "OpaqueInt".to_string()
         } else {
             "Unit".to_string()
         }
@@ -888,9 +890,18 @@ fn map_tokens(
             .find(|ident| known.contains_key(*ident) || visible_types.contains(*ident));
         match found {
             Some(ident) => ident.clone(),
-            None => "Any".to_string(),
+            None => {
+                if stars > 0 || array {
+                    "OpaqueInt".to_string()
+                } else {
+                    "Any".to_string()
+                }
+            }
         }
     };
+    if base == "OpaqueInt" {
+        return "Int".to_string();
+    }
     if base == "Unit" || base == "Any" {
         return base;
     }
@@ -898,7 +909,6 @@ fn map_tokens(
         || base == "List<Text>"
         || base == "List<Int>"
         || base == "Char"
-        || base == "Int" && stars == 0 && array
     {
         return base;
     }
@@ -1309,9 +1319,16 @@ impl<'a> CParser<'a> {
             }
         }
         if let Some(struct_pos) = struct_pos {
+            let is_union = matches!(&cleaned[struct_pos].tok, Tok::Ident(name) if name == "union");
             let tag = cleaned.get(struct_pos + 1).and_then(ident_name);
             let body = self.collect_block();
             let suffix = self.collect_until_semicolon();
+            if is_union {
+                // Unions have no portable field layout; skip them so uses of
+                // the union type resolve to `Unsupported` instead of a guessed
+                // struct layout.
+                return;
+            }
             let name = suffix.iter().find_map(ident_name).or(tag);
             let Some(name) = name else {
                 return;
@@ -1674,12 +1691,26 @@ fn parse_struct_body(
         if segment.is_empty() {
             continue;
         }
-        let mut segment = segment;
         if let Some(colon) = segment
             .iter()
             .position(|token| matches!(token.tok, Tok::Punct(':')))
         {
-            segment.truncate(colon);
+            // A bitfield has no portable Morrow layout; keep a named field
+            // with an unsupported type so the enclosing struct is rejected
+            // instead of silently receiving a wrong size or offset.
+            let name = segment[..colon]
+                .iter()
+                .rev()
+                .find_map(|token| ident_name(token))
+                .unwrap_or_else(|| format!("bitfield{}", fields.len()));
+            if !is_bad_identifier(&name) && seen.insert(name.clone()) {
+                fields.push(RawField {
+                    name: sanitize_identifier(&name),
+                    ty: Vec::new(),
+                    doc: String::new(),
+                });
+            }
+            continue;
         }
         if segment.is_empty() {
             continue;
@@ -2504,8 +2535,34 @@ pub enum CAbiType {
     TextList,
     /// Pointer to an integer array with element width and signedness.
     IntList(u8, bool),
+    /// Opaque pointer or handle (`void *`, function pointer, unknown tagged type).
     Pointer,
+    /// A C `struct` passed, returned, or stored by value.
+    Struct(String),
+    /// A pointer to a C `struct` (`Struct *`).
+    StructPointer(String),
+    /// A fixed-size array embedded in a struct field.
+    Array(Box<CAbiType>, usize),
     Unsupported,
+}
+
+/// One field of a C struct with its ABI offset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CAbiField {
+    /// Morrow-facing (sanitized) field name.
+    pub name: String,
+    /// Byte offset inside the struct.
+    pub offset: usize,
+    pub ty: CAbiType,
+}
+
+/// A resolved C struct layout for one target platform.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CAbiStruct {
+    pub name: String,
+    pub size: usize,
+    pub align: usize,
+    pub fields: Vec<CAbiField>,
 }
 
 /// One C function prototype from a library's C headers.
@@ -2516,37 +2573,68 @@ pub struct CAbiFunction {
     pub ret: CAbiType,
 }
 
+/// Resolved C ABI functions and struct layouts for a target platform.
+#[derive(Clone, Debug, Default)]
+pub struct CAbiDescriptor {
+    pub functions: Vec<CAbiFunction>,
+    pub structs: Vec<CAbiStruct>,
+}
+
 /// Extract C ABI descriptors from the C headers of a native dependency.
 /// `platform` is `"windows"` or `"unix"` and selects the C `long` width.
 pub fn c_abi_functions(headers: &[String], platform: &str) -> Vec<CAbiFunction> {
+    c_abi_descriptor(headers, platform).functions
+}
+
+/// Extract functions and resolved struct layouts from C headers.
+pub fn c_abi_descriptor(headers: &[String], platform: &str) -> CAbiDescriptor {
     let mut parsed = Vec::new();
-    let mut known: HashMap<String, CInfo> = HashMap::new();
+    let mut raw_structs: HashMap<String, Vec<RawField>> = HashMap::new();
     let mut aliases: HashMap<String, Vec<Token>> = HashMap::new();
     let mut enums: HashSet<String> = HashSet::new();
     for header in headers {
         let raw = parse_raw_header(header);
         for structure in &raw.structs {
             if !structure.fields.is_empty() {
-                known
+                raw_structs
                     .entry(structure.name.clone())
-                    .or_insert(CInfo::Struct(Vec::new()));
+                    .or_insert_with(|| structure.fields.clone());
             }
         }
         for alias in &raw.aliases {
-            known.entry(alias.name.clone()).or_insert(CInfo::Alias);
             aliases
                 .entry(alias.name.clone())
                 .or_insert_with(|| alias.target.clone());
         }
         for enumeration in &raw.enums {
             if let Some(name) = &enumeration.name {
-                known.entry(name.clone()).or_insert(CInfo::Enum);
                 enums.insert(name.clone());
             }
         }
         parsed.push(raw);
     }
-    let windows = platform == "windows";
+    let context = CAbiContext {
+        raw_structs,
+        aliases,
+        enums,
+        windows: platform == "windows",
+    };
+    let mut layouts: HashMap<String, Option<CAbiStruct>> = HashMap::new();
+    let names: Vec<String> = {
+        let mut names: Vec<String> = context.raw_structs.keys().cloned().collect();
+        names.sort();
+        names
+    };
+    for name in &names {
+        let mut stack = Vec::new();
+        let _ = context.layout(name, &mut layouts, &mut stack);
+    }
+    let mut structs: Vec<CAbiStruct> = layouts
+        .values()
+        .filter_map(|entry| entry.clone())
+        .collect();
+    structs.sort_by(|a, b| a.name.cmp(&b.name));
+    let valid: HashSet<String> = structs.iter().map(|entry| entry.name.clone()).collect();
     let mut functions = Vec::new();
     let mut seen = HashSet::new();
     for raw in &parsed {
@@ -2554,11 +2642,19 @@ pub fn c_abi_functions(headers: &[String], platform: &str) -> Vec<CAbiFunction> 
             if !seen.insert(function.name.clone()) {
                 continue;
             }
-            let ret = c_abi_type(&function.ret, &known, &aliases, &enums, windows, true, 0);
+            let ret = context.finalize(
+                context.resolve_type(&function.ret, TypeMode::Return, 0),
+                &valid,
+            );
             let mut params: Vec<CAbiType> = function
                 .params
                 .iter()
-                .map(|param| c_abi_type(&param.ty, &known, &aliases, &enums, windows, false, 0))
+                .map(|param| {
+                    context.finalize(
+                        context.resolve_type(&param.ty, TypeMode::Argument, 0),
+                        &valid,
+                    )
+                })
                 .collect();
             if function.variadic {
                 params.push(CAbiType::Unsupported);
@@ -2570,181 +2666,487 @@ pub fn c_abi_functions(headers: &[String], platform: &str) -> Vec<CAbiFunction> 
             });
         }
     }
-    functions
+    CAbiDescriptor { functions, structs }
 }
 
-fn c_abi_type(
-    tokens: &[Token],
-    known: &HashMap<String, CInfo>,
-    aliases: &HashMap<String, Vec<Token>>,
-    enums: &HashSet<String>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TypeMode {
+    Argument,
+    Return,
+    Field,
+}
+
+struct CAbiContext {
+    raw_structs: HashMap<String, Vec<RawField>>,
+    aliases: HashMap<String, Vec<Token>>,
+    enums: HashSet<String>,
     windows: bool,
-    is_return: bool,
-    depth: usize,
-) -> CAbiType {
-    if depth > 8 || tokens.is_empty() {
-        return CAbiType::Unsupported;
-    }
-    let mut stars = 0usize;
-    let mut array = false;
-    let mut words: Vec<String> = Vec::new();
-    let mut index = 0;
-    while index < tokens.len() {
-        match &tokens[index].tok {
-            Tok::Punct('*') => stars += 1,
-            Tok::Punct('[') => {
-                array = true;
-                while index < tokens.len() && !matches!(&tokens[index].tok, Tok::Punct(']')) {
-                    index += 1;
-                }
-            }
-            Tok::Ident(name) => {
-                if !is_c_qualifier(name)
-                    || matches!(name.as_str(), "signed" | "unsigned" | "struct" | "enum")
-                {
-                    words.push(name.clone());
-                }
-            }
-            _ => {}
+}
+
+impl CAbiContext {
+    fn layout(
+        &self,
+        name: &str,
+        cache: &mut HashMap<String, Option<CAbiStruct>>,
+        stack: &mut Vec<String>,
+    ) -> Option<CAbiStruct> {
+        if let Some(cached) = cache.get(name) {
+            return cached.clone();
         }
-        index += 1;
-    }
-    let lower: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
-    let has = |word: &str| lower.iter().any(|candidate| candidate == word);
-    if has("char") && !has("unsigned") {
-        if stars >= 2 || (stars >= 1 && array) {
-            return if is_return {
-                CAbiType::Unsupported
-            } else {
-                CAbiType::TextList
+        if stack.iter().any(|entry| entry == name) {
+            return None;
+        }
+        stack.push(name.to_string());
+        let raw = self.raw_structs.get(name)?.clone();
+        let mut fields: Vec<CAbiField> = Vec::new();
+        let mut offset = 0usize;
+        let mut max_align = 1usize;
+        let mut ok = true;
+        for field in &raw {
+            let ty = self.resolve_type(&field.ty, TypeMode::Field, 0);
+            let ty = self.validate_field_type(ty, cache, stack);
+            let Some((size, align)) = self.type_layout(&ty, cache, stack) else {
+                ok = false;
+                break;
             };
-        }
-        if stars > 0 || array {
-            return CAbiType::Text;
-        }
-        return CAbiType::Char;
-    }
-    if has("char") && has("unsigned") {
-        if stars > 0 || array {
-            return if is_return {
-                CAbiType::Unsupported
-            } else {
-                CAbiType::IntList(8, false)
+            if align == 0 {
+                ok = false;
+                break;
+            }
+            let aligned = align_up(offset, align);
+            let new_offset = match aligned.checked_add(size) {
+                Some(value) => value,
+                None => {
+                    ok = false;
+                    break;
+                }
             };
+            offset = new_offset;
+            max_align = max_align.max(align);
+            fields.push(CAbiField {
+                name: field.name.clone(),
+                offset: aligned,
+                ty,
+            });
         }
-        return CAbiType::Int(8, false);
-    }
-    if has("void") {
-        return if stars > 0 {
-            CAbiType::Pointer
+        let result = if ok {
+            let size = align_up(offset, max_align);
+            Some(CAbiStruct {
+                name: name.to_string(),
+                size,
+                align: max_align,
+                fields,
+            })
         } else {
-            CAbiType::Void
+            None
         };
+        stack.pop();
+        cache.insert(name.to_string(), result.clone());
+        result
     }
-    if has("float") && has("long") {
-        return CAbiType::Unsupported;
+
+    fn validate_field_type(
+        &self,
+        ty: CAbiType,
+        cache: &mut HashMap<String, Option<CAbiStruct>>,
+        stack: &mut Vec<String>,
+    ) -> CAbiType {
+        match ty {
+            CAbiType::Unsupported => CAbiType::Unsupported,
+            CAbiType::Struct(name) => {
+                if self.layout(&name, cache, stack).is_some() {
+                    CAbiType::Struct(name)
+                } else {
+                    CAbiType::Unsupported
+                }
+            }
+            CAbiType::Array(element, length) => {
+                let element = self.validate_field_type(*element, cache, stack);
+                if matches!(element, CAbiType::Unsupported) || length == 0 {
+                    CAbiType::Unsupported
+                } else {
+                    CAbiType::Array(Box::new(element), length)
+                }
+            }
+            other => other,
+        }
     }
-    if has("float") || has("double") {
-        if stars > 0 || array {
+
+    fn type_layout(
+        &self,
+        ty: &CAbiType,
+        cache: &mut HashMap<String, Option<CAbiStruct>>,
+        stack: &mut Vec<String>,
+    ) -> Option<(usize, usize)> {
+        let pointer = (8usize, 8usize);
+        match ty {
+            CAbiType::Void => Some((0, 1)),
+            CAbiType::Int(bits, _) => {
+                let size = (*bits as usize + 7) / 8;
+                Some((size, size.max(1).min(8)))
+            }
+            CAbiType::Float(32) => Some((4, 4)),
+            CAbiType::Float(_) => Some((8, 8)),
+            CAbiType::Bool | CAbiType::Char => Some((1, 1)),
+            CAbiType::Text
+            | CAbiType::TextList
+            | CAbiType::IntList(_, _)
+            | CAbiType::Pointer
+            | CAbiType::StructPointer(_) => Some(pointer),
+            CAbiType::Struct(name) => self
+                .layout(name, cache, stack)
+                .map(|layout| (layout.size, layout.align)),
+            CAbiType::Array(element, length) => {
+                let (size, align) = self.type_layout(element, cache, stack)?;
+                Some((size.checked_mul(*length)?, align))
+            }
+            CAbiType::Unsupported => None,
+        }
+    }
+
+    fn finalize(&self, ty: CAbiType, valid: &HashSet<String>) -> CAbiType {
+        match ty {
+            CAbiType::Struct(name) => {
+                if valid.contains(&name) {
+                    CAbiType::Struct(name)
+                } else {
+                    CAbiType::Unsupported
+                }
+            }
+            CAbiType::StructPointer(name) => {
+                if valid.contains(&name) {
+                    CAbiType::StructPointer(name)
+                } else {
+                    CAbiType::Pointer
+                }
+            }
+            CAbiType::Array(element, length) => {
+                let element = self.finalize(*element, valid);
+                if matches!(element, CAbiType::Unsupported) {
+                    CAbiType::Unsupported
+                } else {
+                    CAbiType::Array(Box::new(element), length)
+                }
+            }
+            other => other,
+        }
+    }
+
+    fn resolve_type(&self, tokens: &[Token], mode: TypeMode, depth: usize) -> CAbiType {
+        if depth > 12 || tokens.is_empty() {
             return CAbiType::Unsupported;
         }
-        return CAbiType::Float(if has("float") { 32 } else { 64 });
-    }
-    if has("bool") || has("_bool") {
-        if stars > 0 || array {
-            return CAbiType::Unsupported;
-        }
-        return CAbiType::Bool;
-    }
-    let long_count = lower.iter().filter(|word| word.as_str() == "long").count();
-    let integer_bits = if long_count > 1 {
-        Some(64u8)
-    } else if has("long") {
-        Some(if windows { 32u8 } else { 64u8 })
-    } else if has("short") {
-        Some(16u8)
-    } else if has("int8_t") {
-        Some(8u8)
-    } else if has("int16_t") {
-        Some(16u8)
-    } else if has("int32_t") {
-        Some(32u8)
-    } else if has("int64_t") {
-        Some(64u8)
-    } else if has("uint8_t") {
-        Some(8u8)
-    } else if has("uint16_t") {
-        Some(16u8)
-    } else if has("uint32_t") {
-        Some(32u8)
-    } else if has("uint64_t") {
-        Some(64u8)
-    } else if has("size_t")
-        || has("ssize_t")
-        || has("ptrdiff_t")
-        || has("uintptr_t")
-        || has("intptr_t")
-    {
-        Some(64u8)
-    } else if has("int") || has("unsigned") || has("signed") {
-        Some(32u8)
-    } else {
-        None
-    };
-    if let Some(bits) = integer_bits {
-        let signed = !(has("unsigned")
-            || lower
+        // Function pointer parameters/types such as `void (*callback)(int)`
+        // cannot be called from the VM-fused FFI; reject the construct rather
+        // than treating it as an ordinary opaque pointer or scalar.
+        if tokens
+            .iter()
+            .any(|token| matches!(token.tok, Tok::Punct('(')))
+            && tokens
                 .iter()
-                .any(|word| word.starts_with("uint") || word == "size_t" || word == "uintptr_t"));
-        if stars > 0 || array {
-            if is_return || stars > 1 || (stars == 1 && array) {
-                return CAbiType::Unsupported;
-            }
-            return CAbiType::IntList(bits, signed);
+                .any(|token| matches!(token.tok, Tok::Punct('*')))
+        {
+            return CAbiType::Unsupported;
         }
-        return CAbiType::Int(bits, signed);
-    }
-    // Resolve a typedef alias, struct or enum name.
-    let found = words.iter().find(|word| {
-        known.contains_key(*word) || aliases.contains_key(*word) || enums.contains(*word)
-    });
-    if let Some(name) = found {
-        if enums.contains(name) {
-            if stars > 0 || array {
-                return CAbiType::Unsupported;
-            }
-            return CAbiType::Int(32, true);
-        }
-        if let Some(target) = aliases.get(name) {
-            let mut resolved =
-                c_abi_type(target, known, aliases, enums, windows, is_return, depth + 1);
-            if stars > 0 || array {
-                resolved = match resolved {
-                    CAbiType::Int(bits, signed) if stars == 1 && !array && !is_return => {
-                        CAbiType::IntList(bits, signed)
+        let mut stars = 0usize;
+        let mut array = false;
+        let mut array_dims: Vec<usize> = Vec::new();
+        let mut words: Vec<String> = Vec::new();
+        let mut index = 0;
+        while index < tokens.len() {
+            match &tokens[index].tok {
+                Tok::Punct('*') => stars += 1,
+                Tok::Punct('[') => {
+                    array = true;
+                    let open = index;
+                    let mut length: Option<usize> = None;
+                    while index < tokens.len() && !matches!(&tokens[index].tok, Tok::Punct(']')) {
+                        if let Tok::Num(text) = &tokens[index].tok {
+                            length = text.parse::<usize>().ok();
+                        }
+                        index += 1;
                     }
-                    CAbiType::Char if stars == 1 && !array && !is_return => CAbiType::Text,
-                    CAbiType::Void if stars > 0 => CAbiType::Pointer,
-                    _ => CAbiType::Unsupported,
-                };
+                    if open != index {
+                        array_dims.push(length.unwrap_or(0));
+                    }
+                }
+                Tok::Ident(name) => {
+                    if !is_c_qualifier(name)
+                        || matches!(name.as_str(), "signed" | "unsigned" | "struct" | "enum")
+                    {
+                        words.push(name.clone());
+                    }
+                }
+                _ => {}
             }
-            return resolved;
+            index += 1;
         }
-        if matches!(known.get(name), Some(CInfo::Struct(_))) {
-            return if stars == 0 && !array {
-                CAbiType::Unsupported
-            } else if stars == 1 && !array && !is_return {
+        if words.is_empty() {
+            return if stars > 0 || array {
                 CAbiType::Pointer
             } else {
                 CAbiType::Unsupported
             };
         }
-        if matches!(known.get(name), Some(CInfo::Enum)) {
-            if stars > 0 || array {
-                return CAbiType::Unsupported;
+        let lower: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
+        let has = |word: &str| lower.iter().any(|candidate| candidate == word);
+        let is_array_pointer = stars > 0 || array;
+        let field_array_dims = if mode == TypeMode::Field && stars == 0 && !array_dims.is_empty() {
+            let dims = array_dims.clone();
+            array = false;
+            array_dims.clear();
+            dims
+        } else {
+            Vec::new()
+        };
+        if (has("union") || has("complex")) && !is_array_pointer {
+            return CAbiType::Unsupported;
+        }
+        // Primitive scalar base types.
+        let primitive: Option<CAbiType> = if has("char") && !has("unsigned") {
+            if stars >= 1 || array {
+                Some(if mode == TypeMode::Field {
+                    if stars >= 2 || (stars >= 1 && array) {
+                        CAbiType::TextList
+                    } else {
+                        CAbiType::Text
+                    }
+                } else if stars >= 2 || (stars >= 1 && array) {
+                    match mode {
+                        TypeMode::Argument => CAbiType::TextList,
+                        _ => CAbiType::Pointer,
+                    }
+                } else {
+                    CAbiType::Text
+                })
+            } else {
+                Some(CAbiType::Char)
             }
-            return CAbiType::Int(32, true);
+        } else if has("char") && has("unsigned") {
+            if stars > 0 || array {
+                match mode {
+                    TypeMode::Field => Some(CAbiType::Pointer),
+                    _ => Some(if mode == TypeMode::Argument {
+                        CAbiType::IntList(8, false)
+                    } else {
+                        CAbiType::Pointer
+                    }),
+                }
+            } else {
+                Some(CAbiType::Int(8, false))
+            }
+        } else if has("void") {
+            if stars > 0 || array {
+                Some(CAbiType::Pointer)
+            } else {
+                Some(CAbiType::Void)
+            }
+        } else if has("float") && has("long") {
+            Some(CAbiType::Unsupported)
+        } else if lower.iter().any(|word| word == "float") || has("double") {
+            if stars > 0 || array {
+                Some(CAbiType::Pointer)
+            } else {
+                Some(CAbiType::Float(if has("float") { 32 } else { 64 }))
+            }
+        } else if has("bool") || has("_bool") {
+            if stars > 0 || array {
+                match mode {
+                    TypeMode::Field => Some(CAbiType::Pointer),
+                    _ => Some(if mode == TypeMode::Argument {
+                        CAbiType::IntList(8, false)
+                    } else {
+                        CAbiType::Pointer
+                    }),
+                }
+            } else {
+                Some(CAbiType::Bool)
+            }
+        } else {
+            let long_count = lower.iter().filter(|word| word.as_str() == "long").count();
+            let integer_bits = if long_count > 1 {
+                Some(64u8)
+            } else if has("long") {
+                Some(if self.windows { 32u8 } else { 64u8 })
+            } else if has("short") {
+                Some(16u8)
+            } else if has("int8_t") {
+                Some(8u8)
+            } else if has("int16_t") {
+                Some(16u8)
+            } else if has("int32_t") {
+                Some(32u8)
+            } else if has("int64_t") {
+                Some(64u8)
+            } else if has("uint8_t") {
+                Some(8u8)
+            } else if has("uint16_t") {
+                Some(16u8)
+            } else if has("uint32_t") {
+                Some(32u8)
+            } else if has("uint64_t") {
+                Some(64u8)
+            } else if has("size_t")
+                || has("ssize_t")
+                || has("ptrdiff_t")
+                || has("uintptr_t")
+                || has("intptr_t")
+            {
+                Some(64u8)
+            } else if has("int") || has("unsigned") || has("signed") {
+                Some(32u8)
+            } else {
+                None
+            };
+            if let Some(bits) = integer_bits {
+                let signed = !(has("unsigned")
+                    || lower.iter().any(|word| {
+                        word.starts_with("uint") || word == "size_t" || word == "uintptr_t"
+                    }));
+                if stars > 0 || array {
+                    match mode {
+                        TypeMode::Argument => {
+                            if stars > 1 || (stars == 1 && array) {
+                                Some(CAbiType::Pointer)
+                            } else {
+                                Some(CAbiType::IntList(bits, signed))
+                            }
+                        }
+                        TypeMode::Return | TypeMode::Field => Some(CAbiType::Pointer),
+                    }
+                } else {
+                    Some(CAbiType::Int(bits, signed))
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(base) = primitive {
+            if matches!(base, CAbiType::Unsupported) {
+                return base;
+            }
+            if !field_array_dims.is_empty() {
+                let mut ty = base;
+                for length in field_array_dims.into_iter().rev() {
+                    if length == 0 {
+                        return CAbiType::Unsupported;
+                    }
+                    if matches!(ty, CAbiType::TextList) {
+                        return CAbiType::Unsupported;
+                    }
+                    ty = CAbiType::Array(Box::new(ty), length);
+                }
+                return ty;
+            }
+            return base;
+        }
+        // Named types: aliases, enums, structs, or opaque tags.
+        let name = words.iter().find(|word| {
+            self.raw_structs.contains_key(*word)
+                || self.aliases.contains_key(*word)
+                || self.enums.contains(*word)
+        }).cloned();
+        if let Some(name) = name {
+            if self.enums.contains(&name) {
+                if is_array_pointer {
+                    return match mode {
+                        TypeMode::Argument => CAbiType::IntList(32, true),
+                        TypeMode::Return | TypeMode::Field => CAbiType::Pointer,
+                    };
+                }
+                return CAbiType::Int(32, true);
+            }
+            if let Some(target) = self.aliases.get(&name) {
+                let resolved = self.resolve_type(target, mode, depth + 1);
+                return self.apply_pointer_suffix(resolved, stars, array, &array_dims, mode);
+            }
+            if self.raw_structs.contains_key(&name) {
+                return self.apply_pointer_suffix(CAbiType::Struct(name), stars, array, &array_dims, mode);
+            }
+        }
+        // Unknown tag/name: pointers to it are opaque handles; values are unsupported.
+        if is_array_pointer {
+            CAbiType::Pointer
+        } else {
+            CAbiType::Unsupported
         }
     }
-    CAbiType::Unsupported
+
+    fn apply_pointer_suffix(
+        &self,
+        base: CAbiType,
+        stars: usize,
+        array: bool,
+        array_dims: &[usize],
+        mode: TypeMode,
+    ) -> CAbiType {
+        let is_pointer = stars > 0 || array;
+        if mode == TypeMode::Field && !array_dims.is_empty() {
+            let mut ty = if is_pointer {
+                self.pointer_to(base, stars, array, mode)
+            } else {
+                base
+            };
+            if matches!(ty, CAbiType::Unsupported) {
+                return ty;
+            }
+            for length in array_dims.iter().rev() {
+                if *length == 0 {
+                    return CAbiType::Unsupported;
+                }
+                ty = CAbiType::Array(Box::new(ty), *length);
+            }
+            return ty;
+        }
+        if !is_pointer {
+            return base;
+        }
+        self.pointer_to(base, stars, array, mode)
+    }
+
+    fn pointer_to(&self, base: CAbiType, stars: usize, array: bool, mode: TypeMode) -> CAbiType {
+        match base {
+            CAbiType::Unsupported => CAbiType::Unsupported,
+            CAbiType::Void => CAbiType::Pointer,
+            CAbiType::Struct(name) => {
+                if stars == 1 || (stars == 0 && array) {
+                    CAbiType::StructPointer(name)
+                } else {
+                    CAbiType::Pointer
+                }
+            }
+            CAbiType::Char => match mode {
+                TypeMode::Argument if stars == 1 && !array => CAbiType::Text,
+                TypeMode::Argument => CAbiType::TextList,
+                TypeMode::Field if stars == 1 && !array => CAbiType::Text,
+                TypeMode::Field => CAbiType::TextList,
+                TypeMode::Return if stars == 1 && !array => CAbiType::Text,
+                TypeMode::Return => CAbiType::Pointer,
+            },
+            CAbiType::Text | CAbiType::TextList => CAbiType::Pointer,
+            CAbiType::Int(bits, signed) => match mode {
+                TypeMode::Argument if stars == 1 => CAbiType::IntList(bits, signed),
+                _ => CAbiType::Pointer,
+            },
+            CAbiType::IntList(bits, signed) => match mode {
+                TypeMode::Argument if stars <= 1 => CAbiType::IntList(bits, signed),
+                _ => CAbiType::Pointer,
+            },
+            CAbiType::Float(_) => CAbiType::Pointer,
+            CAbiType::Bool => CAbiType::Pointer,
+            CAbiType::Pointer | CAbiType::StructPointer(_) => CAbiType::Pointer,
+            CAbiType::Array(element, _length) => match *element {
+                CAbiType::Struct(name) => CAbiType::StructPointer(name),
+                _ => CAbiType::Pointer,
+            },
+        }
+    }
+}
+
+fn align_up(value: usize, align: usize) -> usize {
+    if align <= 1 {
+        value
+    } else {
+        (value + align - 1) / align * align
+    }
 }

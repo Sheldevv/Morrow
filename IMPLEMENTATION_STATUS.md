@@ -1,6 +1,6 @@
 # Morrow implementation status
 
-Version 0.6.1 — 18 December 2026.
+Version 0.6.2 — 19 December 2026.
 
 This file is the honest account of what the repository does. The specification
 in `spec/` describes the language; this implementation is the reference
@@ -16,7 +16,7 @@ Parsing alone is not support.
 | Bytecode + VM | `morrow build --bytecode` then `morrow vm IMAGE\|PKG [ARGS...]` | Implemented; format `MBC1`, version 1.0; packages are verified and run from `bytecode/main.mbc` | Every runnable manifest program produces the same exact output as the interpreter (`bytecode_vm_matches_the_interpreter_for_every_manifest_program`); `package_command_builds_*` runs an archive through the VM |
 | Native compiler | `morrow build FILE` | Implemented for a documented core; the rest is refused | `hello`, `fizzbuzz`, `functions`, `models` compare exactly with the interpreter; direct tests in `morrow-native` |
 | Fused VM + image | `morrow build --fused FILE` (legacy host) and `morrow build --fused --target NAME...` / `--target all` (prebuilt MorrowVM runtimes) | Implemented, with embedded assets, program arguments, multi-target output, checksum-verified runtime download/cache, offline and no-download modes, safe extraction and per-target reporting | `all_four_execution_models_print_the_same_output`, `fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`, `fused_executable_embeds_assets`; `fused_targets.rs` (19 tests); `fused_runtime.rs` (4 tests); runtime unit tests (8) |
-| True VM-fused + MPK | `morrow build --fused-vm [--target NAME...\|all] [FILE]` | Implemented for pure-Morrow and packaged C-library applications with target shared libraries; prebuilt v0.6.1 MorrowVM runtime + embedded MPK, no local compiler, release/offline/assets/cache/runtime-tag; host target executed in tests, foreign targets assembled and structurally validated | `vm_fused_c_library_builds_without_compiler_and_runs_standalone_with_assets`, `vm_fused_pure_app_all_targets_assets_release_cache_and_no_compiler`, `vm_fused_c_library_assembles_all_targets_with_target_shared_libraries`, `vm_fused_rejects_runtime_without_vm_fusion_marker_and_missing_shared_library` in `fused_targets.rs` |
+| True VM-fused + MPK | `morrow build --fused-vm [--target NAME...\|all] [FILE]` | Implemented for pure-Morrow and packaged C-library applications with target shared libraries; prebuilt v0.6.2 MorrowVM runtime + embedded MPK, no local compiler, release/offline/assets/cache/runtime-tag; FFI manifest v2 with target and target-resolved struct layouts; structs by value/returns, struct/opaque pointers, nested structs/arrays/typedef aliases, field access; x86_64 SysV, Windows x64 (fixed positional register/stack and sret stub), AArch64 dispatch; explicit unsupported-construct errors; relative asset paths preserved; Linux x86_64 and Windows x86_64 via Wine executed for FFI and raylib FlappyBird, macOS/AArch64 assembled only | `fused_targets.rs` VM-fused FFI/ABI/asset/Windows-assembly tests, `morrow-package` C ABI layout tests, `examples/raylib-flappybird` Linux/Xvfb and Windows/Wine acceptance; existing `vm_fused_c_library_builds_without_compiler_and_runs_standalone_with_assets`, `vm_fused_pure_app_all_targets_assets_release_cache_and_no_compiler`, `vm_fused_c_library_assembles_all_targets_with_target_shared_libraries`, `vm_fused_rejects_runtime_without_vm_fusion_marker_and_missing_shared_library` |
 
 The five models share the lexer, parser, checker, diagnostics and runtime.
 There is no second front end and no second error model.
@@ -188,7 +188,7 @@ shared library is a link fallback after a static archive fails, and missing
 cross compilers are reported by the native backend.
 
 `morrow build --fused-vm` is the distinct true VM-fused mode. It always obtains
-a prebuilt target `morrowvm` runtime (requiring the v0.6.1 `MORROW-VMFUSE-1`
+a prebuilt target `morrowvm` runtime (requiring the v0.6.2 `MORROW-VMFUSE-1`
 marker in addition to v0.6.0's `MORROW-FUSE-IDLE`), embeds the MPK payload and
 reports "prebuilt MorrowVM runtime + embedded MPK payload ... no native
 compiler was used". It supports the host runtime target by default, repeated
@@ -201,16 +201,31 @@ runtime the VM extracts libraries and user assets to a private 0700 temporary
 directory, loads libraries with `dlopen`/`LoadLibrary`, resolves symbols and
 calls them through ABI trampolines (x86_64 SysV, Windows x64, AArch64), rewrites
 relative embedded asset paths passed as `Text`/`char *` arguments to extracted
-copies, then unloads libraries and removes the directory on exit. Supported
-signatures cover standard-width signed/unsigned integers, floats/doubles,
-bool, chars, C strings and returns, `char **`, integer arrays/pointers, `void *`
-and enums as 32-bit integers; structs by value, callbacks, variadics, non-char
-pointer returns, mutable array write-back and ownership transfer are rejected at
-call time. Static-only packages fail with `packaged C library ... has no
-prebuilt shared library for target ...`, missing target directories fail with
-`... has no native libraries for target ...`, and missing runtime markers fail
-with guidance to use a v0.6.1 runtime/tag. Neither error falls back to native
-compilation. C-library `--fused` keeps the native path described above.
+copies (relative asset names preserve their build-directory paths for
+`--assets`, with trailing-suffix fallback for older packs), then unloads
+libraries and removes the directory on exit. The v2 FFI manifest carries the
+target and resolved struct layouts (`size`, `align`, offsets, field types)
+computed from headers per target (`long` 32-bit on Windows, 64-bit on Unix).
+Supported signatures cover standard-width signed/unsigned integers,
+floats/doubles, bool, chars, C strings and returns, `char **`, integer
+arrays/pointers, `void *` opaque handles, enums as 32-bit integers, C structs
+passed and returned by value (nested structs, fixed/char arrays, typedef
+aliases), struct pointers (struct/list/`Int` arguments; pointer returns as
+`Int` handles) and struct field access through imported types/aliases.
+x86_64 System V uses INTEGER/SSE/MEMORY classification and `rdi` `sret`;
+Windows x64 uses positional register slots and stack slots, 1/2/4/8-byte
+aggregates by value, larger aggregates by pointer and `rcx` `sret` (the old
+Win64 stub consumed SysV registers and crashed on the first FFI call; the
+fixed stub passes the FFI fixture and raylib FlappyBird under Wine); AArch64
+uses HFA `v` registers, `x` registers for aggregates up to 16 bytes and `x8`
+`sret`. Unions, bitfields, complex numbers, unresolved layouts, callbacks,
+variadics, mutable array write-back and ownership transfer are rejected at call
+time with explicit diagnostics. Static-only packages fail with `packaged C
+library ... has no prebuilt shared library for target ...`, missing target
+directories fail with `... has no native libraries for target ...`, and missing
+runtime markers fail with guidance to use a v0.6.2 runtime/tag. Neither error
+falls back to native compilation. C-library `--fused` keeps the native path
+described above.
 
 The host is stripped of debug information before the payload is appended, so
 the output is smaller than the compiler binary; the build message reports the
@@ -233,20 +248,25 @@ measured in megabytes, not kilobytes; macOS code signing must happen after the
 payload is appended; appended data is ignored by ELF, PE and Mach-O loaders but
 is not a hardened anti-tamper format. Integrity is a checksum, not a signature.
 Only the five published runtime targets are supported; runtime releases older
-than v0.6.0 lack the fused-host marker and `--fused-vm` requires v0.6.1 or newer
+than v0.6.0 lack the fused-host marker and `--fused-vm` requires v0.6.2 or newer
 with `MORROW-VMFUSE-1`. Cross-building native C-library applications needs
 target packaged libraries and a matching C compiler; foreign targets are
 validated by format/payload inspection and fake-compiler selection tests, not
 executed in the test environment. `--fused-vm` foreign targets are assembled
 with real/fake runtimes and target shared-library bytes and verified
-structurally; only the host Linux x86_64 C-library executable is actually
-executed locally (the release workflow smoke-tests the real Linux x86_64
-runtime, and CI may execute other hosts where runners exist). ABI trampolines
-for Windows x64 and AArch64 are compiled by cross-target CI/unit compilation,
-not executed in this Linux x86_64 environment. VM FFI does not support structs
-by value, callbacks, variadics, non-char pointer returns, mutable array
-write-back or ownership transfer, and packaged shared libraries still depend on
-system libraries present on the target machine.
+structurally; Linux x86_64 C-library executables and the raylib FlappyBird
+example execute locally, and the Windows x86_64 FFI fixture and raylib
+FlappyBird executable are executed through Wine under Xvfb (the release
+workflow smoke-tests the real Linux x86_64 runtime, and CI may execute other
+hosts where runners exist). The Windows x64 trampoline was fixed in v0.6.2 to
+use Windows positional registers/stack and `sret` in `rcx`; AArch64 and macOS
+x86_64/AArch64 trampolines are compiled/cross-checked but not executed in this
+Linux x86_64 environment. VM FFI supports structs by value (arguments and
+returns), nested structs/arrays/typedef aliases, struct/opaque pointers and
+struct field access, but not unions, bitfields, complex numbers, unresolved
+layouts, callbacks, variadics, mutable array write-back or ownership transfer;
+packaged shared libraries still depend on system libraries present on the
+target machine.
 
 ## Language features
 
@@ -296,7 +316,7 @@ New code should use the new spellings.
 | Variadic parameters | Parsed; explicit error (`T092`). |
 | Multi-dimensional indexing | `m[0, 1]` reports `P0010`; write `m[0][1]`. |
 | Array-to-`List` conversion | No implicit conversion; an array stays an array. |
-| `extern` / FFI | Parsed as a block and rejected with `P0100` in Morrow source. `native-library` packages can be built, published and downloaded; their `.mh` and C headers are read for docs, types, constants and function signatures in imports and the language server. In `--fused-vm` builds, declared C functions in packaged libraries are called through the runtime FFI for supported signatures (scalars, floats, bool, chars, C strings/returns, `char **`, integer arrays/pointers, `void *`, enums as i32) using embedded target shared libraries; unsupported signatures (structs by value, callbacks, variadics, non-char pointer returns) report an explicit call-time error. Outside a VM-fused payload, calling a C function in the interpreter panics with an explicit message, and native/bytecode behavior is unchanged. |
+| `extern` / FFI | Parsed as a block and rejected with `P0100` in Morrow source. `native-library` packages can be built, published and downloaded; their `.mh` and C headers are read for docs, types, constants and function signatures in imports and the language server. In `--fused-vm` builds, declared C functions in packaged libraries are called through the runtime FFI for supported signatures (scalars, floats, bool, chars, C strings/returns, `char **`, integer arrays/pointers, `void *` handles, enums as i32, C structs by value in arguments/returns including nested structs/arrays/typedef aliases, struct pointers, struct field access) using embedded target shared libraries and target-resolved layouts; unsupported constructs (unions, bitfields, complex numbers, unresolved layouts, callbacks, variadics) report an explicit call-time error; mutable array write-back and ownership transfer remain unsupported. Outside a VM-fused payload, calling a C function in the interpreter panics with an explicit message, and native/bytecode behavior is unchanged. |
 | `static` | Reserved and rejected with `P0101`. |
 | Full borrow checker | Views are parameter modes plus direct-root alias checks (`M030`). No lifetimes, no view-returning functions. |
 | Copy-on-write | The interpreter and VM copy eagerly; the semantic model is value semantics. The native tier allocates text for the process lifetime. |
@@ -358,7 +378,7 @@ New code should use the new spellings.
   `morrow-lsp` suite covers project loading from C headers and native Morrow
   path dependencies, registry download and offline cache use, alias and
   unprefixed completion, hover, signature help and manifest-change reloads.
-- `tools/check_release.py --tag v0.6.1`, `tools/build_website.py --check`,
+- `tools/check_release.py --tag v0.6.2`, `tools/build_website.py --check`,
   `tools/check_spec.py` and `tools/check_examples.py --historical` pass.
   `hosting/test/wasm.test.mjs` runs the examples through the interpreter and
   bytecode VM, checks their output parity and checks native C generation.

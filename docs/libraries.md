@@ -29,7 +29,10 @@ layout, hit testing and functional text-field updates. Both are pure Morrow;
 `morrow package libraries/morrow-gfx -o dist/packages/morrow-gfx-0.1.0.mpk`
 builds them with checked bytecode, headers and docs. `raylib` bundles the real
 raylib 6.2 headers and native libraries for Linux, macOS and Windows with a
-generated Morrow binding header and docs.
+generated Morrow binding header and docs. The
+[`examples/raylib-flappybird`](../examples/raylib-flappybird/README.md) project
+is a playable Flappy Bird-style integration example for raylib through the
+VM-fused runtime FFI.
 
 Morrow programs import project dependencies with `use` in `morrow check`,
 `morrow run`, `morrow test`, `morrow lsp` and `morrow build`. The loader reads
@@ -206,11 +209,29 @@ or deleting the source project.
 Supported C ABI types are signed/unsigned integers of the standard widths,
 `float`/`double`, `_Bool`, `char`, `char *`/`const char *` strings (including
 string returns), `char **` text lists, `int *`/`int64_t *` and other integer
-array parameters, `void *` pointers and enum values passed as 32-bit integers.
-Structs by value, callbacks/function pointers, variadic functions, non-char
-pointer returns, mutable array write-back and ownership transfer are not
-supported and produce a clear error at call time. The ABI call layer implements
-x86_64 System V, Windows x64 and AArch64.
+array parameters, `void *` opaque handles, enum values passed as 32-bit
+integers, C structs passed and returned by value (nested structs, fixed arrays,
+character arrays and typedef aliases such as `Texture2D = Texture`), and
+struct pointers. Struct pointers can be passed as a single struct, a list/array
+of structs or an `Int` handle; pointer returns come back as opaque `Int` handles
+that can be passed back to C cleanup/accessor functions. Struct fields are
+accessible through imported C struct types and aliases, including nested
+fields. Each manifest records the target and resolves struct size, alignment,
+field offsets and padding per target from the C headers (`long` is 32-bit on
+Windows and 64-bit on Unix). The call layer implements x86_64 System V, Windows
+x64 and AArch64 calling conventions, including aggregate classification, stack
+arguments, hidden `sret` return pointers and small-aggregate/pointer rules.
+Unions, bitfields, complex numbers, unresolved layouts, callbacks/function
+pointers, variadic functions, mutable array write-back and ownership transfer
+are unsupported and produce an explicit call-time error naming the construct or
+argument.
+
+The Windows x64 runtime stub was fixed in v0.6.2: it previously consumed SysV
+argument registers (`rdi`/`rsi`/...), misread the FFI scratch pointer as a stack
+argument count and crashed before raylib initialized. It now uses the Windows
+x64 positional registers and stack slots with `sret` in `rcx`. The
+`raylib-flappybird` example is verified on Linux x86_64 and Windows x86_64
+through Wine; macOS and AArch64 execution is not verified locally.
 
 Each target needs a prebuilt shared library. A static-only package fails with
 `packaged C library NAME has no prebuilt shared library for target TARGET`, and
@@ -220,6 +241,29 @@ packaged shared library itself depends on must be installed on the target
 machine. See [cli.md](cli.md#true-vm-fused-builds---fused-vm),
 [spec/11](../spec/11-ffi.md#119-packaged-c-libraries) and
 [spec/25](../spec/25-execution-models.md#257-true-vm-fused-executables).
+
+### Raylib FlappyBird example
+
+[`examples/raylib-flappybird`](../examples/raylib-flappybird) exercises real C
+struct return/argument marshalling (`LoadTexture` -> `Texture2D`,
+`DrawTexturePro` with `Texture2D`/`Rectangle`/`Vector2`/`Color`,
+`GetFontDefault`/`MeasureTextEx`/`DrawTextEx` with `Font`, collision calls and
+`Fade`) and bundled assets:
+
+```bash
+cd examples/raylib-flappybird
+morrow build --fused-vm --target all --assets assets/ -o dist src/main.morrow
+./dist/linux-x86_64/raylib-flappybird --test
+# Windows under Wine:
+WINEPREFIX=/path/to/prefix wine dist/windows-x86_64/raylib-flappybird.exe --test
+```
+
+`--test` runs a deterministic 420-frame autoplay session, writes
+`flappy_bird_test.png`, prints a summary and exits. Copy the executable outside
+the project directory and run it there to confirm the embedded MPK, native
+library and assets are used without the source tree. The FlappyBird build and
+run were verified on Linux x86_64 under Xvfb/llvmpipe and on Windows x86_64
+under Wine; macOS and AArch64 execution was not verified in this environment.
 
 ## Dependencies
 

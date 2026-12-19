@@ -1576,14 +1576,93 @@ impl<'a> Checker<'a> {
     }
 
     fn remember_module_type(&mut self, index: usize, name: &str) {
+        self.remember_module_type_depth(index, name, 0);
+    }
+
+    fn remember_module_type_depth(&mut self, index: usize, name: &str, depth: usize) {
+        if depth > 32 {
+            return;
+        }
         let Some(module) = self.modules.get(index) else {
             return;
         };
-        if let Some(info) = module.structs.get(name) {
-            self.module_structs.insert(name.to_string(), info.clone());
+        let struct_info = module.structs.get(name).cloned();
+        let enum_info = module.enums.get(name).cloned();
+        let alias = module.aliases.get(name).cloned();
+        if let Some(info) = struct_info {
+            self.module_structs
+                .entry(name.to_string())
+                .or_insert_with(|| info.clone());
+            for field in &info.fields {
+                self.remember_types_in_module_depth(index, &field.ty, depth + 1);
+            }
+            return;
         }
-        if let Some(info) = module.enums.get(name) {
-            self.module_enums.insert(name.to_string(), info.clone());
+        if let Some(info) = enum_info {
+            self.module_enums
+                .entry(name.to_string())
+                .or_insert_with(|| info.clone());
+            return;
+        }
+        if let Some(ty) = alias {
+            self.aliases
+                .entry(name.to_string())
+                .or_insert_with(|| ty.clone());
+            self.remember_types_in_module_depth(index, &ty, depth + 1);
+        }
+    }
+
+    /// Record the struct shape behind a module alias such as
+    /// `pub type Texture2D = Texture`, so field access through the alias can
+    /// look up the target struct's fields.
+    fn remember_alias_target(&mut self, index: usize, ty: &Ty) {
+        self.remember_types_in_module(index, ty);
+    }
+
+    fn remember_types_in_module(&mut self, index: usize, ty: &Ty) {
+        self.remember_types_in_module_depth(index, ty, 0);
+    }
+
+    fn remember_types_in_module_depth(&mut self, index: usize, ty: &Ty, depth: usize) {
+        if depth > 32 {
+            return;
+        }
+        match ty {
+            Ty::Named(target) => {
+                let target = target.clone();
+                self.remember_module_type_depth(index, &target, depth + 1);
+                self.merge_module_methods(index, Some(&target));
+            }
+            Ty::List(inner)
+            | Ty::Option(inner)
+            | Ty::Slice(inner)
+            | Ty::Array(inner, _) => {
+                self.remember_types_in_module_depth(index, inner, depth + 1)
+            }
+            Ty::Result(inner, _) => {
+                self.remember_types_in_module_depth(index, inner, depth + 1)
+            }
+            Ty::Map(key, value) => {
+                self.remember_types_in_module_depth(index, key, depth + 1);
+                self.remember_types_in_module_depth(index, value, depth + 1);
+            }
+            Ty::Tuple(items) => {
+                for item in items {
+                    self.remember_types_in_module_depth(index, item, depth + 1);
+                }
+            }
+            Ty::Record(fields) => {
+                for (_, field) in fields {
+                    self.remember_types_in_module_depth(index, field, depth + 1);
+                }
+            }
+            Ty::Function(params, ret, _) => {
+                for param in params {
+                    self.remember_types_in_module_depth(index, param, depth + 1);
+                }
+                self.remember_types_in_module_depth(index, ret, depth + 1);
+            }
+            _ => {}
         }
     }
 
@@ -1599,6 +1678,7 @@ impl<'a> Checker<'a> {
             return;
         }
         if let Some(ty) = alias {
+            self.remember_alias_target(index, &ty);
             self.aliases.insert(name.to_string(), ty);
         } else if let Some(info) = struct_info {
             self.structs.insert(name.to_string(), info);
@@ -1618,6 +1698,8 @@ impl<'a> Checker<'a> {
             return;
         }
         if let Some(sig) = function {
+            let ret = sig.ret.clone();
+            self.remember_types_in_module(index, &ret);
             self.fns.insert(name.to_string(), sig);
         } else if let Some(ty) = constant {
             self.consts.insert(name.to_string(), ty);
@@ -1996,6 +2078,7 @@ impl<'a> Checker<'a> {
                             span,
                         );
                     }
+                    self.remember_alias_target(index, &ty);
                     return ty;
                 }
                 if !args.is_empty() {
@@ -2847,6 +2930,11 @@ impl<'a> Checker<'a> {
                 {
                     if let Some(field) = info.fields.iter().find(|f| f.name == name) {
                         return field.ty.clone();
+                    }
+                }
+                if let Some(alias) = self.aliases.get(type_name).cloned() {
+                    if alias != *base_ty {
+                        return self.field_type(&alias, name, span);
                     }
                 }
                 self.error("T021", format!("`{base_ty}` has no field `{name}`"), span);
@@ -4408,6 +4496,11 @@ impl<'a> Checker<'a> {
                                 self.report_hidden(index, &member, "function", span);
                                 return Ty::Unknown;
                             }
+                            let ret = sig.ret.clone();
+                            self.remember_types_in_module(index, &ret);
+                            for param in &sig.params {
+                                self.remember_types_in_module(index, &param.ty);
+                            }
                             return self.check_signature_call(&sig, args, span, false);
                         }
                         if let Some(ty) = module.constants.get(&member).cloned() {
@@ -5255,15 +5348,17 @@ impl<'a> Checker<'a> {
                 }
                 return ty.clone();
             }
-            if let Some(sig) = module.functions.get(name) {
+            if let Some(sig) = module.functions.get(name).cloned() {
                 if !self.module_visible(index, name) {
                     self.report_hidden(index, name, "function", span);
                     return Ty::Unknown;
                 }
+                let ret = sig.ret.clone();
+                self.remember_types_in_module(index, &ret);
                 return Ty::Function(
                     sig.params.iter().map(|param| param.ty.clone()).collect(),
-                    Box::new(sig.ret.clone()),
-                    sig.errors.clone(),
+                    Box::new(sig.ret),
+                    sig.errors,
                 );
             }
             self.error(
@@ -5409,6 +5504,8 @@ impl<'a> Checker<'a> {
                         self.report_hidden(index, function_name, "function", span);
                         return Ty::Unknown;
                     }
+                    let ret = sig.ret.clone();
+                    self.remember_types_in_module(index, &ret);
                     return self.check_signature_call(&sig, args, span, false);
                 }
                 if let Some(ty) = module.constants.get(function_name).cloned() {

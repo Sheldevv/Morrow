@@ -165,18 +165,28 @@ a failure for one target does not stop the others. Foreign runtimes are never
 executed or stripped during packaging.
 
 `--fused-vm` is the distinct compiler-independent VM-fusion mode. It always
-uses a prebuilt target runtime (requiring the v0.6.1 `MORROW-VMFUSE-1` marker)
+uses a prebuilt target runtime (requiring the v0.6.2 `MORROW-VMFUSE-1` marker)
 plus the embedded MPK payload, reports both explicitly, and never invokes any C
 compiler, cross-compiler or SDK. For a C-library application, each dependency's
-matching `native/<platform>/` shared library and a C ABI manifest are embedded
-as reserved MPK assets; the runtime extracts them to a private temporary
-directory, loads them with the platform dynamic loader and calls the declared C
-functions through its FFI layer. Static-only or missing target libraries fail
-before packaging with guidance; there is no silent fallback to native
-compilation. C ABI support covers scalar integers, floats, booleans, chars,
-strings, text lists, integer arrays and pointers; structs by value, callbacks
-and variadic calls are reported as unsupported for the VM FFI. Do not run `strip` or `upx` on a
-finished fused program: they rewrite the file from its sections, delete the
+matching `native/<platform>/` shared library and a version 2 C ABI manifest
+(with the target and resolved struct layouts) are embedded as reserved MPK
+assets; the runtime extracts them to a private temporary directory, loads them
+with the platform dynamic loader and calls the declared C functions through its
+FFI layer. Static-only or missing target libraries fail before packaging with
+guidance; there is no silent fallback to native compilation. C ABI support
+covers scalar integers, floats, booleans, chars, strings, text lists, integer
+arrays and pointers, opaque handles, C structs passed and returned by value
+(nested structs, fixed/char arrays, typedef aliases), struct pointers, and
+struct field access, with target-dependent layouts and x86_64 System V, Windows
+x64 and AArch64 calling conventions. Unions, bitfields, complex numbers,
+callbacks/function pointers, variadics, mutable array write-back and ownership
+transfer report unsupported errors. The v0.6.2 Windows x64 stub uses the
+Windows positional argument registers/stack and `sret` in `rcx`; the old stub
+used SysV registers and crashed on the first FFI call. The
+[raylib FlappyBird example](examples/raylib-flappybird) verifies real raylib
+struct marshalling and assets on Linux x86_64 and Windows x86_64 via Wine (macOS
+and AArch64 were assembled, not executed here). Do not run `strip` or `upx` on
+a finished fused program: they rewrite the file from its sections, delete the
 payload, and the program then reports the missing payload and exits 1. See
 [spec/25-execution-models.md](spec/25-execution-models.md) for the format,
 compatibility rules, target table and limits, and [docs/cli.md](docs/cli.md)
@@ -256,7 +266,8 @@ The interpreter, checker, test runner and language server load modules. Native,
 bytecode and fused `morrow build` include multi-file project sources. Native
 builds link C libraries, `--fused` C-library builds use the native standalone
 executable, `--fused-vm` builds embed packaged target shared libraries and use
-the runtime FFI, and bytecode builds reject C-library imports.
+the runtime FFI (including structs by value/pointers and target ABI layouts),
+and bytecode builds reject C-library imports.
 
 Plugins are separate executables with `plugin.toml`, an API version and declared
 permissions. The CLI checks both before starting one, and installation never
@@ -270,7 +281,7 @@ and toolchain pages, accounts and a dashboard, and a downloads page that reads
 GitHub Releases directly. CI and release automation are in
 `.github/workflows/`; the first published release was
 [v0.5.0](https://github.com/Sheldevv/Morrow/releases/tag/v0.5.0), and the latest
-is [v0.6.1](https://github.com/Sheldevv/Morrow/releases/tag/v0.6.1). Releases
+is [v0.6.2](https://github.com/Sheldevv/Morrow/releases/tag/v0.6.2). Releases
 include CLI and VM archives for five targets (also used as prebuilt runtimes by
 multi-target fused builds), the VS Code `.vsix` and the Zed extension package.
 See [docs/ci-cd.md](docs/ci-cd.md).

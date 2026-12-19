@@ -1,0 +1,9 @@
+[package]
+name = "raylib-flappybird"
+version = "0.1.0"
+kind = "application"
+description = "A small Flappy Bird-style raylib game used to exercise MorrowVM C FFI structs, textures, rectangles and vectors."
+license = "MIT"
+
+[dependencies]
+raylib = { path = "../../libraries/raylib" }

@@ -69,17 +69,42 @@ morrow inspect ../../dist/packages/raylib-0.1.0.mpk --list --verify
 The checked-in deliverable is `dist/packages/raylib-0.1.0.mpk`. Publish it with
 the canonical package name `@morrow/raylib`.
 
+## Calling raylib from Morrow
+
+Use the packaged raylib native library in VM-fused mode (no local compiler is
+invoked by `--fused-vm`):
+
+```bash
+morrow build --fused-vm --target linux-x86_64 --assets assets/ src/main.morrow -o app
+./app
+```
+
+`examples/raylib-flappybird` is a complete Flappy Bird-style example that loads
+textures with `LoadTexture` (`Texture2D` returned by value), draws with
+`DrawTexturePro`/`DrawTextureEx` (`Rectangle`, `Vector2`, `Color`, `Font`), uses
+`MeasureTextEx` and `DrawTextEx`, checks collisions and embeds `assets/`.
+Build it with `--fused-vm --target all --assets assets/`; `--test` runs a
+deterministic automated session and saves a screenshot. The example was run
+end to end on Linux x86_64 (Xvfb/llvmpipe) and Windows x86_64 under Wine, after
+copying the executable outside the project. The VM-fused runtime FFI supports
+C structs by value (arguments and returns), struct pointers, opaque pointers,
+arrays/nested structs/typedef aliases and target-dependent ABI layouts for
+x86_64 System V, Windows x64 and AArch64. Unions, bitfields, callbacks,
+variadic calls, mutable array write-back and ownership transfer are reported as
+unsupported at call time.
+
 ## Honest limits
 
-- Morrow cannot call C yet: there is no working `extern` block or binding
-  generator. The C header declarations provide types, constants, signatures,
-  parameters and docs for checking, completion and hover, but calling a C
-  function such as `InitWindow` panics in the interpreter with an explicit
-  message. A C program can still use the bundled headers and libraries today.
+- C calls require a native build or a VM-fused (`--fused-vm`) executable with
+  the packaged shared library for the target. Calling a C function such as
+  `InitWindow` in the plain interpreter or in a bytecode/standalone VM image
+  without the embedded native payload panics with an explicit message.
 - The package is importable with `use raylib` in `morrow check`, `morrow run`,
-  `morrow test` and `morrow lsp`. Bytecode and native `morrow build` reject
-  library imports, so the package is also a reproducible distribution artifact
-  for the registry.
+  `morrow test`, `morrow lsp` and `morrow build`. Native and `--fused` builds
+  link the packaged raylib library for the target; bytecode images do not
+  execute C calls.
 - The macOS, Linux and Windows binaries are the official prebuilt raylib 6.2
-  release files. They were checked for archive validity and architecture, not
-  linked into a test executable in this environment.
+  release files. Linux x86_64 and Windows x86_64 were linked/loaded through the
+  VM-fused FlappyBird example here (Windows under Wine); the macOS and AArch64
+  binaries were checked structurally and packaged but not executed in this
+  environment.

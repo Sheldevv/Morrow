@@ -145,8 +145,11 @@ no C compiler. Each dependency must provide `native/<platform>/` shared library
 (e.g. `.so`/`.dylib`/`.dll`); static-only packages fail clearly. The runtime
 extracts the library and assets to a private temporary directory and calls C
 through its FFI layer (supported: scalar integers/floats, booleans, chars,
-strings, text lists, integer arrays and pointers; not supported: structs by
-value, callbacks, variadics, non-char pointer returns). `--fused` without
+strings, text lists, integer arrays and pointers, opaque handles, C structs by
+value in arguments and returns, nested structs/arrays/typedef aliases, struct
+pointers, and target-dependent x86_64 System V, Windows x64 and AArch64 calling
+conventions; unions, bitfields, callbacks, variadic calls, mutable array
+write-back and ownership transfer are reported as unsupported constructs). `--fused` without
 targets and `--fused` with C libraries keep their existing native behavior and
 need the target library plus a matching C compiler or cross compiler. See
 [cli.md](cli.md#true-vm-fused-builds---fused-vm) and

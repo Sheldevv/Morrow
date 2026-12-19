@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.6.2 — 19 December 2026
+
+### Fixed
+
+- **Release separation for the VM-fused runtime fixes**: v0.6.1 release assets
+  were built before the expanded VM-fused C FFI and Windows x64 trampoline fix,
+  so a v0.6.1 CLI still downloaded the old runtimes. v0.6.2 is the release with
+  the rebuilt runtimes, default runtime tag `v0.6.2`, updated extension and
+  documentation versions, and the matching FFI/ABI implementation. It includes
+  all changes listed for v0.6.2 below.
+
+### Added
+
+- **Distinct VM-fused build mode (`--fused-vm`)**: prebuilt target MorrowVM
+  runtime plus embedded MPK payload, with no local C compiler.
+- **Expanded C FFI**: manifest v2 target and struct layouts; C structs passed
+  and returned by value, nested structs, fixed arrays, char arrays, typedef
+  aliases such as `Texture2D = Texture`, struct pointers, opaque handles,
+  field access, SysV x86_64, Windows x64 and AArch64 calling conventions, and
+  explicit unsupported-construct errors.
+- **Windows x86_64 VM-fused crash fix**: the Win64 FFI trampoline now uses the
+  Windows x64 register/stack/sret convention instead of the old SysV register
+  order.
+- **Raylib FlappyBird example and relative asset paths**: added
+  `examples/raylib-flappybird`; `--assets assets/` preserves relative names and
+  the runtime resolves extracted assets after the executable is moved.
+- **Tests and verification**: `fused_targets.rs` covers struct/pointer
+  marshalling, ABI layout and alignment, unsupported constructs, Windows target
+  assembly and asset paths; `examples/raylib-flappybird` was executed on Linux
+  x86_64 under Xvfb and Windows x86_64 under Wine. macOS and AArch64 runtimes
+  were assembled only; they were not executed in this environment.
+
 ## 0.6.1 — 18 December 2026
 
 ### Added
@@ -23,14 +55,63 @@
   private temporary directory, loads the libraries with the OS dynamic loader,
   resolves the exported symbols and calls them from the interpreter. The
   temporary directory is removed after the program exits.
-- **Target-aware native library loading and FFI**: the MorrowVM runtime selects
-  the packaged library bytes for its target, supports C ABI integer widths and
-  signedness, `float`/`double`, `_Bool`, `char`, `char*`/`const char*` strings,
-  `char**` text lists, integer pointer arrays (`int*`/`int64_t*` and friends),
-  `void*` pointers and string/path returns. Embedded asset paths passed to C
-  functions are resolved to the extracted private copies. The call layer covers
-  x86_64 System V (Linux/macOS), Windows x64 and AArch64 ABIs, including
-  register arguments and stack arguments.
+- **Target-aware native library loading and expanded C FFI (structs, pointers
+  and calling conventions)**: the MorrowVM runtime selects the packaged library
+  bytes for its target and reads a version 2 FFI manifest that names the target
+  and embeds resolved struct layouts (`size`, `align`, field offsets and field
+  types). It supports C ABI integer widths and signedness, `float`/`double`,
+  `_Bool`, `char`, `char*`/`const char*` strings, `char**` text lists, integer
+  pointer arrays (`int*`/`int64_t*` and friends), `void*` opaque handles, C
+  structs passed and returned by value, nested structs, fixed-size arrays and
+  character arrays inside structs, typedef aliases such as `Texture2D =
+  Texture`, pointers to structs (arrays/lists of structs, single structs, and
+  opaque `Int` handles returned by C), and string/path returns. Struct field
+  access works through imported C struct types and aliases, including nested
+  fields. Layouts are computed per target from the C headers (for example
+  Windows `long` is 32-bit while Unix `long` is 64-bit) with alignment and
+  padding. Calling conventions implement x86_64 System V (INTEGER/SSE/MEMORY
+  classification, aggregates in GPR/SSE registers, hidden `sret` pointer in
+  `rdi`, 8-byte stack slots), Windows x64 (positional register slots, small
+  1/2/4/8-byte aggregates by value, larger aggregates by pointer, hidden
+  return pointer in `rcx`) and AArch64 (HFA in `v0`-`v3`, non-HFA up to 16 bytes
+  in `x` registers, larger aggregates by reference, hidden return pointer in
+  `x8`). Embedded asset paths passed to C functions are resolved to the
+  extracted private copies. Unsupported constructs (unions, bitfields, complex
+  numbers, unresolved struct layouts, function-pointer fields/callbacks,
+  variadic parameters) report an explicit call-time error naming the function
+  or argument instead of guessing. Strings, arrays and temporary copies are
+  owned by the call scratch space and stay valid for the call; returned values
+  are copied into Morrow values. Mutable array write-back and ownership
+  transfer remain unsupported.
+- **Windows x86_64 VM-fused runtime crash fix**: the previous Win64 runtime
+  trampoline consumed incoming arguments using the SysV register order
+  (`rdi`/`rsi`/`rdx`/`rcx`/`r8`/`r9`) instead of the Windows x64 convention
+  (`rcx`/`rdx`/`r8`/`r9` plus stack arguments). On the first raylib FFI call it
+  misread a pointer argument (the `flt` pointer) as a stack argument count,
+  allocated an invalid stack region and crashed before raylib initialization
+  output appeared. Pure-Morrow Windows fused executables did not call FFI and
+  ran correctly. The new Windows x64 stub uses positional register slots,
+  five/sixth stack arguments at `[rbp+48]`/`[rbp+56]`, small aggregates by value,
+  larger aggregates by pointer, floating-point values in the matching
+  positional XMM slot, and `sret` in `rcx`. The same fixture now produces
+  matching Linux and Windows/Wine FFI output, and the raylib FlappyBird example
+  runs on Windows under Wine.
+- **Raylib FlappyBird integration example and asset paths**: added
+  `examples/raylib-flappybird`, a playable game using raylib `Texture2D` values
+  returned by `LoadTexture`, texture draws with `Rectangle`/`Vector2`/`Color`
+  values, `GetFontDefault`/`MeasureTextEx`/`DrawTextEx` (`Font` structs),
+  collision checks and embedded assets. `--fused-vm --assets assets/` now keeps
+  the relative asset names (`assets/bird.png`, ...) in the MPK just like native
+  builds, and the runtime resolves relative paths and trailing path suffixes
+  against the private extraction directory. `morrow build --fused-vm --target
+  linux-x86_64 --target windows-x86_64 --assets assets/` was run and verified
+  end to end: the Linux x86_64 executable rendered the game under Xvfb/llvmpipe
+  and the Windows x86_64 executable rendered the same game under Wine, both
+  after being copied outside the source project; no compiler was invoked.
+  `--test` runs a deterministic 420-frame autoplay session, saves a screenshot
+  and prints a summary. The checker now resolves field access through imported C
+  struct aliases even for inferred return values and nested fields (for example
+  `let tex = rl.LoadTexture(...); tex.width` and `font.texture.width`).
 - **Runtime compatibility marker**: v0.6.1 `morrowvm` binaries carry the
   `MORROW-VMFUSE-1\0` marker. `--fused-vm` verifies this marker as well as the
   v0.6.0 fused-host marker and rejects older runtimes with a clear message
@@ -48,43 +129,60 @@
   library for the requested target fails during `--fused-vm` with the checked
   `native/<platform>/` paths and guidance to package a shared library or use a
   native build. It never falls back to native compilation. Unsupported C ABI
-  signatures (for example structs by value, non-char pointer returns, variadic
-  functions or callbacks) are rejected when called with an explicit runtime
-  error instead of guessed.
-- **Tests and examples**: `crates/morrow-cli/tests/fused_targets.rs` now has 19
-  end-to-end tests, including a real C shared library built and executed on the
-  host through `--fused-vm`, asset extraction and cleanup, stack/register FFI
-  arguments, a pure-Morrow five-target build with assets and release mode, a
-  five-target C-library assembly test verifying each target's embedded library
-  bytes, offline cache reuse, no-download and empty-cache errors, old-runtime
-  rejection, static-only and missing-target shared-library errors, and compiler
-  traps proving no compiler is invoked. `examples/c-library` now builds a shared
-  library beside its static archive and documents VM-fused usage with its
-  shared-library requirement. The release workflow smoke-tests the real
-  prebuilt Linux x86_64 `morrowvm` runtime with `--fused-vm`.
+  signatures (for example unions, bitfields, callbacks/function pointers,
+  variadic parameters, complex numbers or a struct whose layout cannot be
+  resolved) are rejected when called with an explicit runtime error instead of
+  guessed; structs by value and struct pointers are supported.
+- **Tests and examples**: `crates/morrow-cli/tests/fused_targets.rs` now includes
+  end-to-end tests for a real C shared library built and executed on the host
+  through `--fused-vm`, asset extraction and cleanup, stack/register FFI
+  arguments, structs by value in arguments and returns, nested structs and
+  arrays, typedef aliases, struct-pointer arguments and returned handles,
+  target-dependent ABI layout and padding (including Windows `long`), explicit
+  unsupported-type errors, Windows target assembly/payload checks, a pure-Morrow
+  five-target build with assets and release mode, a five-target C-library
+  assembly test verifying each target's embedded library bytes, offline cache
+  reuse, no-download and empty-cache errors, old-runtime rejection, static-only
+  and missing-target shared-library errors, and compiler traps proving no
+  compiler is invoked. `examples/c-library` now builds a shared library beside
+  its static archive and documents VM-fused usage with its shared-library
+  requirement. The release workflow smoke-tests the real prebuilt Linux x86_64
+  `morrowvm` runtime with `--fused-vm`.
 
 ### Changed
 
 - `examples/c-library/build.sh` also builds `libmorrowmath.so` (or `.dylib`) for
   the host platform so the example can be tried with `--fused-vm`; packaging and
   native builds keep working unchanged.
+- VM-fused `--asset`/`--assets` collection preserves relative asset paths from
+  the build directory (for example `assets/bird.png` for `--assets assets/`),
+  matching native builds; the FFI asset-path resolver also accepts trailing
+  suffixes when an older pack stores a shorter relative name.
 - Documentation, specification, website data, editor versions and examples are
   updated to 0.6.1.
 
 ### Known limits
 
-- C-library support in `--fused-vm` is ABI-based for scalar, string, list and
-  pointer parameters; structs by value, callbacks, variadics and pointer
-  returns other than `const char *` still need a native build and report a
-  clear error. Mutable array write-back and ownership transfer are not
-  implemented.
+- C-library support in `--fused-vm` is ABI-based for scalar values, strings,
+  lists, opaque handles, structs by value and struct pointers; unions,
+  bitfields, complex numbers, function-pointer fields/callbacks, variadic
+  parameters and unresolved layouts still need a native build and report a
+  clear error at call time. Mutable array write-back and ownership transfer are
+  not implemented. Returned C struct pointers and other pointer returns are
+  exposed as opaque `Int` handles for passing back to C; there is no automatic
+  pointer dereference into a new Morrow list.
+- Unsupported C constructs are diagnosed when the function is called, not at
+  `morrow check` time, because the C headers are loaded as opaque declarations.
 - A C library needs a prebuilt shared library per target under
   `native/<platform>/`. Static archives alone cannot be loaded by MorrowVM.
   System libraries referenced by the packaged shared library (for example X11,
   GL or platform frameworks) must be available on the target machine.
-- Foreign-platform artifacts are assembled and validated structurally but only
-  the host target executed locally; macOS, Windows and AArch64 execution is
-  covered by the release pipeline where runners are available.
+- Execution verification for this v0.6.1 update covered Linux x86_64 (native,
+  including raylib/FlappyBird under Xvfb/llvmpipe) and Windows x86_64 through
+  Wine (including raylib/FlappyBird). macOS x86_64, macOS AArch64 and Linux
+  AArch64 artifacts are assembled/structurally validated only; they were not
+  executed here, and physical Windows hardware was not used. Release CI runners
+  cover those platforms where available.
 
 ## 0.6.0 — 18 December 2026
 

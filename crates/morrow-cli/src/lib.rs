@@ -445,7 +445,7 @@ pub fn fuse_runtime_executable(
 }
 
 /// Fuse a validated bytecode payload with a prebuilt MorrowVM runtime for the
-/// distinct `--fused-vm` execution model. The runtime must carry the v0.6.1
+/// distinct `--fused-vm` execution model. The runtime must carry the v0.6.2
 /// VM-fusion marker, which guarantees that embedded native-library manifests
 /// and the runtime FFI loader are present. No native compiler is invoked.
 pub fn fuse_runtime_executable_vm(
@@ -471,7 +471,7 @@ pub fn fuse_runtime_executable_vm(
     }
     if find_bytes(&image, &runtime::FUSED_VM_RUNTIME_MARKER).is_none() {
         return Err(format!(
-            "runtime `{}` cannot host VM-fused payloads: missing the MorrowVM VM-fusion marker; use a v0.6.1 or newer runtime (or pass a compatible --runtime-tag)",
+            "runtime `{}` cannot host VM-fused payloads: missing the MorrowVM VM-fusion marker; use a v0.6.2 or newer runtime (or pass a compatible --runtime-tag)",
             runtime.display()
         ));
     }

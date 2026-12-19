@@ -145,7 +145,7 @@ runtime, and appends the same payload and footer. Foreign runtimes are never
 executed or stripped. Multi-target output defaults to
 `dist/<target>/<app>[.exe]`; a single failed target does not stop the others.
 `morrow build --fused-vm` is a distinct mode that always uses this prebuilt
-runtime pipeline, requires the v0.6.1 `MORROW-VMFUSE-1` runtime marker, and
+runtime pipeline, requires the v0.6.2 `MORROW-VMFUSE-1` runtime marker, and
 never invokes a C compiler. For C-library applications it embeds each
 dependency's matching `native/<platform>/` shared library and a JSON C ABI
 manifest as reserved MPK assets (under `__morrow_native/`). At startup the

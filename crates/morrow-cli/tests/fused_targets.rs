@@ -2523,7 +2523,7 @@ fn vm_fused_rejects_runtime_without_vm_fusion_marker_and_missing_shared_library(
     assert_eq!(rejected.status.code(), Some(1));
     let message = stderr(&rejected);
     assert!(
-        message.contains("VM-fusion marker") && message.contains("v0.6.1"),
+        message.contains("VM-fusion marker") && message.contains("v0.6.2"),
         "{message}"
     );
     assert!(!base.join("old-runtime").exists());
@@ -2771,5 +2771,655 @@ fn vm_fused_c_library_assembles_all_targets_with_target_shared_libraries() {
     assert!(!base.join("missing-windows").exists());
     assert!(!base.join("COMPILER_INVOKED").exists());
     assert_no_side_effect(&side_effect);
+    let _ = std::fs::remove_dir_all(base);
+}
+
+// ---------------------------------------------------------------------------
+// MorrowVM C FFI structs, pointers, ABI layouts and unsupported constructs
+// ---------------------------------------------------------------------------
+
+fn find_struct<'a>(
+    descriptor: &'a morrow_package::CAbiDescriptor,
+    name: &str,
+) -> &'a morrow_package::CAbiStruct {
+    descriptor
+        .structs
+        .iter()
+        .find(|structure| structure.name == name)
+        .unwrap_or_else(|| panic!("missing C ABI struct `{name}`"))
+}
+
+fn find_function<'a>(
+    descriptor: &'a morrow_package::CAbiDescriptor,
+    name: &str,
+) -> &'a morrow_package::CAbiFunction {
+    descriptor
+        .functions
+        .iter()
+        .find(|function| function.name == name)
+        .unwrap_or_else(|| panic!("missing C ABI function `{name}`"))
+}
+
+#[test]
+fn c_abi_descriptor_layouts_alignment_padding_pointers_and_target_widths() {
+    use morrow_package::{c_abi_descriptor, CAbiType};
+
+    let header = r#"
+typedef struct Vec2 { float x; float y; } Vec2;
+typedef struct Pad { char c; int i; } Pad;
+typedef struct Mixed { int i; float f; } Mixed;
+typedef struct Nested { char c; Vec2 v; int arr[3]; } Nested;
+typedef struct Texture { unsigned int id; int width; int height; int mipmaps; int format; } Texture;
+typedef Texture Texture2D;
+typedef struct Holder { Texture2D texture; } Holder;
+typedef struct Longs { long value; } Longs;
+typedef struct Opaque Opaque;
+typedef union Choice { int i; float f; } Choice;
+typedef struct Bits { unsigned int a : 3; unsigned int b : 5; } Bits;
+
+void take_texture(Texture2D texture);
+Texture2D make_texture(unsigned int id, int width, int height);
+int sum_points(const Vec2 *points, int count);
+Vec2 *point_new(int x, int y);
+void take_ptr(void *handle);
+long host_long(long value);
+Choice get_choice(void);
+int bit_sum(Bits bits);
+int variadic_sum(int count, ...);
+int opaque_call(Opaque *handle);
+void call_cb(void (*cb)(int));
+"#;
+
+    let unix = c_abi_descriptor(&[header.to_string()], "unix");
+    let windows = c_abi_descriptor(&[header.to_string()], "windows");
+
+    let vec2 = find_struct(&unix, "Vec2");
+    assert_eq!((vec2.size, vec2.align), (8, 4));
+    assert_eq!(
+        vec2.fields.iter().map(|field| (field.name.as_str(), field.offset, field.ty.clone())).collect::<Vec<_>>(),
+        vec![
+            ("x", 0, CAbiType::Float(32)),
+            ("y", 4, CAbiType::Float(32)),
+        ]
+    );
+
+    let pad = find_struct(&unix, "Pad");
+    assert_eq!((pad.size, pad.align), (8, 4));
+    assert_eq!(pad.fields[0].offset, 0);
+    assert_eq!(pad.fields[1].offset, 4);
+    assert_eq!(pad.fields[0].ty, CAbiType::Char);
+    assert_eq!(pad.fields[1].ty, CAbiType::Int(32, true));
+
+    let mixed = find_struct(&unix, "Mixed");
+    assert_eq!((mixed.size, mixed.align), (8, 4));
+    assert_eq!(mixed.fields[0].offset, 0);
+    assert_eq!(mixed.fields[1].offset, 4);
+    assert_eq!(mixed.fields[0].ty, CAbiType::Int(32, true));
+    assert_eq!(mixed.fields[1].ty, CAbiType::Float(32));
+
+    let nested = find_struct(&unix, "Nested");
+    assert_eq!((nested.size, nested.align), (24, 4));
+    let nested_fields: Vec<_> = nested.fields.iter().map(|field| (field.name.as_str(), field.offset)).collect();
+    assert_eq!(nested_fields, vec![("c", 0), ("v", 4), ("arr", 12)]);
+    assert_eq!(nested.fields[1].ty, CAbiType::Struct("Vec2".to_string()));
+    assert_eq!(
+        nested.fields[2].ty,
+        CAbiType::Array(Box::new(CAbiType::Int(32, true)), 3)
+    );
+
+    let texture = find_struct(&unix, "Texture");
+    assert_eq!((texture.size, texture.align), (20, 4));
+    assert_eq!(
+        texture.fields.iter().map(|field| (field.name.as_str(), field.offset)).collect::<Vec<_>>(),
+        vec![("id", 0), ("width", 4), ("height", 8), ("mipmaps", 12), ("format", 16)]
+    );
+    assert_eq!(texture.fields[0].ty, CAbiType::Int(32, false));
+
+    let holder = find_struct(&unix, "Holder");
+    assert_eq!((holder.size, holder.align), (20, 4));
+    assert_eq!(holder.fields[0].ty, CAbiType::Struct("Texture".to_string()));
+
+    let unix_longs = find_struct(&unix, "Longs");
+    let windows_longs = find_struct(&windows, "Longs");
+    assert_eq!((unix_longs.size, unix_longs.align), (8, 8));
+    assert_eq!(unix_longs.fields[0].ty, CAbiType::Int(64, true));
+    assert_eq!((windows_longs.size, windows_longs.align), (4, 4));
+    assert_eq!(windows_longs.fields[0].ty, CAbiType::Int(32, true));
+
+    let take_texture = find_function(&unix, "take_texture");
+    assert_eq!(take_texture.params, vec![CAbiType::Struct("Texture".to_string())]);
+    let make_texture = find_function(&unix, "make_texture");
+    assert_eq!(make_texture.ret, CAbiType::Struct("Texture".to_string()));
+    let sum_points = find_function(&unix, "sum_points");
+    assert_eq!(sum_points.params[0], CAbiType::StructPointer("Vec2".to_string()));
+    assert_eq!(sum_points.params[1], CAbiType::Int(32, true));
+    let point_new = find_function(&unix, "point_new");
+    assert_eq!(point_new.ret, CAbiType::StructPointer("Vec2".to_string()));
+    let take_ptr = find_function(&unix, "take_ptr");
+    assert_eq!(take_ptr.params[0], CAbiType::Pointer);
+    let opaque_call = find_function(&unix, "opaque_call");
+    assert_eq!(opaque_call.params[0], CAbiType::Pointer);
+    assert_eq!(find_function(&unix, "host_long").ret, CAbiType::Int(64, true));
+    assert_eq!(find_function(&windows, "host_long").ret, CAbiType::Int(32, true));
+    assert_eq!(find_function(&unix, "host_long").params[0], CAbiType::Int(64, true));
+    assert_eq!(find_function(&windows, "host_long").params[0], CAbiType::Int(32, true));
+
+    // Bitfields and unions cannot be laid out portably; functions using them
+    // must carry an explicit Unsupported marker instead of a guessed layout.
+    for descriptor in [&unix, &windows] {
+        assert!(descriptor.structs.iter().all(|structure| structure.name != "Choice"));
+        assert!(descriptor.structs.iter().all(|structure| structure.name != "Bits"));
+        assert_eq!(find_function(descriptor, "get_choice").ret, CAbiType::Unsupported);
+        assert!(matches!(find_function(descriptor, "bit_sum").params[0], CAbiType::Unsupported));
+        assert_eq!(find_function(descriptor, "variadic_sum").params, vec![CAbiType::Int(32, true), CAbiType::Unsupported]);
+        assert_eq!(find_function(descriptor, "call_cb").params, vec![CAbiType::Unsupported]);
+    }
+    // The legacy helper returns the same function set.
+    assert_eq!(
+        morrow_package::c_abi_functions(&[header.to_string()], "unix").len(),
+        unix.functions.len()
+    );
+}
+
+#[cfg(all(unix, target_os = "linux"))]
+#[test]
+fn vm_fused_c_ffi_marshals_structs_pointers_and_reports_unsupported_types() {
+    if !c_compiler_available() {
+        return;
+    }
+    let base = temp_dir("ffi-structs");
+    let home = base.join("home");
+    let library = base.join("ffistructs");
+    write(
+        &library.join("morrow.toml"),
+        "[package]\nname = \"ffistructs\"\nversion = \"1.0.0\"\nkind = \"native-library\"\n",
+    );
+    let header = r#"#ifndef FFISTRUCTS_H
+#define FFISTRUCTS_H
+typedef struct Vec2 { float x; float y; } Vec2;
+typedef struct Big { int a; double b; char tag[16]; Vec2 v; int arr[3]; } Big;
+typedef struct Mixed { int i; float f; } Mixed;
+typedef struct Pad { char c; int i; } Pad;
+typedef struct Texture { unsigned int id; int width; int height; int mipmaps; int format; } Texture;
+typedef Texture Texture2D;
+typedef struct Point { int x; int y; } Point;
+typedef struct PointList { int count; Point *points; } PointList;
+typedef struct Opaque Opaque;
+typedef union BadUnion { int i; float f; } BadUnion;
+Vec2 make_v2(float x, float y);
+float sum_v2(Vec2 v);
+Big make_big(int a, double b, const char *tag);
+Big pass_big(Big b, Vec2 extra);
+int big_sum(Big a, Big b, int k);
+Mixed make_mixed(int i, float f);
+float sum_mixed(Mixed m);
+Pad make_pad(int i);
+int pad_sum(Pad p);
+Texture make_texture(unsigned int id, int width, int height);
+int texture_area(Texture2D texture);
+Opaque *opaque_new(int value);
+int opaque_get(const Opaque *handle);
+void opaque_free(Opaque *handle);
+int sum_points(const Point *points, int count);
+PointList make_point_list(int count);
+Point *point_create(int x, int y);
+int point_get_x(const Point *point);
+void point_free(Point *point);
+BadUnion bad_union(int value);
+int variadic_sum(int count, ...);
+__int128 wide_add(__int128 value);
+#endif
+"#;
+    write(&library.join("headers/ffistructs.h"), header);
+    let c_source = base.join("ffistructs.c");
+    write(
+        &c_source,
+        r#"#include "ffistructs.h"
+#include <stdlib.h>
+#include <string.h>
+Vec2 make_v2(float x, float y) { Vec2 v = { x, y }; return v; }
+float sum_v2(Vec2 v) { return v.x + v.y; }
+Big make_big(int a, double b, const char *tag) {
+    Big r; memset(&r, 0, sizeof r);
+    r.a = a; r.b = b; strncpy(r.tag, tag, sizeof r.tag - 1);
+    r.v.x = (float)a; r.v.y = (float)b; r.arr[0] = 7; r.arr[1] = 8; r.arr[2] = 9;
+    return r;
+}
+Big pass_big(Big b, Vec2 extra) {
+    b.a += (int)extra.x; b.b += extra.y; b.arr[0] += 100; b.v.x += 1.0f; return b;
+}
+int big_sum(Big a, Big b, int k) {
+    return a.a + b.a + k + a.arr[1] + b.arr[2] + (int)(a.b + b.b);
+}
+Mixed make_mixed(int i, float f) { Mixed m = { i, f }; return m; }
+float sum_mixed(Mixed m) { return (float)m.i + m.f; }
+Pad make_pad(int i) { Pad p = { (char)(i & 0x7f), i * 2 }; return p; }
+int pad_sum(Pad p) { return (int)p.c + p.i; }
+Texture make_texture(unsigned int id, int w, int h) {
+    Texture t = { id, w, h, 1, 7 }; return t;
+}
+int texture_area(Texture t) { return t.width * t.height + (int)t.id; }
+struct Opaque { int value; };
+Opaque *opaque_new(int value) { Opaque *o = malloc(sizeof *o); o->value = value; return o; }
+int opaque_get(const Opaque *handle) { return handle ? handle->value : -1; }
+void opaque_free(Opaque *handle) { free(handle); }
+int sum_points(const Point *points, int count) {
+    int total = 0;
+    for (int i = 0; i < count; i++) total += points[i].x + points[i].y;
+    return total;
+}
+PointList make_point_list(int count) {
+    PointList list; list.count = count;
+    list.points = malloc(sizeof(Point) * (count ? count : 1));
+    for (int i = 0; i < count; i++) { list.points[i].x = i; list.points[i].y = i * 10; }
+    return list;
+}
+Point *point_create(int x, int y) {
+    Point *p = malloc(sizeof *p); p->x = x; p->y = y; return p;
+}
+int point_get_x(const Point *point) { return point ? point->x : -1; }
+void point_free(Point *point) { free(point); }
+BadUnion bad_union(int value) { BadUnion b; b.i = value; return b; }
+int variadic_sum(int count, ...) { return count; }
+__int128 wide_add(__int128 value) { return value + 1; }
+"#,
+    );
+    let native_dir = library.join("native/linux-x86_64");
+    std::fs::create_dir_all(&native_dir).unwrap();
+    let compiled = Command::new("cc")
+        .args(["-shared", "-fPIC", "-I"])
+        .arg(library.join("headers"))
+        .arg("-o")
+        .arg(native_dir.join("libffistructs.so"))
+        .arg(&c_source)
+        .output()
+        .expect("compile struct FFI library");
+    assert!(
+        compiled.status.success(),
+        "struct FFI fixture compile failed: {}",
+        stderr(&compiled)
+    );
+
+    let project = base.join("app");
+    write(
+        &project.join("morrow.toml"),
+        &format!(
+            "[package]\nname = \"FfiStructApp\"\nversion = \"0.1.0\"\nkind = \"application\"\n\n[dependencies]\nffistructs = {{ path = \"{}\" }}\n",
+            library.display().to_string().replace('\\', "/")
+        ),
+    );
+    write(
+        &project.join("src/main.morrow"),
+        r#"use ffistructs
+
+fn main() {
+    let v: Vec2 = make_v2(1.5, 2.25)
+    print(v.x)
+    print(v.y)
+    print(sum_v2(v))
+
+    let big: Big = make_big(5, 6.5, "hello")
+    print(big.a)
+    print(big.b)
+    print(big.tag.trim())
+    print(big.v.x)
+    print(big.v.y)
+    print(big.arr[0])
+    print(big.arr[2])
+    let extra: Vec2 = make_v2(2.0, 1.5)
+    let big2: Big = pass_big(big, extra)
+    print(big2.a)
+    print(big2.b)
+    print(big2.v.x)
+    print(big2.arr[0])
+    let big3: Big = make_big(11, 3.0, "world")
+    print(big_sum(big, big3, 100))
+
+    let mixed: Mixed = make_mixed(9, 0.5)
+    print(mixed.i)
+    print(mixed.f)
+    print(sum_mixed(mixed))
+    let pad: Pad = make_pad(7)
+    print(pad.i)
+    print(pad_sum(pad))
+
+    let tex: Texture2D = make_texture(42, 16, 9)
+    print(tex.id)
+    print(tex.width)
+    print(tex.height)
+    print(texture_area(tex))
+
+    let handle: Int = opaque_new(123)
+    print(opaque_get(handle))
+    opaque_free(handle)
+    print(opaque_get(0))
+
+    let points: List<Point> = [{ x: 1, y: 2 }, { x: 10, y: 20 }, { x: 100, y: 200 }]
+    print(sum_points(points, 3))
+    let list: PointList = make_point_list(3)
+    print(list.count)
+    print(sum_points(list.points, list.count))
+    let point: List<Point> = point_create(77, 88)
+    print(point_get_x(point))
+    point_free(point)
+}
+"#,
+    );
+    let trap = base.join("compiler-trap.sh");
+    write(
+        &trap,
+        format!(
+            "#!/bin/sh\nprintf invoked > '{}'\nexit 99\n",
+            base.join("COMPILER_INVOKED").display()
+        ),
+    );
+    make_executable(&trap);
+    let trap_text = trap.display().to_string();
+    let trap_path = format!("{}:/usr/bin:/bin", base.display());
+    let archives = default_archives(None);
+    let server = MockReleaseServer::start(&release_tag(), archives, MockOptions::default());
+    let built = base.join("FfiStructApp");
+    let build = morrow_with_env(
+        &project,
+        &home,
+        Some(&server),
+        &[
+            "build",
+            "--fused-vm",
+            "--target",
+            host_target().id,
+            "-o",
+            built.to_str().unwrap(),
+            "src/main.morrow",
+        ],
+        &[
+            ("CC", trap_text.as_str()),
+            ("MORROW_CC_X86_64_LINUX_GNU", trap_text.as_str()),
+            ("PATH", trap_path.as_str()),
+        ],
+    );
+    let text = ok(&build, "struct FFI VM-fused build");
+    assert!(text.contains("no native compiler was used"), "{text}");
+    assert!(!base.join("COMPILER_INVOKED").exists());
+
+    let bytes = std::fs::read(&built).unwrap();
+    let payload = morrow_bytecode::embedded_payload(&bytes).expect("embedded MPK payload");
+    let module = morrow_bytecode::decode(payload).expect("decode payload");
+    let manifest_asset = module
+        .assets
+        .iter()
+        .find(|asset| asset.name == "__morrow_native/manifest.json")
+        .expect("native manifest asset");
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest_asset.bytes).unwrap();
+    assert_eq!(manifest["version"], 2);
+    assert_eq!(manifest["target"], host_target().id);
+    assert!(manifest["functions"].as_array().unwrap().iter().any(|function| function["name"] == "make_texture"));
+    assert!(manifest["structs"].as_array().unwrap().iter().any(|structure| structure["name"] == "Big"));
+    let structs = manifest["structs"].as_array().unwrap();
+    let big = structs.iter().find(|structure| structure["name"] == "Big").unwrap();
+    assert_eq!(big["size"], 56);
+    let tex = structs.iter().find(|structure| structure["name"] == "Texture").unwrap();
+    assert_eq!(tex["size"], 20);
+    assert_eq!(tex["align"], 4);
+
+    let moved_dir = base.join("moved");
+    std::fs::create_dir_all(&moved_dir).unwrap();
+    let moved = moved_dir.join("FfiStructApp");
+    std::fs::copy(&built, &moved).unwrap();
+    std::fs::remove_dir_all(&project).unwrap();
+    let run = Command::new(&moved).output().expect("run moved FFI app");
+    assert!(run.status.success(), "stdout: {}\nstderr: {}", stdout(&run), stderr(&run));
+    let expected = "1.5\n2.25\n3.75\n5\n6.5\nhello\n5.0\n6.5\n7\n9\n7\n8.0\n6.0\n107\n142\n9\n0.5\n9.5\n14\n21\n42\n16\n9\n186\n123\n-1\n333\n3\n33\n77\n";
+    assert_eq!(stdout(&run), expected);
+
+    // Calling a function with an unsupported C ABI construct must fail with a
+    // precise diagnostic naming the function, not crash or silently guess.
+    let bad_project = base.join("bad-app");
+    write(
+        &bad_project.join("morrow.toml"),
+        &format!(
+            "[package]\nname = \"BadFfiApp\"\nversion = \"0.1.0\"\nkind = \"application\"\n\n[dependencies]\nffistructs = {{ path = \"{}\" }}\n",
+            library.display().to_string().replace('\\', "/")
+        ),
+    );
+    write(
+        &bad_project.join("src/main.morrow"),
+        "use ffistructs\n\nfn main() {\n    wide_add(1)\n}\n",
+    );
+    let bad_out = base.join("BadFfiApp");
+    let bad_build = morrow_with_env(
+        &bad_project,
+        &home,
+        Some(&server),
+        &[
+            "build",
+            "--fused-vm",
+            "--target",
+            host_target().id,
+            "-o",
+            bad_out.to_str().unwrap(),
+            "src/main.morrow",
+        ],
+        &[
+            ("CC", trap_text.as_str()),
+            ("MORROW_CC_X86_64_LINUX_GNU", trap_text.as_str()),
+            ("PATH", trap_path.as_str()),
+        ],
+    );
+    ok(&bad_build, "unsupported FFI VM-fused build");
+    let bad_run = Command::new(&bad_out).output().expect("run unsupported FFI app");
+    assert!(!bad_run.status.success(), "unsupported FFI call unexpectedly succeeded");
+    let bad_error = format!("{}{}", stdout(&bad_run), stderr(&bad_run));
+    assert!(bad_error.contains("wide_add"), "{bad_error}");
+    assert!(bad_error.contains("unsupported C"), "{bad_error}");
+    assert!(bad_error.contains("VM-fused C interop"), "{bad_error}");
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn vm_fused_windows_target_assembly_keeps_pe_payload_target_manifest_and_dll() {
+    let base = temp_dir("windows-asm");
+    let home = base.join("home");
+    let library = base.join("winlib");
+    write(
+        &library.join("morrow.toml"),
+        "[package]\nname = \"winlib\"\nversion = \"1.0.0\"\nkind = \"native-library\"\n",
+    );
+    write(
+        &library.join("headers/winlib.h"),
+        "#ifndef WINLIB_H\n#define WINLIB_H\ntypedef struct WinPair { int left; int right; } WinPair;\nWinPair win_pair(int left, int right);\nint win_value(void);\n#endif\n",
+    );
+    let windows_target = runtime::resolve_runtime_target("windows-x86_64").expect("windows target");
+    let dll_bytes = b"MZ-WINDOWS-X86_64-WINLIB-FIXTURE".to_vec();
+    write(
+        &library.join("native/windows-x86_64/winlib.dll"),
+        &dll_bytes,
+    );
+    let project = base.join("app");
+    write(
+        &project.join("morrow.toml"),
+        &format!(
+            "[package]\nname = \"WinApp\"\nversion = \"0.1.0\"\nkind = \"application\"\n\n[dependencies]\nwinlib = {{ path = \"{}\" }}\n",
+            library.display().to_string().replace('\\', "/")
+        ),
+    );
+    write(
+        &project.join("src/main.morrow"),
+        "use winlib\n\nfn main() {\n    let pair = win_pair(1, 2)\n    print(pair.left + pair.right)\n    print(win_value())\n}\n",
+    );
+
+    let mut archives = default_archives(None);
+    let mut win_runtime = fake_runtime_with_format(windows_target);
+    win_runtime.extend_from_slice(b"MORROW-VMFUSE-1\0");
+    archives.insert(
+        windows_target.archive.to_string(),
+        archive_for_target(windows_target, &win_runtime),
+    );
+    let server = MockReleaseServer::start(&release_tag(), archives, MockOptions::default());
+    let built = base.join("WinApp.exe");
+    let build = morrow(
+        &project,
+        &home,
+        Some(&server),
+        &[
+            "build",
+            "--fused-vm",
+            "--target",
+            "windows-x86_64",
+            "-o",
+            built.to_str().unwrap(),
+            "src/main.morrow",
+        ],
+    );
+    let text = ok(&build, "Windows VM-fused assembly");
+    assert!(text.contains("built VM-fused executable for windows-x86_64"), "{text}");
+    assert!(text.contains("no native compiler was used"), "{text}");
+    let bytes = std::fs::read(&built).unwrap();
+    assert!(
+        assert_target_executable_format(&bytes, windows_target),
+        "output is not a Windows x86_64 PE image"
+    );
+    let payload = morrow_bytecode::embedded_payload(&bytes).expect("embedded MPK payload");
+    let module = morrow_bytecode::decode(payload).expect("decode payload");
+    let manifest_asset = module
+        .assets
+        .iter()
+        .find(|asset| asset.name == "__morrow_native/manifest.json")
+        .expect("native manifest asset");
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest_asset.bytes).unwrap();
+    assert_eq!(manifest["version"], 2);
+    assert_eq!(manifest["target"], "windows-x86_64");
+    assert!(manifest["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|library| library == "__morrow_native/lib/winlib.dll"));
+    assert!(manifest["structs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|structure| structure["name"] == "WinPair" && structure["size"] == 8 && structure["align"] == 4));
+    let dll = module
+        .assets
+        .iter()
+        .find(|asset| asset.name == "__morrow_native/lib/winlib.dll")
+        .expect("embedded Windows DLL");
+    assert_eq!(dll.bytes, dll_bytes);
+
+    // On a real Windows host this runtime is the current host runtime and the
+    // same application executes; on other hosts only assembly is verified.
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[cfg(windows)]
+#[test]
+fn vm_fused_windows_runtime_starts_and_runs_a_pure_morrow_app() {
+    let base = temp_dir("windows-runtime");
+    let home = base.join("home");
+    let project = base.join("app");
+    write(
+        &project.join("morrow.toml"),
+        "[package]\nname = \"WinRuntime\"\nversion = \"0.1.0\"\nkind = \"application\"\n",
+    );
+    write(
+        &project.join("src/main.morrow"),
+        "fn main() {\n    print(\"windows runtime started\")\n}\n",
+    );
+    let archives = default_archives(None);
+    let server = MockReleaseServer::start(&release_tag(), archives, MockOptions::default());
+    let built = base.join("WinRuntime.exe");
+    let build = morrow(
+        &project,
+        &home,
+        Some(&server),
+        &[
+            "build",
+            "--fused-vm",
+            "--target",
+            host_target().id,
+            "-o",
+            built.to_str().unwrap(),
+            "src/main.morrow",
+        ],
+    );
+    let text = ok(&build, "Windows host VM-fused build");
+    assert!(text.contains("no native compiler was used"), "{text}");
+    let moved_dir = base.join("moved");
+    std::fs::create_dir_all(&moved_dir).unwrap();
+    let moved = moved_dir.join("WinRuntime.exe");
+    std::fs::copy(&built, &moved).unwrap();
+    std::fs::remove_dir_all(&project).unwrap();
+    let child_tmp = base.join("child-tmp");
+    std::fs::create_dir_all(&child_tmp).unwrap();
+    let run = Command::new(&moved)
+        .env("TMPDIR", &child_tmp)
+        .output()
+        .expect("run Windows VM-fused app");
+    assert!(run.status.success(), "stdout: {}\nstderr: {}", stdout(&run), stderr(&run));
+    assert_eq!(stdout(&run), "windows runtime started\n");
+    let leftovers: Vec<_> = std::fs::read_dir(&child_tmp).unwrap().flatten().collect();
+    assert!(leftovers.is_empty(), "temporary extraction dir was not cleaned: {leftovers:?}");
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn vm_fused_assets_directory_preserves_relative_paths_after_moving_executable() {
+    let base = temp_dir("assets-relative");
+    let home = base.join("home");
+    let project = base.join("app");
+    write(
+        &project.join("morrow.toml"),
+        "[package]\nname = \"AssetApp\"\nversion = \"0.1.0\"\nkind = \"application\"\n",
+    );
+    write(&project.join("assets/note.txt"), "relative asset works\n");
+    write(
+        &project.join("src/main.morrow"),
+        "fn main(assets: Assets) throws IOError {\n    let text = assets.readText(\"assets/note.txt\")?\n    print(text.trim())\n}\n",
+    );
+    let archives = default_archives(None);
+    let server = MockReleaseServer::start(&release_tag(), archives, MockOptions::default());
+    let built = base.join("AssetApp");
+    let build = morrow(
+        &project,
+        &home,
+        Some(&server),
+        &[
+            "build",
+            "--fused-vm",
+            "--target",
+            host_target().id,
+            "--assets",
+            "assets/",
+            "-o",
+            built.to_str().unwrap(),
+            "src/main.morrow",
+        ],
+    );
+    let text = ok(&build, "relative assets VM-fused build");
+    assert!(text.contains("no native compiler was used"), "{text}");
+    let bytes = std::fs::read(&built).unwrap();
+    let payload = morrow_bytecode::embedded_payload(&bytes).expect("embedded MPK payload");
+    let module = morrow_bytecode::decode(payload).expect("decode payload");
+    assert!(
+        module.assets.iter().any(|asset| asset.name == "assets/note.txt"),
+        "asset names: {:?}",
+        module.assets.iter().map(|asset| &asset.name).collect::<Vec<_>>()
+    );
+
+    let moved_dir = base.join("moved");
+    std::fs::create_dir_all(&moved_dir).unwrap();
+    let moved = moved_dir.join("AssetApp");
+    std::fs::copy(&built, &moved).unwrap();
+    std::fs::remove_dir_all(&project).unwrap();
+    let child_tmp = base.join("child-tmp");
+    std::fs::create_dir_all(&child_tmp).unwrap();
+    let run = Command::new(&moved)
+        .env("TMPDIR", &child_tmp)
+        .output()
+        .expect("run moved asset app");
+    assert!(run.status.success(), "stdout: {}\nstderr: {}", stdout(&run), stderr(&run));
+    assert_eq!(stdout(&run), "relative asset works\n");
+    let leftovers: Vec<_> = std::fs::read_dir(&child_tmp).unwrap().flatten().collect();
+    assert!(leftovers.is_empty(), "temporary extraction dir was not cleaned: {leftovers:?}");
     let _ = std::fs::remove_dir_all(base);
 }

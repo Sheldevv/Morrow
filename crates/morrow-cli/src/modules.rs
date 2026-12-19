@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use morrow_interpreter::ffi::{FfiFunction, FfiType};
 use morrow_interpreter::RuntimeModule;
 use morrow_package::{
-    c_abi_functions, cache_stem, import_name, surface_from_directory, surface_from_package,
+    c_abi_descriptor, cache_stem, import_name, surface_from_directory, surface_from_package,
     CAbiType, DependencySpec, PackageId, PackageManifest, PackageReader, PackageSurface,
     ProjectType,
 };
@@ -149,7 +149,7 @@ impl LoadedModules {
     pub fn vm_fused_native_for_target(
         &self,
         target_id: &str,
-    ) -> Result<Option<(Vec<(String, Vec<u8>)>, Vec<FfiFunction>)>, String> {
+    ) -> Result<Option<(Vec<(String, Vec<u8>)>, Vec<FfiFunction>, Vec<morrow_interpreter::ffi::FfiStruct>)>, String> {
         let platform_dirs = runtime_platform_dirs(target_id).ok_or_else(|| {
             format!("`{target_id}` has no MorrowVM runtime target mapping for packaged C libraries")
         })?;
@@ -168,6 +168,7 @@ impl LoadedModules {
         };
         let mut libraries: Vec<(String, Vec<u8>)> = Vec::new();
         let mut functions: BTreeMap<String, FfiFunction> = BTreeMap::new();
+        let mut structs: BTreeMap<String, morrow_interpreter::ffi::FfiStruct> = BTreeMap::new();
         for dep in dependencies {
             let name = dep
                 .names
@@ -225,7 +226,26 @@ impl LoadedModules {
                         .collect()
                 })
                 .unwrap_or_default();
-            for function in c_abi_functions(&headers, platform) {
+            let descriptor = c_abi_descriptor(&headers, platform);
+            for structure in descriptor.structs {
+                structs
+                    .entry(structure.name.clone())
+                    .or_insert_with(|| morrow_interpreter::ffi::FfiStruct {
+                        name: structure.name,
+                        size: structure.size,
+                        align: structure.align,
+                        fields: structure
+                            .fields
+                            .iter()
+                            .map(|field| morrow_interpreter::ffi::FfiField {
+                                name: field.name.clone(),
+                                offset: field.offset,
+                                ty: map_c_abi_type(&field.ty),
+                            })
+                            .collect(),
+                    });
+            }
+            for function in descriptor.functions {
                 functions
                     .entry(function.name.clone())
                     .or_insert(FfiFunction {
@@ -235,7 +255,11 @@ impl LoadedModules {
                     });
             }
         }
-        Ok(Some((libraries, functions.into_values().collect())))
+        Ok(Some((
+            libraries,
+            functions.into_values().collect(),
+            structs.into_values().collect(),
+        )))
     }
 
     /// Imported modules in the form the bytecode image embeds.
@@ -303,6 +327,12 @@ fn map_c_abi_type(ty: &CAbiType) -> FfiType {
         CAbiType::IntList(bits, _) if *bits <= 32 => FfiType::IntList32,
         CAbiType::IntList(_, _) => FfiType::IntList64,
         CAbiType::Pointer => FfiType::Pointer,
+        CAbiType::Struct(name) => FfiType::Struct { name: name.clone() },
+        CAbiType::StructPointer(name) => FfiType::StructPointer { name: name.clone() },
+        CAbiType::Array(element, length) => FfiType::Array {
+            element: Box::new(map_c_abi_type(element)),
+            length: *length,
+        },
         CAbiType::Unsupported => FfiType::Unsupported,
     }
 }

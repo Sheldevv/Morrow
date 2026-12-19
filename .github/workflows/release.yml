@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and update (for example v0.6.1)"
+        description: "Release tag to build and update (for example v0.6.2)"
         required: true
         type: string
 
@@ -311,7 +311,7 @@ jobs:
           (work / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
           PY
           export MORROW_HOME="$work/home" MORROW_RUNTIME_TAG="$TAG" MORROW_RUNTIME_METADATA="$work/metadata.json"
-          # First build downloads and caches the real prebuilt v0.6.1 runtime.
+          # First build downloads and caches the real prebuilt v0.6.2 runtime.
           "$bin/morrow" build --fused-vm --target linux-x86_64 "$work/app/src/main.morrow" -o "$work/run/pure-app" > "$work/pure-build.txt"
           grep -q "prebuilt MorrowVM runtime + embedded MPK payload" "$work/pure-build.txt"
           grep -q "no native compiler was used" "$work/pure-build.txt"

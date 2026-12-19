@@ -93,7 +93,7 @@ a temporary folder, runs it and removes the folder.
 | `--release` | same as `-O2` |
 | `-O0 -O1 -O2 -O3 -Os -Oz` | optimisation level (default `-O0`) |
 | `--target NAME` | native target from `morrow target list`; with `--fused` or `--fused-vm`, repeatable MorrowVM target (`linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64`, `windows-x86_64`, or `all`; `--fused` also accepts legacy `host`) |
-| `--runtime-tag TAG` | MorrowVM release tag to download (default `v0.6.1`; env `MORROW_RUNTIME_TAG`) |
+| `--runtime-tag TAG` | MorrowVM release tag to download (default `v0.6.2`; env `MORROW_RUNTIME_TAG`) |
 | `--offline` | build with cached MorrowVM runtimes only; never use the network |
 | `--no-download` | do not download missing MorrowVM runtimes |
 | `--toolchain NAME[@VERSION]` | use an installed toolchain for this build or run |
@@ -148,7 +148,7 @@ Supported runtime targets:
 removed. `--target host` without other targets keeps the legacy host-compiler
 fusion path. Runtime assets must be fused-capable (v0.6.0 or newer, containing
 `MORROW-FUSE-IDLE`); archives without the marker are rejected. `--fused-vm`
-additionally requires the v0.6.1 `MORROW-VMFUSE-1` runtime marker.
+additionally requires the v0.6.2 `MORROW-VMFUSE-1` runtime marker.
 
 ### Output layout and naming
 
@@ -165,7 +165,7 @@ additionally requires the v0.6.1 `MORROW-VMFUSE-1` runtime marker.
 
 ### Runtime download, checksums and cache
 
-The default release tag is `v<compiler version>` (for this release `v0.6.1`).
+The default release tag is `v<compiler version>` (for this release `v0.6.2`).
 `--runtime-tag TAG` or `MORROW_RUNTIME_TAG` selects another tag. The compiler
 reads GitHub release metadata at
 `<MORROW_RELEASE_API_BASE>/repos/Sheldevv/Morrow/releases/tags/<tag>` (default
@@ -258,7 +258,7 @@ morrow build --fused-vm --target all src/main.morrow -o dist
 
 # Offline rebuild from cached runtimes, or a specific compatible release.
 morrow build --fused-vm --offline --target linux-x86_64 src/main.morrow
-morrow build --fused-vm --runtime-tag v0.6.1 --target linux-x86_64 src/main.morrow
+morrow build --fused-vm --runtime-tag v0.6.2 --target linux-x86_64 src/main.morrow
 ```
 
 - Targets are the same five runtime targets as `--fused --target`; `--target
@@ -267,16 +267,18 @@ morrow build --fused-vm --runtime-tag v0.6.1 --target linux-x86_64 src/main.morr
   command does not claim a target was run; only the host artifact is executed
   by tests where the host matches.
 - Runtime compatibility: the runtime must contain both `MORROW-FUSE-IDLE`
-  (v0.6.0+) and `MORROW-VMFUSE-1` (v0.6.1+). Older or mismatched runtimes fail
-  with an error naming the missing marker and suggesting a v0.6.1 runtime or a
+  (v0.6.0+) and `MORROW-VMFUSE-1` (v0.6.2+). Older or mismatched runtimes fail
+  with an error naming the missing marker and suggesting a v0.6.2 runtime or a
   compatible `--runtime-tag`. The embedded payload is the same versioned MPK
   bytecode image (format 1.1) with the standard footer; the runtime validates
   it before execution and rejects incompatible images.
 - Assets use `--asset`/`--assets`; they are embedded in the MPK and extracted
-  by the runtime to a private temporary directory. Relative asset paths passed
-  to C functions are resolved to those extracted copies, and the temporary
-  directory is removed on exit. The executable works after the source project
-  is moved or deleted.
+  by the runtime to a private temporary directory. Asset names preserve their
+  relative path from the build directory (so `--assets assets/` embeds
+  `assets/bird.png`, matching native builds). Relative asset paths passed to C
+  functions are resolved to those extracted copies, including trailing-suffix
+  fallback for older packs; the temporary directory is removed on exit. The
+  executable works after the source project is moved or deleted.
 - C libraries: each dependency must provide a loadable shared library for the
   target under `native/<platform>/` (Linux arch, macOS arch, Windows
   `-mingw` then native). The compiler embeds the library under
@@ -288,14 +290,37 @@ morrow build --fused-vm --runtime-tag v0.6.1 --target linux-x86_64 src/main.morr
   the packaged shared library itself needs must exist on the target machine.
 - Runtime FFI: the VM loads the embedded libraries with `dlopen` /
   `LoadLibrary`, resolves exported symbols and calls them with target ABI
-  conventions (x86_64 SysV, Windows x64, AArch64). Supported C types include
+  conventions (x86_64 System V, Windows x64, AArch64). The embedded version 2
+  manifest records the target and each C struct's resolved size, alignment,
+  field offsets and field types from the target's headers, so `Texture2D`,
+  `Rectangle`, `Vector2`, `Color`, `Font` and other structs work without
+  assuming identical layouts across platforms. Supported C types include
   integer widths and signedness, `float`/`double`, `_Bool`, `char`,
-  `char *`/`const char *`, `char **`, integer arrays/pointers, `void *` and
-  string returns. Structs by value, callbacks/function pointers, variadic
-  functions, non-`char` pointer returns, mutable array write-back and
-  ownership transfer are not supported and report a clear error when called.
-  Bytecode builds and standalone `morrow vm` of an MPK without the runtime
-  native payload still refuse C bindings; there is no silent native fallback.
+  `char *`/`const char *` strings, `char **` text lists, integer arrays and
+  pointers, `void *` opaque handles, structs passed and returned by value
+  (including nested structs, fixed arrays, char arrays and typedef aliases),
+  struct pointer arguments (single structs, lists/arrays of structs or `Int`
+  handles), struct pointer/opaque pointer returns as `Int` handles, enum values
+  as 32-bit integers and string/path returns. Struct fields are readable from
+  returned values and through imported aliases, including nested fields.
+  x86_64 System V classifies structs into INTEGER/SSE/MEMORY, uses a hidden
+  `sret` pointer in `rdi` and 8-byte stack slots; Windows x64 uses positional
+  register slots, passes 1/2/4/8-byte aggregates by value and larger ones by
+  pointer with `sret` in `rcx`; AArch64 passes HFAs in `v0`-`v3`, aggregates up
+  to 16 bytes in `x` registers and larger ones by reference with `sret` in
+  `x8`. Calls with unions, bitfields, complex numbers, unresolved layouts,
+  function pointers/callbacks or variadic parameters report an explicit error
+  naming the function or argument; mutable array write-back and ownership
+  transfer are not supported. Bytecode builds and standalone `morrow vm` of an
+  MPK without the runtime native payload still refuse C bindings; there is no
+  silent native fallback.
+- Windows x64 runtime fix and verification: v0.6.2 runtimes use the Windows
+  positional argument registers/stack and hidden return pointer; the old Win64
+  stub used SysV registers and crashed on the first FFI call. Use a v0.6.2
+  runtime built with this fix. Linux x86_64 and Windows x86_64 under Wine were
+  executed with the raylib example described in
+  [docs/libraries.md](libraries.md#vm-fused-c-libraries---fused-vm); macOS and
+  AArch64 artifacts are assembled but not executed in this environment.
 - Output layout matches fused builds: `dist/<target>/<app>[.exe]` by default,
   `-o FILE` for one target, `-o DIR` for multiple; a failed target does not
   stop the others and the command exits 1 if any target failed.

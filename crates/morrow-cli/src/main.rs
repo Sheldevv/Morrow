@@ -193,7 +193,7 @@ fn print_help() {
                                MorrowVM target\n\
                                (linux-x86_64, linux-aarch64, macos-x86_64,\n\
                                macos-aarch64, windows-x86_64, or all)\n\
-           --runtime-tag TAG   MorrowVM release tag to download (default v0.6.1)\n\
+           --runtime-tag TAG   MorrowVM release tag to download (default v0.6.2)\n\
            --offline           use only cached MorrowVM runtimes\n\
            --no-download       never download missing MorrowVM runtimes\n\
            --toolchain NAME    build or run with an installed toolchain\n\
@@ -1002,7 +1002,7 @@ fn command_build(arguments: &[String]) -> ExitCode {
             "--runtime-tag" => {
                 index += 1;
                 let Some(value) = arguments.get(index) else {
-                    return usage("morrow build: --runtime-tag needs a release tag such as v0.6.1");
+                    return usage("morrow build: --runtime-tag needs a release tag such as v0.6.2");
                 };
                 runtime_tag = Some(value.clone());
             }
@@ -1344,7 +1344,11 @@ fn command_build(arguments: &[String]) -> ExitCode {
         for target in &selected {
             let output_path = fused_target_output_path(&output, target, multiple, &app_name);
             let result = (|| -> Result<(usize, usize, Option<usize>), String> {
-                let mut assets = collect_assets(&asset_files, &asset_directories)?;
+                let mut assets: Vec<morrow_bytecode::Asset> =
+                    collect_native_assets(&asset_files, &asset_directories)?
+                        .into_iter()
+                        .map(|(name, bytes)| morrow_bytecode::Asset { name, bytes })
+                        .collect();
                 let mut bundled_libraries = None;
                 if uses_native_library {
                     let native = loaded_modules
@@ -1355,7 +1359,7 @@ fn command_build(arguments: &[String]) -> ExitCode {
                                 target.id
                             )
                         })?;
-                    let (libraries, functions) = native;
+                    let (libraries, functions, structs) = native;
                     if libraries.is_empty() {
                         return Err(format!(
                             "packaged C libraries provided no loadable shared library for target `{}`",
@@ -1364,8 +1368,10 @@ fn command_build(arguments: &[String]) -> ExitCode {
                     }
                     let mut manifest = morrow_interpreter::ffi::FfiManifest {
                         version: morrow_interpreter::ffi::FFI_MANIFEST_VERSION,
+                        target: target.id.to_string(),
                         libraries: Vec::new(),
                         functions,
+                        structs,
                     };
                     for (file, bytes) in libraries {
                         let asset_name =
