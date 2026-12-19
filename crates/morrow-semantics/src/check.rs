@@ -248,6 +248,10 @@ struct Checker<'a> {
     /// Roots of collections under an active `for mut`: writing the collection
     /// itself would invalidate the iteration.
     iter_roots: Vec<String>,
+    /// Scope depth at the entry of each enclosing closure. Bindings declared
+    /// below that depth belong to the closure; outer bindings are captured by
+    /// value and are read-only inside it.
+    closure_boundaries: Vec<usize>,
     /// Effective leniency for the scope being checked.
     leniency: LeniencyConfig,
 }
@@ -306,6 +310,7 @@ impl<'a> Checker<'a> {
             labels: Vec::new(),
             caught: 0,
             iter_roots: Vec::new(),
+            closure_boundaries: Vec::new(),
             leniency: LeniencyConfig::default(),
         }
     }
@@ -2587,6 +2592,21 @@ impl<'a> Checker<'a> {
                             place.span,
                         );
                     }
+                    if let Some(boundary) = self.closure_boundaries.last().copied() {
+                        let declared = self
+                            .scopes
+                            .iter()
+                            .rposition(|scope| scope.contains_key(root));
+                        if declared.is_some_and(|depth| depth < boundary) {
+                            self.error(
+                                "M020",
+                                format!(
+                                    "cannot assign to captured variable `{root}`; closure capture is read-only"
+                                ),
+                                place.span,
+                            );
+                        }
+                    }
                 }
                 let place_ty = self.check_place(place);
                 let value_ty = self.check_expr(value, Some(&place_ty));
@@ -2845,6 +2865,14 @@ impl<'a> Checker<'a> {
                     return self.check_module_value_path(index, &rest, expr.span);
                 }
                 let base_ty = self.check_expr(base, None);
+                if matches!(base_ty, Ty::Json) {
+                    self.error(
+                        "T020",
+                        "a `Json` value is read-only; convert or decode it into a typed record or `Map` before assigning through a field",
+                        expr.span,
+                    );
+                    return Ty::Unknown;
+                }
                 self.field_type(&base_ty, name, expr.span)
             }
             ExprKind::Index { base, index } => {
@@ -2859,7 +2887,14 @@ impl<'a> Checker<'a> {
                         self.expect(&index_ty, &key, index.span);
                         *value
                     }
-                    Ty::Json => Ty::option(Ty::Json),
+                    Ty::Json => {
+                        self.error(
+                            "T020",
+                            "a `Json` value is read-only; convert or decode it into a typed record or `Map` before assigning through an index",
+                            expr.span,
+                        );
+                        Ty::Unknown
+                    }
                     other => {
                         self.error("T030", format!("`{other}` cannot be indexed"), expr.span);
                         Ty::Unknown
@@ -3908,6 +3943,7 @@ impl<'a> Checker<'a> {
                     _ => None,
                 };
                 let mut param_types = Vec::new();
+                self.closure_boundaries.push(self.scopes.len());
                 self.push_scope();
                 for (index, param) in params.iter().enumerate() {
                     let annotated = !matches!(
@@ -3944,6 +3980,7 @@ impl<'a> Checker<'a> {
                     ret_ty
                 };
                 self.pop_scope();
+                self.closure_boundaries.pop();
                 // A closure has no `throws` clause, so its error set is empty.
                 Ty::Function(param_types, Box::new(final_ret), BTreeSet::new())
             }
@@ -6992,6 +7029,33 @@ mod tests {
             "{:?}",
             result.diagnostics
         );
+    }
+
+    #[test]
+    fn rejects_assignment_to_a_captured_closure_variable() {
+        let result =
+            check_source("fn main() {\n    var x = 1\n    let f = || { x += 2 }\n    f()\n}\n");
+        assert!(has_error(&result, "M020"), "{:?}", result.diagnostics);
+        let local = check_source(
+            "fn main() {\n    let f = || {\n        var x = 1\n        x += 2\n    }\n    f()\n}\n",
+        );
+        assert!(
+            !local.diagnostics.iter().any(|d| d.is_error()),
+            "{:?}",
+            local.diagnostics
+        );
+    }
+
+    #[test]
+    fn rejects_assignment_through_json_index_or_field() {
+        let index = check_source(
+            "fn main() throws JsonError {\n    var j = Json.parse(\"{}\")?\n    j[\"a\"] = Json.Null\n}\n",
+        );
+        assert!(has_error(&index, "T020"), "{:?}", index.diagnostics);
+        let field = check_source(
+            "fn main() throws JsonError {\n    var j = Json.parse(\"{}\")?\n    j.a = Json.Null\n}\n",
+        );
+        assert!(has_error(&field, "T020"), "{:?}", field.diagnostics);
     }
 
     #[test]

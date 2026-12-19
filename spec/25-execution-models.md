@@ -101,6 +101,15 @@ features (records, enums, closures, JSON, errors) run in the VM on day one.
 A future fixed-width lowering will keep this container and version policy. It
 must be verified before execution and must pass the same conformance suite.
 
+**X-7a.** Assignment semantics are shared across the interpreter, temporary
+bytecode, standalone `.mbc`/`.mpk`, `--fused` and `--fused-vm` execution:
+mutable locals, top-level/module globals, struct and nested fields, list/array
+indexes, `Text` and `Int` map keys, `mut` parameter and `for mut` writebacks,
+and compound assignments must behave identically. The target place is resolved
+before the right-hand side, and index expressions run once. Invalid targets
+are rejected during checking instead of panicking at runtime (`T020` for `Json`
+field/index assignment, `M020` for assignment to a read-only closure capture).
+
 ## 25.4 The Morrow VM
 
 `morrow vm IMAGE|PACKAGE [ARGS...]` loads, validates and executes an image. A

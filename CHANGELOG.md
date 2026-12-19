@@ -4,6 +4,21 @@
 
 ### Fixed
 
+- **Consistent assignment semantics across VM models**: fixed the VM-fused
+  runtime panic `assignment target is not a place` for valid source assignments.
+  The shared evaluator now initializes and updates top-level and module globals,
+  assigns through struct and nested fields, list/array indexes, `Text` and `Int`
+  map keys, `mut` parameters and `for mut` writebacks, and compound assignments;
+  it resolves the target place before evaluating the right-hand side so index
+  expressions run once and left-to-right. Project-loaded main files keep their
+  top-level origin, so globals and mutable parameters write back correctly in
+  `morrow.toml` projects. Invalid targets are rejected during checking instead
+  of panicking at runtime: assigning through a `Json` field or index reports
+  `T020`, and assigning to a captured closure variable reports `M020` (closure
+  capture is read-only). Tests cover interpreter, temporary bytecode, standalone
+  `.mbc`/`.mpk`, `--fused`, `--fused-vm` and the native supported subset; the
+  FlappyBird VM-fused executable completes on Linux x86_64 and Windows x86_64
+  under Wine.
 - **Release separation for the VM-fused runtime fixes**: v0.6.1 release assets
   were built before the expanded VM-fused C FFI and Windows x64 trampoline fix,
   so a v0.6.1 CLI still downloaded the old runtimes. v0.6.2 is the release with

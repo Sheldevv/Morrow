@@ -777,3 +777,127 @@ fn main() {
         "hello\na-b-c\n\n2\n2\nalpha.txt\nbeta.txt\n0\n0\ndrop1.txt\n2\n2\none\nfiles=0 lines=0\n"
     );
 }
+
+#[test]
+fn assignment_forms_match_across_vm_models_and_native_supported_subset() {
+    let source = r#"type Point = { x: Int, y: Int }
+var total: Int = 1
+var tally: Int = 5
+var numbers: List<Int> = [1, 2]
+var calls: Int = 0
+
+fn bump(p: mut Int) {
+    p += 1
+}
+fn next() -> Int {
+    calls += 1
+    return calls
+}
+
+class Box(value: Int) {
+    pub fn add(self: mut Box, n: Int) {
+        self.value += n
+    }
+}
+
+fn main() {
+    total = 7
+    tally += 3
+    numbers[1] += 5
+    bump(numbers[0])
+    var p = Point { x: 1, y: 2 }
+    p.x += 3
+    p.y = next()
+    var b = Box(1)
+    b.add(4)
+    var m: Map<Text, Int> = map { "a": 1 }
+    m["a"] += 2
+    m["b"] = 4
+    var mi: Map<Int, Text> = Map.new()
+    mi[1] = "one"
+    var xs = [1, 2]
+    xs[0] = next()
+    var ys = [1, 2]
+    ys[0] += next()
+    for mut n in numbers {
+        n += 10
+    }
+    print("{total} {tally} {numbers} {p.x} {p.y} {b.value} {m[\"a\"] ?? 0} {m[\"b\"] ?? 0} {mi[1] ?? \"?\"} {xs} {ys} {calls}")
+}
+"#;
+    let expected = "7 8 [12, 17] 4 1 5 3 4 one [2, 2] [4, 2] 3\n";
+    let (root, file) = source_file("assignments-cross-model", source);
+    let temp = file.to_str().unwrap();
+
+    assert_eq!(ok(&morrow(&root, &["run", temp])), expected);
+    assert_eq!(ok(&morrow(&root, &["run", "--bytecode", temp])), expected);
+
+    let image = root.join("assignments.mbc");
+    ok(&morrow(
+        &root,
+        &["build", "--bytecode", temp, "-o", image.to_str().unwrap()],
+    ));
+    assert_eq!(
+        ok(&morrow(&root, &["vm", image.to_str().unwrap()])),
+        expected
+    );
+
+    let project = temp_root("assignments-package");
+    write(
+        &project.join("morrow.toml"),
+        "[package]\nname = \"Assignments\"\nversion = \"0.1.0\"\nkind = \"application\"\n",
+    );
+    write(&project.join("src/main.morrow"), source);
+    let archive = project.join("assignments.mpk");
+    ok(&morrow(
+        &project,
+        &["package", ".", "--out", archive.to_str().unwrap()],
+    ));
+    assert_eq!(
+        ok(&morrow(&project, &["vm", archive.to_str().unwrap()])),
+        expected
+    );
+
+    let fused = root.join("assignments-fused");
+    ok(&morrow(
+        &root,
+        &["build", "--fused", temp, "-o", fused.to_str().unwrap()],
+    ));
+    let fused_run = Command::new(&fused).output().expect("run fused executable");
+    assert_eq!(ok(&fused_run), expected);
+
+    let native_source = r#"type Point = { x: Int, y: Int }
+var total: Int = 1
+fn main() {
+    total = 7
+    total += 2
+    var p = Point { x: 1, y: 2 }
+    p.x = 9
+    p.y += 3
+    print("{total} {p.x} {p.y}")
+}
+"#;
+    let (native_root, native_file) = source_file("assignments-native", native_source);
+    let native_expected = "9 9 5\n";
+    assert_eq!(
+        ok(&morrow(
+            &native_root,
+            &["run", native_file.to_str().unwrap()]
+        )),
+        native_expected
+    );
+    let native = native_root.join("assignments-native");
+    ok(&morrow(
+        &native_root,
+        &[
+            "build",
+            native_file.to_str().unwrap(),
+            "-o",
+            native.to_str().unwrap(),
+        ],
+    ));
+    let native_run = Command::new(&native)
+        .output()
+        .expect("run native executable");
+    assert_eq!(ok(&native_run), native_expected);
+}

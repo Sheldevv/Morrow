@@ -698,11 +698,8 @@ for i in 0..=10 { ... }
 let double = |x: Int| x * 2
 let add = |a: Int, b: Int| -> Int { a + b }
 let makeCounter = || {
-    var n = 0
-    move || {           // capture `n` by move
-        n += 1
-        n
-    }
+    let n = 0
+    move || n + 1      // capture `n` by move; capture is read-only
 }
 let counter = makeCounter()
 

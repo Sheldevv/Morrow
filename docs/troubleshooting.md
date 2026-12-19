@@ -175,6 +175,19 @@ needs a prebuilt shared library for the requested target in each dependency's
   Pure-Morrow Windows fused executables may still run on the old runtime because
   they never enter the FFI trampoline.
 
+## A VM program panics with `assignment target is not a place`
+
+An older v0.6.2 runtime accepted valid assignments during checking but the
+shared evaluator did not resolve them at runtime. The updated v0.6.2 runtime
+handles mutable locals, top-level/module globals, struct and nested fields,
+list/array indexes, `Text` and `Int` map keys, `mut` parameter/`for mut`
+writebacks and compound assignments with the same semantics as `morrow run`.
+Delete the cached runtime (`morrow clean`) and rebuild with `--fused-vm` so the
+updated runtime is downloaded. Genuinely invalid targets are now rejected
+during checking: assigning through a `Json` field or index reports `T020`, and
+assigning to a captured closure variable reports `M020` because closure
+capture is read-only.
+
 ## A VM-fused Windows executable fails under Wine
 
 Check the Wine prefix's system DLL dependencies first (for example a missing

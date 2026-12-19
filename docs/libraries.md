@@ -229,9 +229,12 @@ argument.
 The Windows x64 runtime stub was fixed in v0.6.2: it previously consumed SysV
 argument registers (`rdi`/`rsi`/...), misread the FFI scratch pointer as a stack
 argument count and crashed before raylib initialized. It now uses the Windows
-x64 positional registers and stack slots with `sret` in `rcx`. The
-`raylib-flappybird` example is verified on Linux x86_64 and Windows x86_64
-through Wine; macOS and AArch64 execution is not verified locally.
+x64 positional registers and stack slots with `sret` in `rcx`. The v0.6.2
+runtimes also include the VM assignment-target fix, so globals, nested fields,
+indexes, map keys, `mut` writebacks and compound assignments run with the same
+semantics as the interpreter. The `raylib-flappybird` example is verified on
+Linux x86_64 and Windows x86_64 through Wine; macOS and AArch64 execution is
+not verified locally.
 
 Each target needs a prebuilt shared library. A static-only package fails with
 `packaged C library NAME has no prebuilt shared library for target TARGET`, and

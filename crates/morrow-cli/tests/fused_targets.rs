@@ -3450,6 +3450,108 @@ fn vm_fused_windows_runtime_starts_and_runs_a_pure_morrow_app() {
 }
 
 #[test]
+fn vm_fused_assignment_forms_match_the_interpreter() {
+    let base = temp_dir("assignments");
+    let home = base.join("home");
+    let project = base.join("app");
+    write(
+        &project.join("morrow.toml"),
+        "[package]\nname = \"AssignApp\"\nversion = \"0.1.0\"\nkind = \"application\"\n",
+    );
+    let source = r#"type Point = { x: Int, y: Int }
+type Counter = { value: Int, items: List<Int>, child: Point }
+var total: Int = 1
+var tally: Int = 5
+var numbers: List<Int> = [1, 2]
+var calls: Int = 0
+
+fn bump(p: mut Int) {
+    p += 1
+}
+fn next() -> Int {
+    calls += 1
+    return calls
+}
+
+fn main() {
+    total = 7
+    print("global {total}")
+    tally += 3
+    print("compound global {tally}")
+    numbers[1] += 5
+    print("list {numbers}")
+    bump(numbers[0])
+    print("mut list {numbers}")
+    var c = Counter { value: 1, items: [2, 3], child: Point { x: 4, y: 5 } }
+    c.child.x = 9
+    c.child.y += 2
+    c.items[0] = 8
+    c.items[1] += 4
+    bump(c.child.x)
+    print("nested {c.child.x} {c.child.y} items {c.items}")
+    var m: Map<Text, Int> = map { "a": 1 }
+    m["a"] += 2
+    m["b"] = 4
+    print("map {m[\"a\"] ?? 0} {m[\"b\"] ?? 0}")
+    var mi: Map<Int, Text> = Map.new()
+    mi[1] = "one"
+    mi[2] = mi[1] ?? "?"
+    print("imap {mi[1] ?? \"?\"} {mi[2] ?? \"?\"}")
+    var xs = [1, 2]
+    xs[0] = next()
+    print("xs {xs} calls {calls}")
+    var ys = [1, 2]
+    ys[0] += next()
+    print("ys {ys} calls {calls}")
+}
+"#;
+    write(&project.join("src/main.morrow"), source);
+    let expected = concat!(
+        "global 7\ncompound global 8\nlist [1, 7]\nmut list [2, 7]\n",
+        "nested 10 7 items [8, 7]\nmap 3 4\nimap one one\n",
+        "xs [1, 2] calls 1\nys [3, 2] calls 2\n"
+    );
+    let interpreted = morrow(&project, &home, None, &["run", "src/main.morrow"]);
+    assert_eq!(ok(&interpreted, "interpreter assignment run"), expected);
+
+    let archives = default_archives(None);
+    let server = MockReleaseServer::start(&release_tag(), archives, MockOptions::default());
+    let built = base.join("AssignApp");
+    let build = morrow(
+        &project,
+        &home,
+        Some(&server),
+        &[
+            "build",
+            "--fused-vm",
+            "--target",
+            host_target().id,
+            "-o",
+            built.to_str().unwrap(),
+            "src/main.morrow",
+        ],
+    );
+    ok(&build, "assignment VM-fused build");
+
+    let moved_dir = base.join("moved");
+    std::fs::create_dir_all(&moved_dir).unwrap();
+    let moved = moved_dir.join("AssignApp");
+    std::fs::copy(&built, &moved).unwrap();
+    std::fs::remove_dir_all(&project).unwrap();
+    let run = Command::new(&moved)
+        .output()
+        .expect("run moved assignment app");
+    assert!(
+        run.status.success(),
+        "stdout: {}\nstderr: {}",
+        stdout(&run),
+        stderr(&run)
+    );
+    assert_eq!(stdout(&run), expected);
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
 fn vm_fused_assets_directory_preserves_relative_paths_after_moving_executable() {
     let base = temp_dir("assets-relative");
     let home = base.join("home");

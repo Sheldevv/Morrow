@@ -97,7 +97,7 @@ struct ClosureValue {
 #[derive(Clone, Debug)]
 enum Accessor {
     Field(String),
-    Index(usize),
+    Index(i64),
     /// A map key, used by `m[key] = value`.
     Key(Value),
 }
@@ -179,6 +179,8 @@ struct Interpreter<'a> {
     structs: HashMap<String, StructDecl>,
     enums: HashMap<String, EnumDecl>,
     consts: HashMap<String, Expr>,
+    globals: HashMap<(Option<usize>, String), Value>,
+    global_decls: Vec<(Option<usize>, GlobalVarDecl)>,
     modules: Vec<RuntimeModule>,
     active_module: Option<usize>,
     function_modules: HashMap<String, usize>,
@@ -409,7 +411,9 @@ pub fn run_tests_with_modules(
             false,
         );
         let write_backs = vec![None; function.params.len()];
-        let result = interpreter.call_decl(function, Vec::new(), write_backs);
+        let result = interpreter
+            .initialize_globals()
+            .and_then(|_| interpreter.call_decl(function, Vec::new(), write_backs));
         let (passed, message) = match result {
             Ok(_) => (true, None),
             Err(signal) => (false, Some(interpreter.signal_message(&signal))),
@@ -482,6 +486,7 @@ impl<'a> Interpreter<'a> {
         let mut structs = HashMap::new();
         let mut enums = HashMap::new();
         let mut consts = HashMap::new();
+        let mut global_decls = Vec::new();
         let mut function_modules = HashMap::new();
         let mut method_modules = HashMap::new();
         let mut struct_modules: HashMap<String, Option<usize>> = HashMap::new();
@@ -505,6 +510,9 @@ impl<'a> Interpreter<'a> {
                 ItemKind::Constant(constant) => {
                     consts.insert(constant.name.clone(), constant.value.clone());
                 }
+                ItemKind::GlobalVar(variable) => {
+                    global_decls.push((None, variable.clone()));
+                }
                 ItemKind::Extend(decl) => {
                     let target = match &decl.target.kind {
                         TypeKind::Path { path, .. } => path.last().cloned().unwrap_or_default(),
@@ -524,12 +532,14 @@ impl<'a> Interpreter<'a> {
             for item in &module.program.items {
                 match &item.kind {
                     ItemKind::Function(function) => {
-                        functions
-                            .entry(function.name.clone())
-                            .or_insert_with(|| function.clone());
-                        function_modules
-                            .entry(function.name.clone())
-                            .or_insert(index);
+                        // A project also loads its main file as a runtime
+                        // module. Symbols already registered from the main
+                        // program must keep their main-program origin (None),
+                        // so the active module stays None when they run.
+                        if !functions.contains_key(&function.name) {
+                            functions.insert(function.name.clone(), function.clone());
+                            function_modules.insert(function.name.clone(), index);
+                        }
                     }
                     ItemKind::Extend(decl) => {
                         let target = match &decl.target.kind {
@@ -538,33 +548,42 @@ impl<'a> Interpreter<'a> {
                         };
                         for method in &decl.methods {
                             let key = (target.clone(), method.name.clone());
-                            methods.entry(key.clone()).or_insert_with(|| method.clone());
-                            method_modules.entry(key).or_insert(index);
+                            if !methods.contains_key(&key) {
+                                methods.insert(key.clone(), method.clone());
+                                method_modules.insert(key, index);
+                            }
                         }
                     }
                     ItemKind::Struct(decl) => {
-                        structs
-                            .entry(decl.name.clone())
-                            .or_insert_with(|| decl.clone());
-                        struct_modules
-                            .entry(decl.name.clone())
-                            .or_insert(Some(index));
+                        if !structs.contains_key(&decl.name) {
+                            structs.insert(decl.name.clone(), decl.clone());
+                            struct_modules.insert(decl.name.clone(), Some(index));
+                        }
                         for method in &decl.methods {
                             let key = (decl.name.clone(), method.name.clone());
-                            methods.entry(key.clone()).or_insert_with(|| method.clone());
-                            method_modules.entry(key).or_insert(index);
+                            if !methods.contains_key(&key) {
+                                methods.insert(key.clone(), method.clone());
+                                method_modules.insert(key, index);
+                            }
                         }
                     }
                     ItemKind::Enum(decl) => {
-                        enums
-                            .entry(decl.name.clone())
-                            .or_insert_with(|| decl.clone());
+                        if !enums.contains_key(&decl.name) {
+                            enums.insert(decl.name.clone(), decl.clone());
+                        }
                     }
                     ItemKind::Constant(constant) => {
-                        consts
-                            .entry(constant.name.clone())
-                            .or_insert_with(|| constant.value.clone());
-                        const_modules.entry(constant.name.clone()).or_insert(index);
+                        if !consts.contains_key(&constant.name) {
+                            consts.insert(constant.name.clone(), constant.value.clone());
+                            const_modules.insert(constant.name.clone(), index);
+                        }
+                    }
+                    ItemKind::GlobalVar(variable) => {
+                        if !global_decls.iter().any(|(module, existing)| {
+                            module.is_none() && existing.name == variable.name
+                        }) {
+                            global_decls.push((Some(index), variable.clone()));
+                        }
                     }
                     _ => {}
                 }
@@ -576,6 +595,8 @@ impl<'a> Interpreter<'a> {
             structs,
             enums,
             consts,
+            globals: HashMap::new(),
+            global_decls,
             modules,
             active_module: None,
             function_modules,
@@ -625,6 +646,19 @@ impl<'a> Interpreter<'a> {
                 }
             }
             self.scopes.pop();
+        }
+        if let Err(signal) = self.initialize_globals() {
+            let message = self.signal_message(&signal);
+            let (stream, code) = match signal {
+                Signal::Error(_) => ("error", 1),
+                Signal::Panic(_) => ("panic", 101),
+                _ => ("error", 1),
+            };
+            return RunResult {
+                stdout: self.stdout.clone(),
+                stderr: format!("{stream}: {message}\n{}", self.stderr),
+                exit_code: code,
+            };
         }
 
         let Some(main) = self.functions.get("main").cloned() else {
@@ -678,6 +712,18 @@ impl<'a> Interpreter<'a> {
         }
     }
 
+    fn initialize_globals(&mut self) -> Result<(), Signal> {
+        let decls = self.global_decls.clone();
+        for (module, variable) in decls {
+            let value = match &variable.value {
+                Some(expr) => self.eval_in_module_value(module, expr)?,
+                None => default_value(variable.ty.as_ref()),
+            };
+            self.globals.insert((module, variable.name.clone()), value);
+        }
+        Ok(())
+    }
+
     fn signal_message(&self, signal: &Signal) -> String {
         match signal {
             Signal::Error(value) => display_value(value),
@@ -720,6 +766,14 @@ impl<'a> Interpreter<'a> {
             .iter()
             .rev()
             .find_map(|frame| frame.vars.get(name).cloned())
+            .or_else(|| {
+                if let Some(module) = self.active_module {
+                    if let Some(value) = self.globals.get(&(Some(module), name.to_string())) {
+                        return Some(value.clone());
+                    }
+                }
+                self.globals.get(&(None, name.to_string())).cloned()
+            })
     }
 
     fn set_var(&mut self, name: &str, value: Value) {
@@ -728,6 +782,15 @@ impl<'a> Interpreter<'a> {
                 frame.vars.insert(name.to_string(), value);
                 return;
             }
+        }
+        if let Some(module) = self.active_module {
+            if let Some(slot) = self.globals.get_mut(&(Some(module), name.to_string())) {
+                *slot = value;
+                return;
+            }
+        }
+        if let Some(slot) = self.globals.get_mut(&(None, name.to_string())) {
+            *slot = value;
         }
     }
 
@@ -1201,7 +1264,7 @@ impl<'a> Interpreter<'a> {
                             "`for mut` needs a single binding pattern".into(),
                         ));
                     };
-                    let Some((root, accessors)) = self.resolve_place(iter) else {
+                    let Some((root, accessors)) = self.resolve_place(iter)? else {
                         return Err(Signal::Panic(
                             "`for mut` needs a mutable collection place".into(),
                         ));
@@ -1244,7 +1307,11 @@ impl<'a> Interpreter<'a> {
                             ));
                         }
                         if let Some(updated) = updated {
-                            set_accessor(&mut collection, &[Accessor::Index(index)], updated)?;
+                            set_accessor(
+                                &mut collection,
+                                &[Accessor::Index(index as i64)],
+                                updated,
+                            )?;
                             self.assign_root(&root, &accessors, collection)?;
                         }
                         index += 1;
@@ -2001,7 +2068,7 @@ impl<'a> Interpreter<'a> {
                 };
             }
         }
-        let place = self.resolve_place(receiver);
+        let place = self.resolve_place(receiver)?;
         if let Some(result) =
             self.eval_builtin_method(&mut receiver_value, name, values.clone(), expr)
         {
@@ -2924,6 +2991,11 @@ impl<'a> Interpreter<'a> {
                 .ok_or_else(|| {
                     Signal::Panic(format!("no field `{name}` on {}", display_value(base)))
                 }),
+            Value::Tuple(items) => name
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| items.get(index).cloned())
+                .ok_or_else(|| Signal::Panic(format!("no tuple field `{name}`"))),
             Value::Enum { fields, .. } => fields
                 .iter()
                 .find(|(field, _)| field == name)
@@ -3151,14 +3223,18 @@ impl<'a> Interpreter<'a> {
                 Ok(())
             }
             StmtKind::Assign { place, op, value } => {
-                let new_value = self.eval_expr(value)?;
+                // Resolve the target place before evaluating the right-hand
+                // side so index expressions run once and left-to-right, as in
+                // native lvalue code generation.
+                let (root, accessors) = self
+                    .resolve_place(place)?
+                    .ok_or_else(|| Signal::Panic("assignment target is not a place".into()))?;
                 if *op == AssignOp::Assign {
-                    let (root, accessors) = self
-                        .resolve_place(place)
-                        .ok_or_else(|| Signal::Panic("assignment target is not a place".into()))?;
+                    let new_value = self.eval_expr(value)?;
                     self.assign_root(&root, &accessors, new_value)?;
                 } else {
-                    let current = self.eval_place(place)?;
+                    let current = self.read_place(&root, &accessors)?;
+                    let new_value = self.eval_expr(value)?;
                     let bin_op = match op {
                         AssignOp::Add => BinOp::Add,
                         AssignOp::Sub => BinOp::Sub,
@@ -3173,9 +3249,6 @@ impl<'a> Interpreter<'a> {
                         AssignOp::Assign => unreachable!(),
                     };
                     let result = eval_binary_values(bin_op, current, new_value)?;
-                    let (root, accessors) = self
-                        .resolve_place(place)
-                        .ok_or_else(|| Signal::Panic("assignment target is not a place".into()))?;
                     self.assign_root(&root, &accessors, result)?;
                 }
                 Ok(())
@@ -3219,12 +3292,8 @@ impl<'a> Interpreter<'a> {
         }
     }
 
-    fn eval_place(&mut self, place: &Expr) -> Eval {
-        self.eval_expr(place)
-    }
-
-    fn resolve_place(&mut self, place: &Expr) -> Option<(String, Vec<Accessor>)> {
-        match &place.kind {
+    fn resolve_place(&mut self, place: &Expr) -> Result<Option<(String, Vec<Accessor>)>, Signal> {
+        Ok(match &place.kind {
             ExprKind::Path(segments) if segments.len() == 1 => {
                 if self.lookup(&segments[0]).is_some() {
                     Some((segments[0].clone(), Vec::new()))
@@ -3233,27 +3302,36 @@ impl<'a> Interpreter<'a> {
                 }
             }
             ExprKind::Field { base, name } => {
-                let (root, mut accessors) = self.resolve_place(base)?;
+                let Some((root, mut accessors)) = self.resolve_place(base)? else {
+                    return Ok(None);
+                };
                 accessors.push(Accessor::Field(name.clone()));
                 Some((root, accessors))
             }
             ExprKind::Index { base, index } => {
-                let (root, mut accessors) = self.resolve_place(base)?;
-                let index_value = self.eval_expr(index).ok()?;
+                let Some((root, mut accessors)) = self.resolve_place(base)? else {
+                    return Ok(None);
+                };
+                let index_value = self.eval_expr(index)?;
                 let accessor = match index_value {
-                    Value::Int(index) => {
-                        if index < 0 {
-                            return None;
-                        }
-                        Accessor::Index(index as usize)
-                    }
+                    Value::Int(index) => match self.declared_type_at(base.span.start) {
+                        Some(Ty::Map(_, _)) => Accessor::Key(Value::Int(index)),
+                        _ => Accessor::Index(index),
+                    },
                     other => Accessor::Key(other),
                 };
                 accessors.push(accessor);
                 Some((root, accessors))
             }
             _ => None,
-        }
+        })
+    }
+
+    fn read_place(&self, root: &str, accessors: &[Accessor]) -> Result<Value, Signal> {
+        let value = self
+            .lookup(root)
+            .ok_or_else(|| Signal::Panic(format!("unknown place root `{root}`")))?;
+        get_accessor(value, accessors)
     }
 
     fn assign_root(
@@ -3307,7 +3385,7 @@ impl<'a> Interpreter<'a> {
             if let Some(arg_index) = assigned[index] {
                 ordered.push(values.get(arg_index).cloned().unwrap_or(Value::Unit));
                 write_backs.push(if param.mode == ParamMode::Write {
-                    self.resolve_place(&args[arg_index].value)
+                    self.resolve_place(&args[arg_index].value)?
                 } else {
                     None
                 });
@@ -3591,6 +3669,73 @@ fn pattern_literal_matches(literal: &PatternLiteral, value: &Value) -> bool {
     }
 }
 
+fn get_accessor(value: Value, accessors: &[Accessor]) -> Result<Value, Signal> {
+    let Some((first, rest)) = accessors.split_first() else {
+        return Ok(value);
+    };
+    let next = match first {
+        Accessor::Field(name) => match value {
+            Value::Struct { fields, .. } | Value::Enum { fields, .. } | Value::Record(fields) => {
+                fields
+                    .into_iter()
+                    .find(|(field, _)| field == name)
+                    .map(|(_, value)| value)
+                    .ok_or_else(|| Signal::Panic(format!("no field `{name}`")))?
+            }
+            Value::Tuple(items) => name
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| items.get(index).cloned())
+                .ok_or_else(|| Signal::Panic(format!("no tuple field `{name}`")))?,
+            other => {
+                return Err(Signal::Panic(format!(
+                    "field access on a non-struct value {}",
+                    display_value(&other)
+                )))
+            }
+        },
+        Accessor::Index(index) => match value {
+            Value::List(items) | Value::Array(items) | Value::Tuple(items) => {
+                if *index < 0 || *index as usize >= items.len() {
+                    return Err(Signal::Panic(format!(
+                        "index {index} is out of bounds for length {}",
+                        items.len()
+                    )));
+                }
+                items[*index as usize].clone()
+            }
+            Value::Map(entries) => {
+                let key = Value::Int(*index);
+                entries
+                    .into_iter()
+                    .find(|(existing, _)| values_equal(existing, &key))
+                    .map(|(_, value)| value)
+                    .ok_or_else(|| Signal::Panic(format!("map has no key {index}")))?
+            }
+            other => {
+                return Err(Signal::Panic(format!(
+                    "index access on a non-list value {}",
+                    display_value(&other)
+                )))
+            }
+        },
+        Accessor::Key(key) => match value {
+            Value::Map(entries) => entries
+                .into_iter()
+                .find(|(existing, _)| values_equal(existing, key))
+                .map(|(_, value)| value)
+                .ok_or_else(|| Signal::Panic(format!("map has no key {}", display_value(key))))?,
+            other => {
+                return Err(Signal::Panic(format!(
+                    "key access on a non-map value {}",
+                    display_value(&other)
+                )))
+            }
+        },
+    };
+    get_accessor(next, rest)
+}
+
 fn set_accessor(value: &mut Value, accessors: &[Accessor], new_value: Value) -> Result<(), Signal> {
     let Some((first, rest)) = accessors.split_first() else {
         *value = new_value;
@@ -3605,34 +3750,75 @@ fn set_accessor(value: &mut Value, accessors: &[Accessor], new_value: Value) -> 
                     .ok_or_else(|| Signal::Panic(format!("no field `{name}`")))?;
                 set_accessor(&mut slot.1, rest, new_value)
             }
+            Value::Tuple(items) => {
+                let index = name
+                    .parse::<usize>()
+                    .map_err(|_| Signal::Panic(format!("no tuple field `{name}`")))?;
+                let slot = items
+                    .get_mut(index)
+                    .ok_or_else(|| Signal::Panic(format!("no tuple field `{name}`")))?;
+                set_accessor(slot, rest, new_value)
+            }
             _ => Err(Signal::Panic("field access on a non-struct value".into())),
         },
         Accessor::Index(index) => match value {
             Value::List(items) | Value::Array(items) | Value::Tuple(items) => {
-                let slot = items
-                    .get_mut(*index)
-                    .ok_or_else(|| Signal::Panic("index out of bounds".into()))?;
-                set_accessor(slot, rest, new_value)
+                if *index < 0 || *index as usize >= items.len() {
+                    return Err(Signal::Panic(format!(
+                        "index {index} is out of bounds for length {}",
+                        items.len()
+                    )));
+                }
+                set_accessor(&mut items[*index as usize], rest, new_value)
             }
+            Value::Map(entries) => set_map_entry(entries, &Value::Int(*index), rest, new_value),
             _ => Err(Signal::Panic("index access on a non-list value".into())),
         },
         Accessor::Key(key) => match value {
-            Value::Map(entries) => {
-                if let Some(slot) = entries
-                    .iter_mut()
-                    .find(|(existing, _)| values_equal(existing, key))
-                {
-                    set_accessor(&mut slot.1, rest, new_value)
-                } else {
-                    let mut entry = Value::Unit;
-                    set_accessor(&mut entry, rest, new_value)?;
-                    entries.push((key.clone(), entry));
-                    Ok(())
+            Value::Map(entries) => set_map_entry(entries, key, rest, new_value),
+            Value::List(items) | Value::Array(items) | Value::Tuple(items) => {
+                let Value::Int(index) = key else {
+                    return Err(Signal::Panic("list index must be Int".into()));
+                };
+                if *index < 0 || *index as usize >= items.len() {
+                    return Err(Signal::Panic(format!(
+                        "index {index} is out of bounds for length {}",
+                        items.len()
+                    )));
                 }
+                set_accessor(&mut items[*index as usize], rest, new_value)
             }
             _ => Err(Signal::Panic("key access on a non-map value".into())),
         },
     }
+}
+
+fn set_map_entry(
+    entries: &mut Vec<(Value, Value)>,
+    key: &Value,
+    rest: &[Accessor],
+    new_value: Value,
+) -> Result<(), Signal> {
+    if let Some(slot) = entries
+        .iter_mut()
+        .find(|(existing, _)| values_equal(existing, key))
+    {
+        return set_accessor(&mut slot.1, rest, new_value);
+    }
+    let mut entry = match rest.first() {
+        None => Value::Unit,
+        Some(Accessor::Key(_)) => Value::Map(Vec::new()),
+        Some(Accessor::Index(_)) => Value::List(Vec::new()),
+        Some(Accessor::Field(_)) => Value::Record(Vec::new()),
+    };
+    if let Some(Accessor::Field(name)) = rest.first() {
+        if let Value::Record(fields) = &mut entry {
+            fields.push((name.clone(), Value::Unit));
+        }
+    }
+    set_accessor(&mut entry, rest, new_value)?;
+    entries.push((key.clone(), entry));
+    Ok(())
 }
 
 /// Whether a constructor parameter list accepts this argument list at run
@@ -5886,5 +6072,95 @@ fn main() {
         let result = execute_with_stdin(source, "Zoë\n");
         assert_eq!(result.exit_code, 0, "{}", result.stderr);
         assert_eq!(result.stdout, "hi Zoë\n");
+    }
+
+    #[test]
+    fn assignment_forms_cover_globals_maps_compound_and_mut_writebacks() {
+        let source = r#"
+type Point = { x: Int, y: Int }
+type Counter = { value: Int, items: List<Int>, child: Point }
+var total: Int = 1
+var tally: Int = 5
+var numbers: List<Int> = [1, 2]
+var calls: Int = 0
+
+fn bump(p: mut Int) {
+    p += 1
+}
+fn next() -> Int {
+    calls += 1
+    return calls
+}
+
+fn main() {
+    total = 7
+    print("global {total}")
+    tally += 3
+    print("compound global {tally}")
+
+    numbers[1] += 5
+    print("list {numbers}")
+    bump(numbers[0])
+    print("mut list {numbers}")
+
+    var c = Counter { value: 1, items: [2, 3], child: Point { x: 4, y: 5 } }
+    c.child.x = 9
+    c.child.y += 2
+    c.items[0] = 8
+    c.items[1] += 4
+    bump(c.child.x)
+    print("nested {c.child.x} {c.child.y} items {c.items}")
+
+    var m: Map<Text, Int> = map { "a": 1 }
+    m["a"] += 2
+    m["b"] = 4
+    print("map {m[\"a\"] ?? 0} {m[\"b\"] ?? 0}")
+
+    var mi: Map<Int, Text> = Map.new()
+    mi[1] = "one"
+    mi[2] = mi[1] ?? "?"
+    print("imap {mi[1] ?? \"?\"} {mi[2] ?? \"?\"}")
+
+    var arr: [Int; 2] = [10, 20]
+    arr[0] += 5
+    arr[1] = arr[0]
+    print("array {arr}")
+
+    var rows = [[1, 2], [3, 4]]
+    rows[0][1] = 9
+    rows[1][0] += 7
+    print("rows {rows}")
+
+    var xs = [1, 2]
+    xs[0] = next()
+    print("xs {xs} calls {calls}")
+    var ys = [1, 2]
+    ys[0] += next()
+    print("ys {ys} calls {calls}")
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert_eq!(
+            result.stdout,
+            "global 7\ncompound global 8\nlist [1, 7]\nmut list [2, 7]\nnested 10 7 items [8, 7]\nmap 3 4\nimap one one\narray [15, 15]\nrows [[1, 9], [10, 4]]\nxs [1, 2] calls 1\nys [3, 2] calls 2\n"
+        );
+    }
+
+    #[test]
+    fn map_compound_assignment_to_a_missing_key_is_a_runtime_error() {
+        let source = r#"
+fn main() {
+    var m: Map<Text, Int> = map { "a": 1 }
+    m["missing"] += 2
+}
+"#;
+        let result = execute(source);
+        assert_eq!(result.exit_code, 101);
+        assert!(
+            result.stderr.contains("map has no key missing"),
+            "{}",
+            result.stderr
+        );
     }
 }
