@@ -1,0 +1,49 @@
+type Bag = { items: List<Int> }
+type CounterIter = { current: Int, limit: Int }
+
+extend CounterIter : Iterator<Int> {
+    fn next(self: mut CounterIter) -> Int? {
+        if self.current >= self.limit { return .None }
+        let value = self.current
+        self.current += 1
+        return .Some(value)
+    }
+}
+extend Bag : Iterable<Int> {
+    fn iter(self: view Bag) -> Iterator<Int> {
+        return self.items.iter()
+    }
+}
+extend Bag : ToText {
+    fn toText(self: view Bag) -> Text { return "Bag({self.items.len()})" }
+}
+fn sumAll<T: Iterable<Int>>(items: view T) -> Int {
+    var total = 0
+    var it = items.iter()
+    var running = true
+    while running {
+        match it.next() {
+            .Some(value) => { total += value }
+            .None => { running = false }
+        }
+    }
+    return total
+}
+fn main() {
+    let r = Bag { items: [1, 2, 3, 4] }
+    print(sumAll(r))
+    print(r.toText())
+    var it = CounterIter { current: 0, limit: 3 }
+    print(it.next().unwrapOr(-1))
+    print(it.next().unwrapOr(-1))
+    print(List.of(1, 2, 3, 4).iter().map(|x| x * 10).filter(|x| x > 20).collect())
+    let sorted = [3, 1, 2].sorted()
+    print(sorted)
+    var m: Map<Text, Int> = Map.new()
+    m.insert("a", 1)
+    m.insert("b", 2)
+    print(m.get("b").unwrapOr(0))
+    print(m.get("a").isSome())
+    let s = Set.of(1, 2, 2, 3)
+    print(s.len())
+}

@@ -1,0 +1,17 @@
+// Environment variables and platform information with Env and System.
+fn main(env: Env, system: System) {
+    let missing = "MORROW_STDLIB_DEMO_UNSET_VARIABLE_42"
+    print(env.get(missing))
+    print(env.getOrElse(missing, "fallback"))
+    print(env.contains(missing))
+    print(env.entries().iter().all(|entry| true))
+
+    print(std.sys.osName().len() > 0)
+    print(std.sys.arch().len() > 0)
+    print(std.sys.family().len() > 0)
+    print(std.sys.pathSeparator().len() > 0)
+    print(std.sys.lineSeparator().len() > 0)
+    print(system.osName() == std.sys.osName())
+    print(system.arch() == std.sys.arch())
+    print(system.family() == std.sys.family())
+}

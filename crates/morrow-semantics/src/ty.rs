@@ -46,11 +46,86 @@ pub enum Ty {
     Function(Vec<Ty>, Box<Ty>, BTreeSet<String>),
     ErrorSet(BTreeSet<String>),
     Unknown,
+    /// A set of unique values in insertion order. Equality ignores order.
+    Set(Box<Ty>),
+    /// A type parameter of a generic function while its body or signature is
+    /// checked. Calls substitute a concrete type for each parameter.
+    TypeParam(String),
+    /// A first-in, first-out queue.
+    Queue(Box<Ty>),
+    /// A last-in, first-out stack.
+    Stack(Box<Ty>),
+    /// A double-ended queue.
+    Deque(Box<Ty>),
+    /// A mutable text builder with amortized linear appends.
+    TextBuilder,
+    /// A compiled regular expression.
+    Regex,
+    /// An open buffered file handle returned by the `Fs` capability.
+    File,
+    /// A lazy sequence of values of one element type. Consuming methods mutate
+    /// the iterator cursor and producing methods build a new lazy pipeline.
+    Iterator(Box<Ty>),
+    /// A mutable command-line argument parser.
+    ArgParser,
+    /// The result of parsing command-line arguments.
+    ParsedArgs,
+    /// Captured exit code and output of a child process.
+    ProcessOutput,
+    /// A user-defined generic type instantiation such as `Pair<Int, Text>`.
+    /// The name is the nominal declaration name; arguments are ordered by the
+    /// declaration's type parameter list.
+    Generic(String, Vec<Ty>),
+    /// A fixed-length span of time stored as signed milliseconds.
+    Duration,
+    /// A point in time stored as milliseconds since the Unix epoch plus a
+    /// fixed offset from UTC in minutes.
+    DateTime,
+    /// A connected TCP stream.
+    TcpStream,
+    /// A bound TCP listener socket.
+    TcpListener,
+    /// A bound UDP socket.
+    UdpSocket,
+    /// A running child process with piped standard streams.
+    ChildProcess,
+    /// A buffered reader over a `File`.
+    BufferedReader,
+    /// A buffered writer over a `File`.
+    BufferedWriter,
+    /// A persistent JSON document database handle.
+    Database,
+    /// An RGBA image buffer.
+    Image,
+    /// A bounded channel for concurrent producers and consumers.
+    Channel(Box<Ty>),
+    /// A mutual-exclusion cell holding a value.
+    Mutex(Box<Ty>),
+    /// A mutable integer with atomic operations.
+    AtomicInt,
+    /// A cooperative task queue.
+    TaskQueue,
 }
 
 impl Ty {
     pub fn list(element: Ty) -> Ty {
         Ty::List(Box::new(element))
+    }
+
+    pub fn set(element: Ty) -> Ty {
+        Ty::Set(Box::new(element))
+    }
+
+    pub fn queue(element: Ty) -> Ty {
+        Ty::Queue(Box::new(element))
+    }
+
+    pub fn stack(element: Ty) -> Ty {
+        Ty::Stack(Box::new(element))
+    }
+
+    pub fn deque(element: Ty) -> Ty {
+        Ty::Deque(Box::new(element))
     }
 
     pub fn option(inner: Ty) -> Ty {
@@ -81,15 +156,38 @@ impl Ty {
             | Ty::ErrorSet(_)
             | Ty::Slice(_)
             | Ty::Json
+            | Ty::TypeParam(_)
+            | Ty::TextBuilder
+            | Ty::Regex
+            | Ty::File
+            | Ty::ArgParser
+            | Ty::ParsedArgs
+            | Ty::ProcessOutput
+            | Ty::Duration
+            | Ty::DateTime
+            | Ty::TcpStream
+            | Ty::TcpListener
+            | Ty::UdpSocket
+            | Ty::ChildProcess
+            | Ty::BufferedReader
+            | Ty::BufferedWriter
+            | Ty::Database
+            | Ty::Image
+            | Ty::AtomicInt
+            | Ty::TaskQueue
             | Ty::Unknown => true,
+            Ty::Channel(inner) | Ty::Mutex(inner) => inner.is_copy(),
+            Ty::Iterator(inner) => inner.is_copy(),
             Ty::List(inner) => inner.is_copy(),
             Ty::Map(key, value) => key.is_copy() && value.is_copy(),
+            Ty::Set(inner) => inner.is_copy(),
+            Ty::Queue(inner) | Ty::Stack(inner) | Ty::Deque(inner) => inner.is_copy(),
             Ty::Option(inner) => inner.is_copy(),
             Ty::Result(inner, _) => inner.is_copy(),
             Ty::Tuple(items) => items.iter().all(Ty::is_copy),
             Ty::Record(fields) => fields.iter().all(|(_, ty)| ty.is_copy()),
             Ty::Array(inner, _) => inner.is_copy(),
-            Ty::Named(_) => false,
+            Ty::Named(_) | Ty::Generic(_, _) => false,
         }
     }
 
@@ -125,10 +223,37 @@ impl Ty {
             Ty::Range => "Range".into(),
             Ty::Capability(name) => name.clone(),
             Ty::Named(name) => name.clone(),
+            Ty::Generic(name, _) => name.clone(),
             Ty::Record(_) => "Record".into(),
             Ty::Json => "Json".into(),
             Ty::List(_) => "List".into(),
             Ty::Map(_, _) => "Map".into(),
+            Ty::Set(_) => "Set".into(),
+            Ty::TypeParam(name) => name.clone(),
+            Ty::Queue(_) => "Queue".into(),
+            Ty::Stack(_) => "Stack".into(),
+            Ty::Deque(_) => "Deque".into(),
+            Ty::TextBuilder => "TextBuilder".into(),
+            Ty::Regex => "Regex".into(),
+            Ty::File => "File".into(),
+            Ty::Iterator(_) => "Iterator".into(),
+            Ty::ArgParser => "ArgParser".into(),
+            Ty::ParsedArgs => "ParsedArgs".into(),
+            Ty::ProcessOutput => "ProcessOutput".into(),
+            Ty::Duration => "Duration".into(),
+            Ty::DateTime => "DateTime".into(),
+            Ty::TcpStream => "TcpStream".into(),
+            Ty::TcpListener => "TcpListener".into(),
+            Ty::UdpSocket => "UdpSocket".into(),
+            Ty::ChildProcess => "ChildProcess".into(),
+            Ty::BufferedReader => "BufferedReader".into(),
+            Ty::BufferedWriter => "BufferedWriter".into(),
+            Ty::Database => "Database".into(),
+            Ty::Image => "Image".into(),
+            Ty::Channel(_) => "Channel".into(),
+            Ty::Mutex(_) => "Mutex".into(),
+            Ty::AtomicInt => "AtomicInt".into(),
+            Ty::TaskQueue => "TaskQueue".into(),
             Ty::Option(_) => "Option".into(),
             Ty::Result(_, _) => "Result".into(),
             Ty::Tuple(_) => "Tuple".into(),
@@ -183,6 +308,30 @@ impl fmt::Display for Ty {
             Ty::Bytes => write!(f, "Bytes"),
             Ty::Range => write!(f, "Range"),
             Ty::Capability(name) | Ty::Named(name) => write!(f, "{name}"),
+            Ty::Generic(name, args) => {
+                write!(f, "{name}<")?;
+                for (index, arg) in args.iter().enumerate() {
+                    if index > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{arg}")?;
+                }
+                write!(f, ">")
+            }
+            Ty::Duration => write!(f, "Duration"),
+            Ty::DateTime => write!(f, "DateTime"),
+            Ty::TcpStream => write!(f, "TcpStream"),
+            Ty::TcpListener => write!(f, "TcpListener"),
+            Ty::UdpSocket => write!(f, "UdpSocket"),
+            Ty::ChildProcess => write!(f, "Child"),
+            Ty::BufferedReader => write!(f, "BufferedReader"),
+            Ty::BufferedWriter => write!(f, "BufferedWriter"),
+            Ty::Database => write!(f, "Database"),
+            Ty::Image => write!(f, "Image"),
+            Ty::Channel(inner) => write!(f, "Channel<{inner}>"),
+            Ty::Mutex(inner) => write!(f, "Mutex<{inner}>"),
+            Ty::AtomicInt => write!(f, "AtomicInt"),
+            Ty::TaskQueue => write!(f, "TaskQueue"),
             Ty::Json => write!(f, "Json"),
             Ty::Record(fields) => {
                 write!(f, "{{")?;
@@ -196,6 +345,18 @@ impl fmt::Display for Ty {
             }
             Ty::List(inner) => write!(f, "List<{inner}>"),
             Ty::Map(key, value) => write!(f, "Map<{key}, {value}>"),
+            Ty::Set(inner) => write!(f, "Set<{inner}>"),
+            Ty::TypeParam(name) => write!(f, "{name}"),
+            Ty::Queue(inner) => write!(f, "Queue<{inner}>"),
+            Ty::Stack(inner) => write!(f, "Stack<{inner}>"),
+            Ty::Deque(inner) => write!(f, "Deque<{inner}>"),
+            Ty::TextBuilder => write!(f, "TextBuilder"),
+            Ty::Regex => write!(f, "Regex"),
+            Ty::File => write!(f, "File"),
+            Ty::Iterator(inner) => write!(f, "Iterator<{inner}>"),
+            Ty::ArgParser => write!(f, "ArgParser"),
+            Ty::ParsedArgs => write!(f, "ParsedArgs"),
+            Ty::ProcessOutput => write!(f, "ProcessOutput"),
             Ty::Option(inner) => write!(f, "Option<{inner}>"),
             Ty::Result(inner, errors) => {
                 write!(f, "Result<{inner}, ")?;
@@ -244,9 +405,9 @@ impl fmt::Display for Ty {
 
 /// Capability names that the checker accepts. Membership is closed so a typo is
 /// a clear error rather than a new authority.
-pub const CAPABILITIES: [&str; 12] = [
+pub const CAPABILITIES: [&str; 14] = [
     "Fs", "Net", "Clock", "Rng", "Args", "Dyn", "Gpu", "Process", "Assets", "Stdin", "Stdout",
-    "Stderr",
+    "Stderr", "Env", "System",
 ];
 
 pub fn capability(name: &str) -> Option<Ty> {

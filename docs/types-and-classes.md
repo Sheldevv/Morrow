@@ -267,6 +267,117 @@ syntax or semantics is implemented yet. Implicit conversions remain limited to
 `@cstruct` add no implicit conversions. This is an open design decision and
 will be specified before any semantics are committed.
 
+## Generic functions and methods
+
+Functions and `extend` methods may declare type parameters with angle brackets.
+Type parameters work with built-in generic types, records, enums, closures and
+collections.
+
+```morrow
+fn identity<T>(value: T) -> T pure {
+    return value
+}
+
+fn apply<A, B>(value: A, f: fn(A) -> B) -> B {
+    return f(value)
+}
+
+fn firstOr<T>(items: List<T>, fallback: T) -> T {
+    return items.first().unwrapOr(fallback)
+}
+
+type Holder = { values: List<Int> }
+
+extend Holder {
+    fn replaceWith<T>(self: view Holder, value: T) -> (List<Int>, T) {
+        return (self.values, value)
+    }
+}
+
+fn main() {
+    print(identity(42))
+    print(identity<Text>("explicit"))
+    print(apply(5, |x| x * 2))
+    print(firstOr([1, 2], 0))
+    let holder = Holder { values: [1, 2] }
+    print(holder.replaceWith("done"))
+    print(holder.replaceWith<Text>("method"))
+}
+```
+
+Rules:
+
+- Type parameters are checked by substitution. A call infers type arguments
+  from non-closure arguments first, then from closure parameters and return
+  types, then from variadic arguments and spreads, and finally from the
+  expected return type. Conflicting bindings report `T030`; a type parameter
+  that still has no binding reports `T033`; the wrong explicit type-argument
+  count reports `T008`; passing explicit type arguments to a non-generic
+  function or method reports `T011`.
+- Explicit type arguments use `f<Int>(value)` or `obj.method<Text>(value)`.
+  A lowercase name directly followed by `<` is parsed as type arguments only
+  when it is adjacent to the name (`identity<Text>(...)`); otherwise `<` is a
+  comparison.
+- Generic variadic parameters work (`fn pickFirst<T>(fallback: T, items: T...)`)
+  and spreads infer `T` from the list or array element type. Generic callbacks
+  and closures can be forwarded through generic functions.
+- Recursion needs explicit type arguments when the recursive call has no
+  non-generic argument that can drive inference, for example
+  `countDown<T>(value, count - 1)`.
+- Generic functions and methods work in interpreter, bytecode VM, standalone
+  VM, fused executables and WebAssembly; the direct native C backend refuses
+  them with `N001`.
+- Generic functions cannot be used as first-class function values (`T092`).
+  Type parameters have no trait or type constraints, no const generics and no
+  user generic types or aliases yet; a generic body can use equality, printing,
+  collection operations and other operations valid for every `T`, while an
+  operation such as `x + x` on an unconstrained `T` reports `T030`.
+
+## Variadic parameters and spread
+
+A trailing ellipsis makes the last parameter variadic. The canonical spelling
+is `name: Type...`; the legacy spelling `...name: Type` has the same meaning.
+Inside the function the parameter is a `List<Type>`.
+
+```morrow
+fn sum(numbers: Number...) -> Number {
+    var total: Number = 0
+    for number in numbers {
+        total += number
+    }
+    return total
+}
+
+let values = [1, 2, 3]
+print(sum())            // 0
+print(sum(1, 2, 3))     // 6
+print(sum(...values))   // 6
+```
+
+Rules:
+
+- The variadic parameter must be last. It cannot have a default value or a
+  `view`/`mut` mode. Variadic parameters in constructors and class header
+  parameters are rejected with `T092`.
+- A call accepts zero or more individual arguments for the variadic tail. Mix
+  fixed and named fixed arguments with ordinary and spread variadic arguments:
+  `label(prefix: "x", ...words, "tail")` is allowed.
+- `...values` expands a `List<T>` or a fixed array of the element type in source
+  order. It cannot fill a fixed parameter, cannot be named, and no fixed or
+  named argument may follow a spread.
+- Arrays are never unpacked implicitly. Passing a `List<T>` or array without
+  `...` to a variadic parameter reports `T094` with a hint to add the spread.
+  A function with an ordinary `values: Int[]` parameter still takes the array
+  itself.
+- Spread requires an `Int[]` or `Float[]` for a `Number...` parameter; `Number`
+  keeps the original element values.
+- Variadic functions cannot be used as first-class function values (`T092`).
+  Closures do not accept variadic parameters. Imported C variadic functions
+  remain unsupported in the runtime FFI.
+- The interpreter, bytecode VM, standalone VM, fused executables and
+  WebAssembly share the semantics. The direct native C backend refuses
+  variadic parameters and spread with `N001`.
+
 ## Packages, modules and leniency
 
 - Project organization (`project`, `file`, `hybrid` OOP modes, logical
@@ -286,7 +397,11 @@ will be specified before any semantics are committed.
 | `T016` | Field type not allowed in a `@cstruct` |
 | `T017` | `Decimal` used as a built-in type name |
 | `T034` | Constructor does not initialize a field, or a class with a constructor was built with a literal |
+| `T092` | Invalid variadic declaration, generic or variadic function used as a value |
+| `T094` | Invalid spread or a collection passed where individual variadic arguments are required |
+| `P0012` | Variadic marker is not three dots, or is written twice |
 | `P0025` | Invalid, redundant or misplaced `@struct` / `@cstruct` attribute |
+| `P0026` | A spread argument was named |
 
 ## Limits
 
@@ -297,6 +412,8 @@ will be specified before any semantics are committed.
 - `@cstruct` does not emit C layout or make foreign calls; FFI remains
   unsupported.
 - Custom conversion hooks are an unresolved design, documented above.
-- User generic aliases and generic classes are parsed and still refused with
-  `T090`; built-in `List`, `Map`, `Option` and `Result` work with aliases and
-  `Number`.
+- User generic functions and generic methods are implemented, but user generic
+  types, generic classes and generic aliases are still refused with `T090`;
+  traits, trait bounds and const generics are not implemented. Built-in
+  `List`, `Map`, `Set`, `Queue`, `Stack`, `Deque`, `Option` and `Result` work
+  with generic functions, aliases and `Number`.

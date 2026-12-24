@@ -1,0 +1,21 @@
+fn adder(base: Int) -> fn(Int) -> Int {
+    return |value| base + value
+}
+
+fn apply(value: Int, function: fn(Int) -> Int) -> Int {
+    return function(value)
+}
+
+fn main() {
+    let add5 = adder(5)
+    let add10 = adder(10)
+    print(add5(3))
+    print(add10(3))
+    print(apply(4, add5))
+    [1, 2, 3].forEach(|x| print(x))
+    let doubled = [1, 2, 3].map(|x| x * 2)
+    print(doubled.filter(|x| x > 2))
+    print([1, 2, 3].fold(0, |a, b| a + b))
+    let factor = 2
+    print([1, 2, 3].map(|x| x * factor))
+}

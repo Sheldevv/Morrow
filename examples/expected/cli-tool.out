@@ -1,0 +1,25 @@
+true
+true
+true
+true
+Some(out.txt)
+Option.None
+[a, b]
+Some(main.morrow)
+[main.morrow]
+Option.None
+Some(build)
+true
+true
+Some(linux)
+true
+true
+[1mstatus[0m
+name  n
+Ada   1
+Bob   20
+
+load [#####-----] 50% (5/10)
+| working
+true
+true

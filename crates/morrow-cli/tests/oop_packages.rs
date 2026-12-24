@@ -336,16 +336,78 @@ fn check_picks_up_changes_in_imported_files() {
 
 #[test]
 fn build_supports_multifile_projects_in_every_mode() {
-    let root = temp_project("build-multi", Some("hybrid"));
+    for mode in ["project", "file", "hybrid"] {
+        let root = temp_project(&format!("build-{mode}"), Some(mode));
+        let (entity_header, main_imports) = match mode {
+            "project" => ("package game.entities\n\n", "package game\n\n"),
+            "file" => ("", "import entities.{player}\n\n"),
+            _ => (
+                "package game.entities\n\n",
+                "package game\n\nimport game.entities.{Player, OFFSET, bonus}\n\n",
+            ),
+        };
+        write(
+            &root.join("src/entities/player.morrow"),
+            &format!(
+                "{entity_header}pub type Player = {{ pub health: Int }}\npub const OFFSET: Int = 2\npub fn bonus() -> Int = 5\n"
+            ),
+        );
+        write(
+            &root.join("src/main.morrow"),
+            &format!(
+                "{main_imports}fn main() {{\n    let p = Player {{ health: 4 }}\n    print(p.health + bonus() + OFFSET)\n}}\n"
+            ),
+        );
+
+        // Bytecode uses the default `src/main.morrow` entry when no file is given.
+        let bytecode = root.join("main.mbc");
+        ok(&morrow(
+            &root,
+            &["build", "--bytecode", "-o", bytecode.to_str().unwrap()],
+        ));
+        assert_eq!(
+            ok(&morrow(&root, &["vm", bytecode.to_str().unwrap()])),
+            "11\n"
+        );
+
+        let fused = root.join("fused");
+        ok(&morrow(
+            &root,
+            &[
+                "build",
+                "--fused",
+                "src/main.morrow",
+                "-o",
+                fused.to_str().unwrap(),
+            ],
+        ));
+        let fused_output = Command::new(&fused).output().unwrap();
+        assert_eq!(ok(&fused_output), "11\n");
+
+        let native = root.join("native");
+        ok(&morrow(
+            &root,
+            &["build", "src/main.morrow", "-o", native.to_str().unwrap()],
+        ));
+        let native_output = Command::new(&native).output().unwrap();
+        assert_eq!(ok(&native_output), "11\n");
+    }
+}
+
+#[test]
+fn bytecode_and_fused_builds_include_package_functions_and_namespace_aliases() {
+    let root = temp_project("build-package-alias", Some("hybrid"));
     write(
-        &root.join("src/player.morrow"),
-        "pub type Player = { pub health: Int }\n",
+        &root.join("src/entities/player.morrow"),
+        "package game.entities\n\npub fn bonus() -> Int = 5\n",
     );
     write(
         &root.join("src/main.morrow"),
-        "fn main() {\n    let p = Player { health: 1 }\n    print(p.health)\n}\n",
+        "package game\n\nimport game.entities as entities\n\nfn main() {\n    print(entities.bonus())\n}\n",
     );
-    let bytecode = root.join("main.mbc");
+    assert_eq!(ok(&morrow(&root, &["run", "src/main.morrow"])), "5\n");
+
+    let bytecode = root.join("alias.mbc");
     ok(&morrow(
         &root,
         &[
@@ -358,9 +420,10 @@ fn build_supports_multifile_projects_in_every_mode() {
     ));
     assert_eq!(
         ok(&morrow(&root, &["vm", bytecode.to_str().unwrap()])),
-        "1\n"
+        "5\n"
     );
-    let fused = root.join("fused");
+
+    let fused = root.join("alias-fused");
     ok(&morrow(
         &root,
         &[
@@ -372,14 +435,7 @@ fn build_supports_multifile_projects_in_every_mode() {
         ],
     ));
     let fused_output = Command::new(&fused).output().unwrap();
-    assert_eq!(ok(&fused_output), "1\n");
-    let native = root.join("native");
-    ok(&morrow(
-        &root,
-        &["build", "src/main.morrow", "-o", native.to_str().unwrap()],
-    ));
-    let native_output = Command::new(&native).output().unwrap();
-    assert_eq!(ok(&native_output), "1\n");
+    assert_eq!(ok(&fused_output), "5\n");
 }
 
 #[test]

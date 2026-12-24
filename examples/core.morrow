@@ -1,0 +1,66 @@
+// The built-in Option, Result and Range types have small pure helpers.
+enum CoreError { Bad }
+enum OtherError { Worse }
+
+fn find(flag: Bool) -> Int? {
+    if flag { return .Some(4) }
+    return .None
+}
+
+fn parse(flag: Bool) -> Result<Int, CoreError> {
+    if flag { return .Ok(10) }
+    return .Err(CoreError.Bad)
+}
+
+fn doubled(value: Int?) -> Int? pure {
+    return value.map(|item| item * 2)
+}
+
+fn bumped(value: Result<Int, CoreError>) -> Result<Int, CoreError> pure {
+    return value.map(|item| item + 1)
+}
+
+fn main() {
+    let found = find(true)
+    print(found.map(|value| value + 1).unwrapOr(0))
+    print(found.filter(|value| value > 3).unwrapOr(0))
+    print(found.filter(|value| value > 10).isNone())
+    print(found.andThen(|value| .Some(value * 2)).unwrapOr(0))
+    print(found.andThen(|_value| .None).isNone())
+    print(find(false).andThen(|value| { print("called"); .Some(value) }).isNone())
+    let narrowed: Int? = found.andThen(|value| .Some(value + 5))
+    print(narrowed.unwrapOr(0))
+    print(doubled(found).unwrapOr(0))
+
+    let ok = parse(true)
+    print(ok.map(|value| value + 5).unwrapOr(0))
+    print(ok.andThen(|value| .Ok(value * 2)).unwrapOr(0))
+    print(ok.andThen(|_value| .Err(CoreError.Bad)).isErr())
+    print(parse(false).map(|value| value + 5).isErr())
+    print(parse(false).andThen(|value| { print("called"); .Ok(value) }).isErr())
+    let narrowedResult: Result<Int, CoreError> = parse(true).andThen(|value| .Ok(value + 1))
+    print(narrowedResult.unwrapOr(0))
+    print(bumped(ok).unwrapOr(0))
+
+    let range = 1..4
+    print("{range.start()} {range.end()} {range.isInclusive()}")
+    print(range.contains(1))
+    print(range.contains(4))
+    print((1..=4).contains(4))
+    print((3..0).contains(2))
+
+    let missing: Option<Int> = .None
+    print(found.orElse(missing).unwrapOr(0))
+    print(missing.orElse(found).unwrapOr(0))
+    print(missing.unwrapOrElse(|| { print("none-fallback"); 7 }))
+    print(ok.ok().unwrapOr(0))
+    print(parse(false).ok().isNone())
+    print(parse(false).err().isSome())
+    print(parse(false).unwrapOrElse(|_error| { print("error-fallback"); 8 }))
+    print(parse(false).mapErr(|_error| OtherError.Worse).err())
+    print(ok.mapErr(|_error| OtherError.Worse).isOk())
+
+    print((1..4).len())
+    print((1..=4).len())
+    print((3..0).len())
+}

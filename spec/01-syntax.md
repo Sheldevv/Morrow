@@ -11,7 +11,7 @@ spellings; new code uses `view T`, `T?` and `..`.
 reference compiler implements today. This chapter is normative for 0.3 and
 marks design-only parts where they appear. The reference interpreter implements
 the brace form, records, maps, `view`/`mut`, `T?`, ranges, pipelines, `for mut`,
-`Result` and typed failure propagation. Traits, user generics, regions, multi-file
+`Result` and typed failure propagation. Traits, user generic types, regions, multi-file
 FFI and the indent form are not implemented.
 
 ## 1.1 Source form
@@ -215,9 +215,14 @@ pub fn parsePort(text: view Text) -> Port throws ParseError {
   `self`; see §1.6.
 - Contracts (`requires`, `ensures`) come after `where` and before the body; see
   [04](04-errors.md#46-contracts). They run at the function boundary.
-- Generic parameters (`fn f<T>(...)`) are parsed but not monomorphised in 0.3
-  (T090). The built-in `List`, `Map`, `Option` and `Result` are the generic types
-  that work.
+- Generic functions and `extend` methods are implemented: `fn f<T>(x: T) -> T`
+  and `fn m<T>(self: view Type, x: T) -> T` check by type-parameter
+  substitution and infer arguments from calls, closures, variadics, spreads and
+  the expected return type. Explicit calls use `f<Int>(x)` and
+  `obj.m<Text>(x)`. Generic function values report `T092`. User generic types,
+  aliases and classes remain refused with `T090`; bounds, traits and const
+  generics are design-only. The built-in `List`, `Map`, `Set`, `Queue`, `Stack`,
+  `Deque`, `Option` and `Result` are the generic types that work.
 
 ### Constants and statics
 
@@ -388,8 +393,9 @@ pub trait Repository {
 Traits hold method signatures, default bodies, associated types and associated
 constants. They hold no fields. See [05](05-objects.md). Trait declarations and
 conformance are **parsed but rejected** in 0.3 with P0102; `dyn` produces
-T091, and a generic function whose type parameters need runtime
-monomorphisation produces T090. Trait bodies above are design-only.
+T091, and user generic types or generic classes produce T090. Generic functions
+and generic methods without trait bounds are implemented; the trait bodies
+above and bounds remain design-only.
 
 ### Extensions and conformances
 
@@ -582,16 +588,31 @@ Shape.Circle(1.0)
   the call, not the type; renaming a parameter is a semver-minor change with a
   deprecation period ([20 §20.3](20-evolution.md#203-semver-for-a-language-with-effects)).
 - Default parameter values are allowed: `fn connect(host: Text, port: Int = 80)`.
-- Variadic parameters (`fn log(level: Level, parts: ...Text)`) are **parsed and
-  rejected** in 0.3 with T092. They are design-only.
+- Variadic parameters use a trailing ellipsis: `fn log(level: Level, parts: Text...)`.
+  The legacy spelling `...parts: Text` is also accepted. A variadic parameter
+  must be last, has no default and no view mode, and binds inside the function
+  as `List<Text>`. Calls may pass zero or more values of the element type.
+- `...values` in a call argument explicitly spreads a `List<T>` or fixed array
+  into a trailing variadic parameter. It is not implicit: `log(level, values)`
+  passes an ordinary argument (a type error for `Text...`, with a hint to write
+  `log(level, ...values)`). Spread cannot fill fixed parameters, cannot be named,
+  and no named or positional fixed argument may follow it. Variadic function
+  values are rejected with `T092`. Imported C variadic functions and the native
+  direct backend remain unsupported (`N001`).
 - No overload sets. A name resolves to exactly one function. Named and positional
-  arguments may be mixed; each name must match one parameter.
+  arguments may be mixed; each name must match one parameter. Positional
+  arguments cannot follow named arguments (a spread after fixed named arguments
+  is allowed).
 
-**Explicit type arguments are written only on a call whose path starts with a
-type name**, and only where the API needs them: `Json.decode<User>(text)`,
-`List<Int>.new()`. `Map<Text, Int>.new()` is also accepted because `Map` starts
-with a type name. A lowercase name followed by `<` is always a comparison, so the
-idiom for a value is still a typed binding:
+**Explicit type arguments** work on type-qualified calls such as
+`Json.decode<User>(text)`, `List<Int>.new()`, `List<Text>.of("a")`,
+`Map<Text, Int>.new()`, `Set<Int>.new()` / `Set<Int>.of(1)`, `Queue<Int>.new()`,
+`Stack<Int>.of(1, 2)`, `Deque<Int>.new()` and generic function or method calls:
+`identity<Int>(x)` and `obj.replaceWith<Text>(x)`. A lowercase function or
+method name directly followed by `<` with no space is parsed as explicit type
+arguments when it forms a call. Otherwise `<` after a value expression is a
+comparison, so a typed binding remains the usual way to supply an inferred
+type:
 
 ```morrow
 let scores: Map<Text, Int> = Map.new()
@@ -599,9 +620,7 @@ let table: Table<Particle> = Table.withCapacity(10_000)
 ```
 
 When inference has nothing to go on, the error is `cannot infer T`, and the
-fix-it inserts the annotation on the binding. This is the same rule that keeps
-parsing unambiguous: `<` after a name in expression position is always
-comparison, never a type argument.
+fix-it inserts the annotation on the binding.
 
 ### Pipelines
 
@@ -961,10 +980,13 @@ myapp/
   file imports are allowed there. Project-wide discovery adds no implicit import
   edges.
 - Multi-file project check, run, test, language-server analysis and native,
-  bytecode and fused builds are implemented. Native builds link C libraries,
-  fused builds for C-library programs use the native standalone executable and
-  select each dependency's library for the requested target, and bytecode
-  builds reject C-library imports with an explicit message. Pure-Morrow
+  bytecode and fused builds are implemented. Bytecode and fused builds run the
+  full module semantics; direct native builds resolve multi-file project types,
+  constants and unqualified functions inside the native core and report `N001`
+  outside it. Native builds link C libraries, fused builds for C-library
+  programs use the native standalone executable and select each dependency's
+  library for the requested target, and bytecode builds reject C-library
+  imports with an explicit message. Pure-Morrow
   `--fused --target NAME`/`--target all` builds fuse with prebuilt MorrowVM
   runtimes.
 

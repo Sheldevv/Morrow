@@ -1,0 +1,18 @@
+// Portable path helpers in std.fs.
+fn main() {
+    print(std.fs.join("base", "dir/file.txt"))
+    print(std.fs.join("base/", "/abs.txt"))
+    print(std.fs.normalize("a/./b/../c//d.txt"))
+    print(std.fs.isAbsolute("/tmp/file.txt"))
+    print(std.fs.isAbsolute("relative/file.txt"))
+    print(std.fs.resolve("/base", "other/file.txt"))
+    print(std.fs.resolve("/base/sub", "../up.txt"))
+    print(std.fs.parent("base/dir/file.txt"))
+    print(std.fs.parent("file.txt"))
+    print(std.fs.fileName("base/dir/file.txt"))
+    print(std.fs.fileStem("base/dir/archive.tar.gz"))
+    print(std.fs.extension("base/dir/archive.tar.gz"))
+    print(std.fs.extension("Makefile"))
+    print(std.fs.components("/a/./b/../c"))
+    print(std.fs.separator().len() > 0)
+}

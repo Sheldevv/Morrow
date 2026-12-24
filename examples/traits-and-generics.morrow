@@ -1,0 +1,50 @@
+// Generic classes, aliases, user traits, default methods and trait-bounded functions.
+trait Named {
+    fn name(self: view Self) -> Text
+    fn label(self: view Self) -> Text { return "[{self.name()}]" }
+}
+
+class Box<T> {
+    value: T
+    constructor(value: T) { self.value = value }
+    fn get() -> T { self.value }
+}
+
+extend Box<T> : Named, ToText {
+    fn name() -> Text { return "box" }
+    fn toText() -> Text { return "Box({self.value})" }
+    fn clone() -> Box<T> { return Box(self.value) }
+}
+
+type IntBox = Box<Int>
+
+fn describe<T: ToText>(value: view T) -> Text pure {
+    return value.toText()
+}
+
+fn largest<T: Comparable>(items: view List<T>) -> T {
+    var best = items[0]
+    var i = 1
+    while i < items.len() {
+        if items[i].compare(best) > 0 { best = items[i] }
+        i += 1
+    }
+    return best
+}
+
+fn main() {
+    let b = Box(42)
+    let ib: IntBox = Box(7)
+    print(b.get())
+    print(ib.value)
+    print(describe(b))
+    print(b.label())
+    print(b.toText())
+    print(b.clone().get())
+    print(largest([3, 9, 2]))
+    print("abc".toText())
+    print(41.hash() == 41.hash())
+    print(41.equals(41))
+    print(1.compare(2))
+    print([1, 2, 3].iter().map(|x| x * 2).collect())
+}

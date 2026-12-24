@@ -1,0 +1,25 @@
+// Regular expressions with Regex values and std.text helpers.
+fn main() {
+    print(std.text.regexIsValid("[a-z]+"))
+    print(std.text.regexIsValid("("))
+    print(std.text.regexMatch("order-42", "[0-9]+").unwrap())
+    print(std.text.regexFind("order-42", "[0-9]+").unwrap())
+    print(std.text.regexFindIndex("order-42", "[0-9]+").unwrap())
+    print(std.text.regexFindAll("a1 b22 c333", "[0-9]+").unwrap())
+    print(std.text.regexReplace("a1b2c3", "([0-9])", "<$1>").unwrap())
+    print(std.text.regexSplit("one, two,three", ",\\s*").unwrap())
+
+    let date = Regex.new("([0-9]\{4\})-([0-9]\{2\})-([0-9]\{2\})").unwrap()
+    print(date.pattern())
+    print(date.groupCount())
+    print(date.isMatch("on 2026-12-23"))
+    print(date.find("on 2026-12-23"))
+    print(date.findAll("2026-01-02 and 2026-12-23"))
+    print(date.replace("date: 2026-12-23", "$2/$3/$1"))
+    print(date.split("2026-01-02/2026-12-23"))
+
+    let lazy = Regex.new("a+?").unwrap()
+    print(lazy.find("caaab"))
+    print(std.text.regexMatch("abc", "(").isErr())
+    print(Regex.new("[unterminated").isErr())
+}

@@ -1,0 +1,33 @@
+// Timestamps, calendar fields, durations and clocks.
+fn main(clock: Clock) {
+    print(std.time.formatIso(0))
+    print(std.time.formatIso(86_400_123))
+    print(std.time.parseIso("1970-01-02T00:00:00Z").unwrap())
+    print(std.time.parseIso("not a date").isErr())
+
+    print(std.time.year(0))
+    print(std.time.month(0))
+    print(std.time.day(0))
+    print(std.time.hour(3_600_000))
+    print(std.time.minute(120_000))
+    print(std.time.second(5_000))
+    print(std.time.millisecond(123))
+    print(std.time.weekday(0))
+    print(std.time.dayOfYear(31 * 86_400_000))
+
+    print(std.time.isLeapYear(2024))
+    print(std.time.isLeapYear(1900))
+    print(std.time.daysInMonth(2024, 2))
+    let stamp = std.time.fromParts(2024, 2, 29, 12, 30, 0).unwrap()
+    print(stamp)
+    print(std.time.formatIso(stamp))
+    print(std.time.fromParts(2023, 2, 29, 0, 0, 0).isErr())
+    print(std.time.startOfDay(90_061_000))
+
+    print(std.time.formatDuration(3_723_000))
+    print(std.time.formatDuration(-1_500))
+
+    print(clock.nowMillis() >= 0)
+    print(clock.monotonicMillis() >= 0)
+    print(clock.monotonicMillis() >= clock.monotonicMillis())
+}

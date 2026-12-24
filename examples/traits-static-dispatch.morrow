@@ -1,0 +1,31 @@
+// User traits with default methods and built-in protocols on a record type.
+trait Named {
+    fn name(self: view Self) -> Text
+    fn label(self: view Self) -> Text { return "[{self.name()}]" }
+}
+type Point = { x: Int, y: Int }
+extend Point : Named, Comparable, ToText {
+    fn name() -> Text { return "point" }
+    fn toText() -> Text { return "Point({self.x}, {self.y})" }
+    fn compare(other: view Point) -> Int {
+        if self.x < other.x { return -1 }
+        if self.x > other.x { return 1 }
+        return 0
+    }
+    fn clone() -> Point { return Point { x: self.x, y: self.y } }
+}
+fn describe(value: view Point) -> Text { return value.toText() }
+fn main() {
+    let p = Point { x: 1, y: 2 }
+    print(describe(p))
+    print(p.label())
+    print(p.compare(Point { x: 2, y: 1 }))
+    print(p.lessThan(Point { x: 2, y: 0 }))
+    print(p.clone().x)
+    print(42.toText())
+    print(1.compare(2))
+    print([3, 1, 2].sorted())
+    print([1, 2, 3].map(|x| x * 2))
+    let maybe: Int? = .Some(5)
+    print(maybe.unwrapOr(0))
+}

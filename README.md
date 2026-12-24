@@ -103,14 +103,20 @@ libraries, `--fused` C-library builds use the native standalone executable,
 runtime FFI, and bytecode builds reject C-library imports. Calling a C function
 in the interpreter outside a VM-fused payload panics with an explicit message.
 
-Not implemented yet: copy-on-write storage, regions, traits, user generic
-functions, concurrency, GC, general FFI, lazy iterators, a fixed-width bytecode
-lowering, and native code for aggregates. Multi-file source modules and
-pure-Morrow dependency modules build in native, bytecode and fused modes;
-packaged C libraries build natively and can be packaged into `--fused-vm`
-executables when each target has a shared library under `native/<platform>/`.
-The native backend covers the scalar core and refuses the rest with `N001`; the
-fused model runs the full language.
+Implemented for this milestone: user generic functions and generic methods
+with inference and explicit type arguments, `Queue`, `Stack`, `Deque` and
+`TextBuilder`, Unicode-aware text indexing, hex/Base64/UTF-8/code-point helpers,
+eager collection conversions, and richer `Option`/`Result`/`Range` helpers.
+
+Not implemented yet: copy-on-write storage, regions, traits and trait bounds,
+user generic types and aliases, const generics, lazy iterators and collection
+interfaces, concurrency, GC, general FFI, a fixed-width bytecode lowering and
+native code for aggregates. Multi-file source modules and pure-Morrow
+dependency modules build in native, bytecode and fused modes; packaged C
+libraries build natively and can be packaged into `--fused-vm` executables when
+each target has a shared library under `native/<platform>/`. The native
+backend covers the scalar core and refuses the rest with `N001`; the fused
+model runs the full language.
 [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) is the exact matrix.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md), [spec/25](spec/25-execution-models.md),

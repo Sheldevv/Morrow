@@ -1,0 +1,20 @@
+fn main() {
+    var m: Map<Text, Int> = map { "Ada": 10, "Grace": 20 }
+    m.insert("Linus", 30)
+    print(m.len())
+    print(m.get("Ada"))
+    print(m.getOrElse("missing", -1))
+    print(m.containsValue(20))
+    print(m.remove("Grace"))
+    print(m.merge(map { "Ada": 11, "New": 1 }).len())
+    print(m.mapValues(|v| v * 2).get("Ada"))
+    var seen: Set<Int> = Set.of(3, 1, 3, 2)
+    print(seen.len())
+    print(seen.sorted())
+    print(seen.insert(4))
+    print(seen.remove(1))
+    let other: Set<Int> = Set.of(2, 3, 5)
+    print(seen.union(other))
+    print(seen.intersection(other))
+    print(seen.difference(other))
+}

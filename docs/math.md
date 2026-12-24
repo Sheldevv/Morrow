@@ -149,3 +149,15 @@ count reports `T031`; an unknown helper reports `T011`. Runtime range failures
 (`factorial`, `fbm`/`fbm1` octaves, `randomRange`, `randomInt`, and integer
 overflow in `gcd`/`lcm`/`abs`) panic with exit code 101 and a message that names
 the helper.
+
+## Additional numeric and random helpers
+
+`std.math` adds `log(value, base)`, `fract(value)`, `wrap(value, low, high)`,
+`roundTo(value, digits)`, `approxEqual(a, b, tolerance)`,
+`moveTowards(current, target, maxDelta)`, `shuffle(list)` and
+`randomChoice(list)`. `seed(value)` continues to make random helpers
+deterministic. `Float.toInt`, `roundToInt`, `floorToInt` and `ceilToInt` return
+`Option<Int>` (`.None` for NaN or out-of-range values); `sqrt`, `abs`, `min`,
+`max`, `clamp`, `log` and the other pure helpers remain callable from `pure`
+functions. `randomChoice` on an empty list panics; `shuffle` returns a new
+list and leaves the input unchanged.

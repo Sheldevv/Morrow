@@ -1,0 +1,23 @@
+enum Shape {
+    Circle(radius: Float)
+    Rect(width: Float, height: Float)
+}
+
+extend Shape {
+    fn area(self: view Shape) -> Float {
+        return match self {
+            .Circle(radius) => 3.0 * radius * radius
+            .Rect(width, height) => width * height
+        }
+    }
+}
+
+fn main() {
+    let shapes: List<Shape> = [
+        Shape.Circle(2.0),
+        Shape.Rect(3.0, 4.0),
+    ]
+    for shape in shapes {
+        print("{shape.area():.1}")
+    }
+}

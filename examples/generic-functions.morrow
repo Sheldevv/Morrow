@@ -1,0 +1,79 @@
+// User generic functions and generic methods: inferred and explicit calls,
+// closures, variadic arguments, expected return types and recursion.
+enum Color { Red, Blue }
+
+type Holder = { values: List<Int> }
+
+extend Holder {
+    fn replaceWith<T>(self: view Holder, value: T) -> (List<Int>, T) {
+        return (self.values, value)
+    }
+}
+
+fn identity<T>(value: T) -> T pure {
+    return value
+}
+
+fn apply<A, B>(value: A, f: fn(A) -> B) -> B {
+    return f(value)
+}
+
+fn firstOr<T>(items: List<T>, fallback: T) -> T {
+    return items.first().unwrapOr(fallback)
+}
+
+fn emptyOf<T>() -> List<T> {
+    return List<T>.new()
+}
+
+fn pair<A, B>(left: A, right: B) -> (A, B) {
+    return (left, right)
+}
+
+fn collect<A, B>(items: List<A>, f: fn(A) -> B) -> List<B> {
+    return items.map(f)
+}
+
+fn countDown<T>(value: T, count: Int) -> T {
+    if count <= 0 { return value }
+    return countDown<T>(value, count - 1)
+}
+
+fn pickFirst<T>(fallback: T, items: T...) -> T {
+    if items.isEmpty() { return fallback }
+    return items.first().unwrapOr(fallback)
+}
+
+fn main() {
+    print(identity(42))
+    print(identity("hi"))
+    print(identity<Text>("explicit"))
+    print(apply(5, |x| x * 2))
+    print(apply("ab", |s| "{s}!"))
+    print(apply<Int, Text>(7, |x| "{x}!"))
+
+    print(firstOr([1, 2], 0))
+    print(firstOr(List<Text>.new(), "none"))
+    let numbers: List<Int> = emptyOf()
+    print(numbers)
+    let (count, color) = pair<Int, Color>(2, Color.Blue)
+    print(count)
+    print(color)
+    let (a, b) = pair([1], "two")
+    print(a)
+    print(b)
+
+    let holder = Holder { values: [1, 2] }
+    let (values, text) = holder.replaceWith("done")
+    print(values)
+    print(text)
+    let (more, explicit) = holder.replaceWith<Text>("method")
+    print(more)
+    print(explicit)
+
+    print(collect([1, 2, 3], |x| "{x}"))
+    print(countDown("x", 3))
+    print(pickFirst(0, 4, 5))
+    print(pickFirst("x", ...["a", "b"]))
+    print(pickFirst(7))
+}

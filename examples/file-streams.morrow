@@ -1,0 +1,63 @@
+// File streaming, directory operations and error handling with Fs.
+fn main(fs: Fs) throws IOError {
+    let root = "examples/.file-streams-demo"
+    if fs.exists(root) {
+        fs.removeDirAll(root)?
+    }
+    fs.createDirAll(std.fs.join(root, "nested/deep"))?
+    print(fs.isDir(root))
+    let path = std.fs.join(root, "notes.txt")
+    fs.writeText(path, "alpha\nbeta\n")?
+    fs.appendText(path, "gamma\n")?
+    print(fs.exists(path))
+    print(fs.isFile(path))
+    print(fs.size(path)?)
+
+    var reader = fs.openRead(path)?
+    print(reader.readLine()?)
+    print(reader.readLine()?)
+    print(reader.readLine()?)
+    print(reader.readLine()?)
+    print(reader.isClosed())
+    reader.close()?
+    print(reader.isClosed())
+    print(reader.readLine().isErr())
+
+    let out = std.fs.join(root, "nested/out.txt")
+    var writer = fs.openWrite(out)?
+    writer.writeLine("one")?
+    writer.writeLine("two")?
+    writer.flush()?
+    writer.close()?
+    var appender = fs.openAppend(out)?
+    appender.write("three\n")?
+    appender.writeBytes(List.of(65, 66))?
+    appender.close()?
+    print(fs.readText(out)?)
+
+    var binary = fs.openRead(out)?
+    print(binary.readBytes(3)?)
+    binary.close()?
+
+    let copy = std.fs.join(root, "copy.txt")
+    fs.copy(path, copy)?
+    let moved = std.fs.join(root, "moved.txt")
+    fs.rename(copy, moved)?
+    print(fs.exists(copy))
+    print(fs.exists(moved))
+
+    print(fs.listDir(root)?)
+    let walked = fs.walk(root)?
+    print(walked.len() >= 3)
+    print(fs.modifiedMillis(moved).isOk())
+
+    let bytesPath = std.fs.join(root, "bytes.bin")
+    fs.writeBytes(bytesPath, List.of(0, 1, 127, 255))?
+    print(fs.readBytes(bytesPath)?)
+    print(fs.openRead(std.fs.join(root, "missing.txt")).isErr())
+    print(fs.rename(std.fs.join(root, "missing.txt"), moved).isErr())
+    print(fs.writeBytes(bytesPath, List.of(256)).isErr())
+
+    fs.removeDirAll(root)?
+    print(fs.exists(root))
+}

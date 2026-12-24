@@ -1,0 +1,48 @@
+// Command-line parsing, help text, tables and terminal helpers.
+fn buildParser() -> ArgParser {
+    var parser = ArgParser.new("demo", "A demo command-line tool")
+    parser.flag("verbose", "v", "Enable verbose output")
+    parser.option("output", "o", "Output file")
+    parser.option("tag", "t", "Repeatable tag")
+    parser.positional("input", "Input file", true)
+    var build = ArgParser.new("build", "Build the project")
+    build.flag("release", "r", "Release mode")
+    build.positional("target", "Build target", false)
+    parser.command("build", "Build the project", build)
+    return parser
+}
+
+fn main(args: Args) {
+    let parser = buildParser()
+    print(parser.help().contains("-v, --verbose"))
+    print(parser.help().contains("-o, --output <value>"))
+    print(parser.help().contains("build"))
+
+    let parsed = parser
+        .parse(List.of("--verbose", "--output=out.txt", "--tag", "a", "--tag", "b", "main.morrow"))
+        .unwrap()
+    print(parsed.flag("verbose"))
+    print(parsed.option("output"))
+    print(parsed.option("missing"))
+    print(parsed.optionAll("tag"))
+    print(parsed.positional(0))
+    print(parsed.positionals())
+    print(parsed.command())
+
+    let sub = parser.parse(List.of("build", "-r", "linux")).unwrap()
+    print(sub.command())
+    print(sub.option("output").isNone())
+    let subArgs = sub.commandArgs().unwrap()
+    print(subArgs.flag("release"))
+    print(subArgs.positional(0))
+
+    print(parser.parse(List.of()).isErr())
+    print(parser.parse(List.of("--unknown")).isErr())
+
+    print(std.cli.bold("status"))
+    print(std.cli.table(List.of("name", "n"), List.of(List.of("Ada", "1"), List.of("Bob", "20"))))
+    print(std.cli.progressBar("load", 5, 10, 10))
+    print(std.cli.spinner(0, "working"))
+    print(std.cli.clearLine().len() > 0)
+    print(args.len() >= 0)
+}

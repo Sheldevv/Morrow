@@ -42,7 +42,8 @@ Type ::= Int | UInt | i8..i128 | u8..u128 | isize | usize
               | Bool | Char | Text | Unit | Json | Never
        | [T; N] | T[N]               fixed array
        | T[]                         dynamic array, same as List<T>
-       | List<T> | Map<K, V>         generic collections
+       | List<T> | Map<K, V> | Set<T> | Queue<T> | Stack<T> | Deque<T>
+                                      generic collections
        | {K: V}                     map type, same as Map<K, V>
        | { f: T, g: U }              anonymous structural record
        | (T, U, ...)                 tuple
@@ -342,15 +343,23 @@ fn firstWord<'r>(text: view Text@'r) -> Option<view Text@'r> { ... }
 ```
 
 Three parameter kinds are designed: type (`T`), const (`const N: usize`), region
-(`'r`). In 0.3 a generic function or user generic type is **parsed and
-rejected** (T090); only `List`, `Map`, `Option` and `Result` are generic. The
-rules in this section are design-only unless marked otherwise.
+(`'r`). Type parameters on functions and `extend` methods are implemented
+without bounds: calls infer type arguments from non-closure arguments,
+closures, variadic arguments and spreads, and the expected return type;
+explicit calls use `f<Int>(x)` or `obj.m<Text>(x)`. Generic function values
+report `T092`. User generic types, generic aliases and generic classes remain
+parsed and rejected with `T090`; only `List`, `Map`, `Set`, `Queue`, `Stack`,
+`Deque`, `Option` and `Result` are generic types. Traits, bounds, const
+generics, regions and the rules described as design-only below are not
+implemented.
 
-- **T-13. Monomorphisation (design-only).** Generic functions are instantiated
-  per concrete type argument. Instantiation happens in the calling crate (MIR is
-  stored in interface files). `@noMonomorphize` on a type argument chooses
-  dynamic dispatch; `--opt=size` makes that the default above a size threshold.
-  The reference compiler reports T090 instead of monomorphising.
+- **T-13. Monomorphisation (execute in the shared runtime).** The reference
+  checker substitutes type parameters for checking; the interpreter, bytecode
+  VM, fused executables and WebAssembly share one polymorphic runtime
+  evaluator, so generic functions and methods work without separate machine
+  code. The direct native C backend refuses generic definitions and calls with
+  `N001`. Compile-time monomorphisation in a separate native backend remains
+  design-only.
 - **T-14. Bounds are checked at the definition**, not at instantiation. A generic
   body may use only what its bounds promise. This is what keeps error messages
   local and monomorphisation cheap.

@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MAGIC: [u8; 8] = *b"MORROWBC";
 pub const FORMAT_MAJOR: u16 = 1;
-pub const FORMAT_MINOR: u16 = 1;
+pub const FORMAT_MINOR: u16 = 6;
 pub const HEADER_LEN: usize = 32;
 
 /// Largest image the loader accepts. This is a safety limit, not a language

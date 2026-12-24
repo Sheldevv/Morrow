@@ -5,7 +5,7 @@
 //! write back to the caller's place, errors are `Result` values, and a failing
 //! `main` exits with status 1.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,10 +14,22 @@ use morrow_diagnostics::Span;
 use morrow_semantics::Ty;
 use morrow_syntax::*;
 
+mod cli_support;
+mod crypto_impl;
+mod data_formats;
+mod db_impl;
 pub mod ffi;
+mod gui_impl;
 mod host_fs;
 mod host_io;
 mod host_math;
+mod host_sys;
+mod media_impl;
+mod regex_engine;
+mod stdlib;
+mod stdlib_ext;
+mod stdlib_sys;
+mod time_support;
 
 /// Reset the in-memory filesystem used by the WebAssembly playground build.
 /// Native builds read and write real files and do not use this function.
@@ -52,6 +64,54 @@ enum Value {
     Bytes(Vec<u8>),
     List(Vec<Value>),
     Map(Vec<(Value, Value)>),
+    Set(Vec<Value>),
+    Queue(VecDeque<Value>),
+    Stack(Vec<Value>),
+    Deque(VecDeque<Value>),
+    TextBuilder(String),
+    /// A compiled regular expression and its source pattern.
+    Regex(Rc<(String, regex_engine::Regex)>),
+    /// An open buffered file handle, indexed into `Interpreter::files`.
+    File(usize),
+    /// A lazy iterator pipeline.
+    Iterator(Box<stdlib::IterValue>),
+    /// A mutable command-line argument parser.
+    ArgParser(Box<cli_support::CommandSpec>),
+    /// Parsed command-line arguments.
+    ParsedArgs(Box<cli_support::ParsedCommand>),
+    /// Captured child process output and exit code.
+    ProcessOutput(Box<host_sys::ProcessResult>),
+    /// A duration stored as nanoseconds.
+    Duration(i64),
+    /// A date-time stored as UTC epoch milliseconds plus a display offset.
+    DateTime {
+        millis: i64,
+        offset_minutes: i32,
+    },
+    /// A buffered reader backed by a file handle or an in-memory text buffer.
+    BufferedReader(Rc<std::cell::RefCell<stdlib_ext::BufferedInput>>),
+    /// A buffered writer backed by a file handle or an in-memory byte buffer.
+    BufferedWriter(Rc<std::cell::RefCell<stdlib_ext::BufferedOutput>>),
+    /// A JSON document database handle.
+    Database(Rc<std::cell::RefCell<stdlib_ext::DatabaseHandle>>),
+    /// An RGBA image.
+    Image(Rc<std::cell::RefCell<media_impl::ImageData>>),
+    /// A cooperative message channel.
+    Channel(Rc<std::cell::RefCell<stdlib_ext::ChannelState>>),
+    /// A cooperative mutex guarding a value.
+    Mutex(Rc<std::cell::RefCell<Value>>),
+    /// An atomic integer.
+    AtomicInt(Rc<std::sync::atomic::AtomicI64>),
+    /// A queue of deferred tasks (closures).
+    TaskQueue(Rc<std::cell::RefCell<std::collections::VecDeque<Value>>>),
+    /// A TCP stream.
+    TcpStream(Rc<std::cell::RefCell<stdlib_ext::NetStream>>),
+    /// A TCP listener.
+    TcpListener(Rc<std::cell::RefCell<stdlib_ext::NetListener>>),
+    /// A UDP socket.
+    UdpSocket(Rc<std::cell::RefCell<stdlib_ext::UdpSocketState>>),
+    /// A spawned child process.
+    ChildProcess(Rc<std::cell::RefCell<stdlib_ext::ChildState>>),
     /// An object literal before it is known to be a declared record type.
     Record(Vec<(String, Value)>),
     Json(JsonValue),
@@ -110,6 +170,8 @@ enum Signal {
     Return(Value),
     Break(Option<String>),
     Continue(Option<String>),
+    /// A clean process exit requested by `std.sys`/`Process.exit`.
+    Exit(i32),
 }
 
 type Eval = Result<Value, Signal>;
@@ -199,10 +261,15 @@ struct Interpreter<'a> {
     ffi: Option<ffi::FfiRuntime>,
     input: InputSource,
     math_rng: host_math::MathRng,
+    files: Vec<Option<host_fs::OpenFile>>,
     live_output: bool,
     steps: u64,
     depth: usize,
     current_function: Option<String>,
+    call_stack: Vec<String>,
+    trait_impls: HashMap<String, Vec<String>>,
+    trait_defaults: HashMap<String, HashMap<String, FnDecl>>,
+    tmp_counter: u64,
 }
 
 const STEP_LIMIT: u64 = 50_000_000;
@@ -484,6 +551,21 @@ impl<'a> Interpreter<'a> {
         stdin: Option<String>,
         live_output: bool,
     ) -> Self {
+        let mut trait_impls: HashMap<String, Vec<String>> = HashMap::new();
+        let mut trait_defaults: HashMap<String, HashMap<String, FnDecl>> = HashMap::new();
+        {
+            let parsed = parse_program(morrow_semantics::BUILTIN_TRAITS_SOURCE);
+            for item in &parsed.program.items {
+                if let ItemKind::Trait(decl) = &item.kind {
+                    let entry = trait_defaults.entry(decl.name.clone()).or_default();
+                    for method in &decl.methods {
+                        if !method.is_abstract {
+                            entry.insert(method.name.clone(), method.clone());
+                        }
+                    }
+                }
+            }
+        }
         let mut functions = HashMap::new();
         let mut methods = HashMap::new();
         let mut structs = HashMap::new();
@@ -523,6 +605,24 @@ impl<'a> Interpreter<'a> {
                     };
                     for method in &decl.methods {
                         methods.insert((target.clone(), method.name.clone()), method.clone());
+                    }
+                    for trait_ty in &decl.traits {
+                        if let TypeKind::Path { path, .. } = &trait_ty.kind {
+                            if let Some(trait_name) = path.last() {
+                                trait_impls
+                                    .entry(target.clone())
+                                    .or_default()
+                                    .push(trait_name.clone());
+                            }
+                        }
+                    }
+                }
+                ItemKind::Trait(decl) => {
+                    let entry = trait_defaults.entry(decl.name.clone()).or_default();
+                    for method in &decl.methods {
+                        if !method.is_abstract {
+                            entry.insert(method.name.clone(), method.clone());
+                        }
                     }
                 }
                 _ => {}
@@ -592,6 +692,103 @@ impl<'a> Interpreter<'a> {
                 }
             }
         }
+        // Built-in error enums are constructible in source so user code can
+        // produce values such as `ParseError.Invalid("...")` directly.
+        let builtin_span = Span { start: 0, end: 0 };
+        let text_type = || TypeExpr {
+            kind: TypeKind::Path {
+                path: vec!["Text".into()],
+                args: Vec::new(),
+            },
+            span: builtin_span,
+        };
+        let int_type = || TypeExpr {
+            kind: TypeKind::Path {
+                path: vec!["Int".into()],
+                args: Vec::new(),
+            },
+            span: builtin_span,
+        };
+        let message_field = |name: &str| Field {
+            name: name.to_string(),
+            name_span: builtin_span,
+            ty: text_type(),
+            default: None,
+            public: true,
+        };
+        let variant = |name: &str, fields: VariantFields| Variant {
+            name: name.to_string(),
+            name_span: builtin_span,
+            fields,
+            span: builtin_span,
+        };
+        let mut insert_builtin_enum = |name: &str, variants: Vec<Variant>| {
+            enums.entry(name.to_string()).or_insert(EnumDecl {
+                name: name.to_string(),
+                name_span: builtin_span,
+                generics: Vec::new(),
+                bounds: Vec::new(),
+                variants,
+            });
+        };
+        insert_builtin_enum(
+            "IOError",
+            vec![
+                variant("NotFound", VariantFields::Unit),
+                variant("Denied", VariantFields::Unit),
+                variant(
+                    "Other",
+                    VariantFields::Named(vec![message_field("message")]),
+                ),
+            ],
+        );
+        insert_builtin_enum(
+            "ParseError",
+            vec![variant(
+                "Invalid",
+                VariantFields::Named(vec![message_field("message")]),
+            )],
+        );
+        insert_builtin_enum(
+            "JsonError",
+            vec![
+                variant(
+                    "InvalidSyntax",
+                    VariantFields::Named(vec![message_field("message")]),
+                ),
+                variant(
+                    "MissingField",
+                    VariantFields::Named(vec![message_field("message")]),
+                ),
+                variant(
+                    "NotSerializable",
+                    VariantFields::Named(vec![message_field("message")]),
+                ),
+            ],
+        );
+        for error_name in ["MediaError", "DbError", "NetError"] {
+            let mut variants = Vec::new();
+            for variant_name in ["InvalidInput", "NotFound", "Conflict", "Unsupported"] {
+                variants.push(variant(
+                    variant_name,
+                    VariantFields::Named(vec![message_field("message")]),
+                ));
+            }
+            insert_builtin_enum(error_name, variants);
+        }
+        insert_builtin_enum(
+            "OutOfRange",
+            vec![variant(
+                "Index",
+                VariantFields::Named(vec![Field {
+                    name: "index".into(),
+                    name_span: builtin_span,
+                    ty: int_type(),
+                    default: None,
+                    public: true,
+                }]),
+            )],
+        );
         Interpreter {
             functions,
             methods,
@@ -617,10 +814,15 @@ impl<'a> Interpreter<'a> {
             ffi: None,
             input: InputSource::new(stdin),
             math_rng: host_math::MathRng::new(),
+            files: Vec::new(),
             live_output,
             steps: 0,
             depth: 0,
             current_function: None,
+            call_stack: Vec::new(),
+            trait_impls,
+            trait_defaults,
+            tmp_counter: 0,
         }
     }
 
@@ -653,6 +855,13 @@ impl<'a> Interpreter<'a> {
             self.scopes.pop();
         }
         if let Err(signal) = self.initialize_globals() {
+            if let Signal::Exit(code) = signal {
+                return RunResult {
+                    stdout: self.stdout.clone(),
+                    stderr: self.stderr.clone(),
+                    exit_code: code,
+                };
+            }
             let message = self.signal_message(&signal);
             let (stream, code) = match signal {
                 Signal::Error(_) => ("error", 1),
@@ -681,7 +890,9 @@ impl<'a> Interpreter<'a> {
             };
             match capability.as_str() {
                 "Fs" | "Args" | "Clock" | "Rng" | "Net" | "Dyn" | "Gpu" | "Process" | "Assets"
-                | "Stdin" | "Stdout" | "Stderr" => values.push(Value::Capability(capability)),
+                | "Stdin" | "Stdout" | "Stderr" | "Env" | "System" => {
+                    values.push(Value::Capability(capability))
+                }
                 other => {
                     return RunResult {
                         stdout: self.stdout.clone(),
@@ -700,6 +911,11 @@ impl<'a> Interpreter<'a> {
                 stdout: self.stdout.clone(),
                 stderr: self.stderr.clone(),
                 exit_code: 0,
+            },
+            Err(Signal::Exit(code)) => RunResult {
+                stdout: self.stdout.clone(),
+                stderr: self.stderr.clone(),
+                exit_code: code,
             },
             Err(signal) => {
                 let message = self.signal_message(&signal);
@@ -742,6 +958,7 @@ impl<'a> Interpreter<'a> {
             Signal::Return(_) => "unexpected return at top level".into(),
             Signal::Break(_) => "unexpected break at top level".into(),
             Signal::Continue(_) => "unexpected continue at top level".into(),
+            Signal::Exit(code) => format!("exited with code {code}"),
         }
     }
 
@@ -841,7 +1058,7 @@ impl<'a> Interpreter<'a> {
         }
         if let Value::Json(json) = &value {
             if !matches!(target, Ty::Json) {
-                return decode_json_value(json, &target, &self.structs).map_err(
+                return decode_json_value(json, &target, &self.structs, &self.enums).map_err(
                     |(kind, message)| {
                         Signal::Panic(format!("dynamic conversion failed ({kind}): {message}"))
                     },
@@ -1083,6 +1300,7 @@ impl<'a> Interpreter<'a> {
             ExprKind::MethodCall {
                 receiver,
                 name,
+                type_args: _,
                 args,
             } => self.eval_method_call(receiver, name, args, expr),
             ExprKind::StructLit { path, fields } => {
@@ -1346,8 +1564,27 @@ impl<'a> Interpreter<'a> {
                     }
                     return Ok(Value::Unit);
                 }
-                let iterable = self.eval_expr(iter)?;
-                let items = self.iter_values(iterable)?;
+                let iterator_place = self.resolve_place(iter).ok().flatten();
+                let mut iterable = self.eval_expr(iter)?;
+                let items = if matches!(iterable, Value::Iterator(_)) {
+                    let mut items = Vec::new();
+                    while let Some(item) = stdlib::iter_next(self, &mut iterable, expr.span)? {
+                        self.tick()?;
+                        items.push(item);
+                        if items.len() > 10_000_000 {
+                            return Err(Signal::Panic(
+                                "a `for` loop over an iterator is limited to 10,000,000 elements"
+                                    .into(),
+                            ));
+                        }
+                    }
+                    if let Some((root, accessors)) = iterator_place {
+                        self.assign_root(&root, &accessors, iterable)?;
+                    }
+                    items
+                } else {
+                    self.iter_values(iterable)?
+                };
                 for item in items {
                     self.tick()?;
                     let bindings = self.match_pattern(pattern, &item).ok_or_else(|| {
@@ -1476,6 +1713,16 @@ impl<'a> Interpreter<'a> {
                 self.eval_cast(value, ty, expr.span)
             }
             ExprKind::Unsafe(block) => self.eval_block(block),
+            ExprKind::Spread(inner) => {
+                let value = self.eval_expr(inner)?;
+                match value {
+                    Value::List(_) | Value::Array(_) => Ok(value),
+                    other => Err(Signal::Panic(format!(
+                        "cannot spread {}; expected a list or fixed array",
+                        display_value(&other)
+                    ))),
+                }
+            }
         }
     }
 
@@ -1922,6 +2169,36 @@ impl<'a> Interpreter<'a> {
                     return self.eval_math_builtin(&segments[2], &values);
                 }
             }
+            if segments.len() == 3 && segments[0] == "std" && segments[1] == "text" {
+                if let Some(result) = stdlib_ext::eval_text(&segments[2], &values) {
+                    return result;
+                }
+                return self.eval_text_builtin(&segments[2], &values);
+            }
+            if segments.len() == 3 && segments[0] == "std" {
+                if let Some(result) =
+                    stdlib_sys::eval_namespace(self, &segments[1], &segments[2], &values, expr.span)
+                {
+                    return result;
+                }
+                if let Some(result) =
+                    stdlib_ext::eval_namespace(self, &segments[1], &segments[2], &values, expr.span)
+                {
+                    return result;
+                }
+            }
+            if segments.len() == 2 {
+                if let Some(result) =
+                    stdlib_sys::eval_static(self, &segments[0], &segments[1], &values, expr.span)
+                {
+                    return result;
+                }
+                if let Some(result) =
+                    stdlib_ext::eval_static(self, &segments[0], &segments[1], &values, expr.span)
+                {
+                    return result;
+                }
+            }
             if segments.len() >= 2 {
                 let type_name = segments[..segments.len() - 1].join(".");
                 let variant = segments.last().cloned().unwrap_or_default();
@@ -1941,6 +2218,39 @@ impl<'a> Interpreter<'a> {
                 }
                 if segments.len() == 2 && segments[0] == "Map" && segments[1] == "new" {
                     return Ok(Value::Map(Vec::new()));
+                }
+                if segments.len() == 2 && segments[0] == "Set" && segments[1] == "new" {
+                    return Ok(Value::Set(Vec::new()));
+                }
+                if segments.len() == 2 && segments[0] == "Set" && segments[1] == "of" {
+                    let mut items = Vec::new();
+                    for value in values {
+                        if !items.iter().any(|item| values_equal(item, &value)) {
+                            items.push(value);
+                        }
+                    }
+                    return Ok(Value::Set(items));
+                }
+                if segments.len() == 2 && segments[0] == "Queue" && segments[1] == "new" {
+                    return Ok(Value::Queue(VecDeque::new()));
+                }
+                if segments.len() == 2 && segments[0] == "Queue" && segments[1] == "of" {
+                    return Ok(Value::Queue(values.into_iter().collect()));
+                }
+                if segments.len() == 2 && segments[0] == "Stack" && segments[1] == "new" {
+                    return Ok(Value::Stack(Vec::new()));
+                }
+                if segments.len() == 2 && segments[0] == "Stack" && segments[1] == "of" {
+                    return Ok(Value::Stack(values));
+                }
+                if segments.len() == 2 && segments[0] == "Deque" && segments[1] == "new" {
+                    return Ok(Value::Deque(VecDeque::new()));
+                }
+                if segments.len() == 2 && segments[0] == "Deque" && segments[1] == "of" {
+                    return Ok(Value::Deque(values.into_iter().collect()));
+                }
+                if segments.len() == 2 && segments[0] == "TextBuilder" && segments[1] == "new" {
+                    return Ok(Value::TextBuilder(String::new()));
                 }
                 if segments.len() == 2 && segments[0] == "Json" && segments[1] == "parse" {
                     let text = values.first().map(display_value).unwrap_or_default();
@@ -2039,8 +2349,31 @@ impl<'a> Interpreter<'a> {
         path: &[String],
         type_args: &[TypeExpr],
         args: &[Arg],
-        _expr: &Expr,
+        expr: &Expr,
     ) -> Eval {
+        if path.len() == 1 {
+            let mut values = Vec::with_capacity(args.len());
+            for arg in args {
+                values.push(self.eval_expr(&arg.value)?);
+            }
+            if self.functions.contains_key(&path[0]) {
+                return self.call_value(Value::Function(path[0].clone()), values, expr.span);
+            }
+            if let Some(decl) = self.structs.get(&path[0]).cloned() {
+                return self.construct_type(&decl, args, values, expr.span);
+            }
+        }
+        if path.len() == 3 && path[0] == "std" {
+            let mut values = Vec::with_capacity(args.len());
+            for arg in args {
+                values.push(self.eval_expr(&arg.value)?);
+            }
+            if let Some(result) = stdlib_ext::eval_generic_call(
+                self, &path[1], &path[2], type_args, &values, expr.span,
+            ) {
+                return result;
+            }
+        }
         if path.len() == 2 && path[0] == "Json" && path[1] == "decode" {
             let target = type_args
                 .first()
@@ -2060,6 +2393,62 @@ impl<'a> Interpreter<'a> {
             };
             return Ok(self.decode_json(&json, &target));
         }
+        if path.len() == 2 && path[1] == "new" {
+            match path[0].as_str() {
+                "List" => return Ok(Value::List(Vec::new())),
+                "Map" => return Ok(Value::Map(Vec::new())),
+                "Set" => return Ok(Value::Set(Vec::new())),
+                "Queue" => return Ok(Value::Queue(VecDeque::new())),
+                "Stack" => return Ok(Value::Stack(Vec::new())),
+                "Deque" => return Ok(Value::Deque(VecDeque::new())),
+                "Iterator" => {
+                    return Ok(Value::Iterator(Box::new(stdlib::IterValue::from_values(
+                        Vec::new(),
+                    ))))
+                }
+                "TextBuilder" => return Ok(Value::TextBuilder(String::new())),
+                _ => {}
+            }
+        }
+        if path.len() == 2 && path[1] == "of" {
+            let mut values = Vec::with_capacity(args.len());
+            for arg in args {
+                values.push(self.eval_expr(&arg.value)?);
+            }
+            match path[0].as_str() {
+                "List" => return Ok(Value::List(values)),
+                "Set" => {
+                    let mut items = Vec::new();
+                    for value in values {
+                        if !items.iter().any(|item| values_equal(item, &value)) {
+                            items.push(value);
+                        }
+                    }
+                    return Ok(Value::Set(items));
+                }
+                "Queue" => return Ok(Value::Queue(values.into_iter().collect())),
+                "Stack" => return Ok(Value::Stack(values)),
+                "Deque" => return Ok(Value::Deque(values.into_iter().collect())),
+                "Iterator" => {
+                    return Ok(Value::Iterator(Box::new(stdlib::IterValue::from_values(
+                        values,
+                    ))))
+                }
+                _ => {}
+            }
+        }
+        if path.len() == 2 {
+            if let Some(result) =
+                stdlib_sys::eval_static(self, &path[0], &path[1], &Vec::new(), expr.span)
+            {
+                return result;
+            }
+            if let Some(result) =
+                stdlib_ext::eval_static(self, &path[0], &path[1], &Vec::new(), expr.span)
+            {
+                return result;
+            }
+        }
         Err(Signal::Panic(format!(
             "unknown generic function `{}`",
             path.join(".")
@@ -2069,7 +2458,7 @@ impl<'a> Interpreter<'a> {
     /// Turn a JSON value into a value of a static type. Every failure becomes a
     /// `JsonError` value with a path, never a panic.
     fn decode_json(&mut self, json: &JsonValue, ty: &Ty) -> Value {
-        match decode_json_value(json, ty, &self.structs) {
+        match decode_json_value(json, ty, &self.structs, &self.enums) {
             Ok(value) => ok_value(value),
             Err((kind, message)) => json_error(&kind, message),
         }
@@ -2114,6 +2503,28 @@ impl<'a> Interpreter<'a> {
             }
         }
         let place = self.resolve_place(receiver)?;
+        let new_method =
+            match stdlib::eval_method(self, &mut receiver_value, name, &values, expr.span) {
+                Some(result) => Some(result),
+                None => {
+                    stdlib_sys::eval_method(self, &mut receiver_value, name, &values, expr.span)
+                        .or_else(|| {
+                            stdlib_ext::eval_method(
+                                self,
+                                &mut receiver_value,
+                                name,
+                                &values,
+                                expr.span,
+                            )
+                        })
+                }
+            };
+        if let Some(result) = new_method {
+            if let Some((root, accessors)) = place.clone() {
+                self.assign_root(&root, &accessors, receiver_value)?;
+            }
+            return result;
+        }
         if let Some(result) =
             self.eval_builtin_method(&mut receiver_value, name, values.clone(), expr)
         {
@@ -2153,6 +2564,14 @@ impl<'a> Interpreter<'a> {
                 self.call_decl(&method, call_values, write_backs)
             })();
             self.active_module = previous;
+            return result;
+        }
+        if let Some(result) =
+            stdlib_ext::call_trait_method(self, &mut receiver_value, name, &values, expr.span)
+        {
+            if let Some((root, accessors)) = place.clone() {
+                self.assign_root(&root, &accessors, receiver_value)?;
+            }
             return result;
         }
         Err(Signal::Panic(format!(
@@ -2240,6 +2659,29 @@ impl<'a> Interpreter<'a> {
                 match self.input.read_all() {
                     Ok(text) => Ok(Value::Text(text)),
                     Err(error) => Err(Signal::Panic(format!("readAll: {error}"))),
+                }
+            }
+            "ask" => {
+                let prompt = values.first().map(display_value).unwrap_or_default();
+                self.stdout.push_str(&prompt);
+                self.flush_live_output();
+                match self.read_line_stripped() {
+                    Ok(Some(line)) => Ok(Value::Text(line)),
+                    Ok(None) => Ok(Value::Text(String::new())),
+                    Err(error) => Err(Signal::Panic(format!("ask: {error}"))),
+                }
+            }
+            "readInt" => {
+                let prompt = values.first().map(display_value).unwrap_or_default();
+                self.stdout.push_str(&prompt);
+                self.flush_live_output();
+                match self.read_line_stripped() {
+                    Ok(Some(line)) => Ok(match line.trim().parse::<i64>() {
+                        Ok(value) => ok_value(Value::Int(value)),
+                        Err(_) => err_value(parse_error(format!("`{line}` is not an integer"))),
+                    }),
+                    Ok(None) => Ok(err_value(parse_error("unexpected end of input".into()))),
+                    Err(error) => Err(Signal::Panic(format!("readInt: {error}"))),
                 }
             }
             other => Err(Signal::Panic(format!("unknown std.io function `{other}`"))),
@@ -2458,9 +2900,251 @@ impl<'a> Interpreter<'a> {
                     host_math::fbm1(x, octaves).map_err(Signal::Panic)?,
                 ))
             }
-            other => Err(Signal::Panic(format!(
-                "unknown std.math function `{other}`"
-            ))),
+            other => match stdlib::eval_math(self, other, values) {
+                Some(result) => result,
+                None => Err(Signal::Panic(format!(
+                    "unknown std.math function `{other}`"
+                ))),
+            },
+        }
+    }
+
+    fn eval_text_builtin(&mut self, name: &str, values: &[Value]) -> Eval {
+        let text_arg = |index: usize| -> Result<String, Signal> {
+            match values.get(index) {
+                Some(Value::Text(text)) => Ok(text.clone()),
+                _ => Err(Signal::Panic(format!(
+                    "std.text.{name} needs a Text argument at position {}",
+                    index + 1
+                ))),
+            }
+        };
+        match name {
+            "trim" => Ok(Value::Text(text_arg(0)?.trim().to_string())),
+            "toLower" => Ok(Value::Text(text_arg(0)?.to_lowercase())),
+            "toUpper" => Ok(Value::Text(text_arg(0)?.to_uppercase())),
+            "splitWhitespace" => {
+                let text = text_arg(0)?;
+                Ok(Value::List(
+                    text.split_whitespace()
+                        .map(|part| Value::Text(part.to_string()))
+                        .collect(),
+                ))
+            }
+            "split" => {
+                let text = text_arg(0)?;
+                let separator = text_arg(1)?;
+                Ok(Value::List(
+                    text.split(&separator)
+                        .map(|part| Value::Text(part.to_string()))
+                        .collect(),
+                ))
+            }
+            "join" => {
+                let items = match values.first() {
+                    Some(Value::List(items)) | Some(Value::Array(items)) => items,
+                    _ => {
+                        return Err(Signal::Panic(
+                            "std.text.join needs a list or fixed array as its first argument"
+                                .into(),
+                        ))
+                    }
+                };
+                let separator = text_arg(1)?;
+                let joined = items
+                    .iter()
+                    .map(display_value)
+                    .collect::<Vec<_>>()
+                    .join(&separator);
+                Ok(Value::Text(joined))
+            }
+            "contains" => {
+                let text = text_arg(0)?;
+                let needle = text_arg(1)?;
+                Ok(Value::Bool(text.contains(&needle)))
+            }
+            "startsWith" => {
+                let text = text_arg(0)?;
+                let prefix = text_arg(1)?;
+                Ok(Value::Bool(text.starts_with(&prefix)))
+            }
+            "endsWith" => {
+                let text = text_arg(0)?;
+                let suffix = text_arg(1)?;
+                Ok(Value::Bool(text.ends_with(&suffix)))
+            }
+            "replace" => {
+                let text = text_arg(0)?;
+                let from = text_arg(1)?;
+                let to = text_arg(2)?;
+                Ok(Value::Text(text.replace(&from, &to)))
+            }
+            "chars" => {
+                let text = text_arg(0)?;
+                Ok(Value::List(text.chars().map(Value::Char).collect()))
+            }
+            "lines" => {
+                let text = text_arg(0)?;
+                Ok(Value::List(
+                    text.lines()
+                        .map(|line| Value::Text(line.to_string()))
+                        .collect(),
+                ))
+            }
+            "bytes" | "encodeUtf8" => {
+                let text = text_arg(0)?;
+                Ok(Value::List(
+                    text.bytes().map(|byte| Value::Int(byte as i64)).collect(),
+                ))
+            }
+            "decodeUtf8" => {
+                let items =
+                    match values.first() {
+                        Some(Value::List(items)) | Some(Value::Array(items)) => items,
+                        _ => return Err(Signal::Panic(
+                            "std.text.decodeUtf8 needs a list or fixed array as its first argument"
+                                .into(),
+                        )),
+                    };
+                let mut bytes = Vec::with_capacity(items.len());
+                for (index, item) in items.iter().enumerate() {
+                    let Value::Int(value) = item else {
+                        return Err(Signal::Panic(
+                            "std.text.decodeUtf8 needs Int byte values".into(),
+                        ));
+                    };
+                    let Ok(byte) = u8::try_from(*value) else {
+                        return Ok(err_value(parse_error(format!(
+                            "byte value out of range at index {index}"
+                        ))));
+                    };
+                    bytes.push(byte);
+                }
+                Ok(match String::from_utf8(bytes) {
+                    Ok(text) => ok_value(Value::Text(text)),
+                    Err(error) => err_value(parse_error(format!(
+                        "invalid UTF-8 at byte {}",
+                        error.utf8_error().valid_up_to()
+                    ))),
+                })
+            }
+            "encodeHex" => {
+                let text = text_arg(0)?;
+                let mut out = String::with_capacity(text.len() * 2);
+                for byte in text.as_bytes() {
+                    out.push_str(&format!("{byte:02x}"));
+                }
+                Ok(Value::Text(out))
+            }
+            "decodeHex" => {
+                let text = text_arg(0)?;
+                Ok(match decode_hex(&text) {
+                    Ok(bytes) => match String::from_utf8(bytes) {
+                        Ok(decoded) => ok_value(Value::Text(decoded)),
+                        Err(_) => err_value(parse_error("hex data is not valid UTF-8".into())),
+                    },
+                    Err(message) => err_value(parse_error(message)),
+                })
+            }
+            "encodeBase64" => {
+                let text = text_arg(0)?;
+                Ok(Value::Text(encode_base64(text.as_bytes())))
+            }
+            "decodeBase64" => {
+                let text = text_arg(0)?;
+                Ok(match decode_base64(&text) {
+                    Ok(bytes) => match String::from_utf8(bytes) {
+                        Ok(decoded) => ok_value(Value::Text(decoded)),
+                        Err(_) => err_value(parse_error("base64 data is not valid UTF-8".into())),
+                    },
+                    Err(message) => err_value(parse_error(message)),
+                })
+            }
+            "codePoints" => {
+                let text = text_arg(0)?;
+                Ok(Value::List(
+                    text.chars()
+                        .map(|ch| Value::Int(ch as u32 as i64))
+                        .collect(),
+                ))
+            }
+            "fromCodePoints" => {
+                let items = match values.first() {
+                    Some(Value::List(items)) | Some(Value::Array(items)) => items,
+                    _ => return Err(Signal::Panic(
+                        "std.text.fromCodePoints needs a list or fixed array as its first argument"
+                            .into(),
+                    )),
+                };
+                let mut out = String::new();
+                for (index, item) in items.iter().enumerate() {
+                    let Value::Int(value) = item else {
+                        return Err(Signal::Panic(
+                            "std.text.fromCodePoints needs Int code point values".into(),
+                        ));
+                    };
+                    let code = u32::try_from(*value).ok().and_then(char::from_u32);
+                    match code {
+                        Some(ch) => out.push(ch),
+                        None => {
+                            return Ok(err_value(parse_error(format!(
+                                "invalid code point {value} at index {index}"
+                            ))))
+                        }
+                    }
+                }
+                Ok(ok_value(Value::Text(out)))
+            }
+            "charAt" => {
+                let text = text_arg(0)?;
+                let index = match values.get(1) {
+                    Some(Value::Int(value)) => *value,
+                    _ => return Err(Signal::Panic("std.text.charAt needs an Int index".into())),
+                };
+                Ok(
+                    match usize::try_from(index)
+                        .ok()
+                        .and_then(|position| text.chars().nth(position))
+                    {
+                        Some(ch) => some_value(Value::Char(ch)),
+                        None => none_value(),
+                    },
+                )
+            }
+            "repeat" => {
+                let text = text_arg(0)?;
+                let count = match values.get(1) {
+                    Some(Value::Int(value)) => *value,
+                    _ => {
+                        return Err(Signal::Panic(
+                            "std.text.repeat needs an Int count at position 2".into(),
+                        ))
+                    }
+                };
+                if count < 0 {
+                    return Err(Signal::Panic(
+                        "std.text.repeat needs a non-negative count".into(),
+                    ));
+                }
+                let count = count as usize;
+                let Some(total) = text.len().checked_mul(count) else {
+                    return Err(Signal::Panic("std.text.repeat result is too large".into()));
+                };
+                let mut repeated = String::new();
+                if repeated.try_reserve_exact(total).is_err() {
+                    return Err(Signal::Panic("std.text.repeat result is too large".into()));
+                }
+                for _ in 0..count {
+                    repeated.push_str(&text);
+                }
+                Ok(Value::Text(repeated))
+            }
+            other => match stdlib::eval_text(other, values) {
+                Some(result) => result,
+                None => Err(Signal::Panic(format!(
+                    "unknown std.text function `{other}`"
+                ))),
+            },
         }
     }
 
@@ -2469,7 +3153,7 @@ impl<'a> Interpreter<'a> {
         receiver: &mut Value,
         name: &str,
         args: Vec<Value>,
-        _expr: &Expr,
+        expr: &Expr,
     ) -> Option<Eval> {
         let original_receiver = receiver.clone();
         match (receiver, name) {
@@ -2516,6 +3200,73 @@ impl<'a> Interpreter<'a> {
             (Value::Text(text), "bytes") => Some(Ok(Value::List(
                 text.bytes().map(|byte| Value::Int(byte as i64)).collect(),
             ))),
+            (Value::Text(text), "charAt") => {
+                let Some(Value::Int(index)) = args.first() else {
+                    return Some(Err(Signal::Panic("Text.charAt needs an Int index".into())));
+                };
+                Some(Ok(
+                    match usize::try_from(*index)
+                        .ok()
+                        .and_then(|position| text.chars().nth(position))
+                    {
+                        Some(ch) => some_value(Value::Char(ch)),
+                        None => none_value(),
+                    },
+                ))
+            }
+            (Value::Text(text), "codePointAt") => {
+                let Some(Value::Int(index)) = args.first() else {
+                    return Some(Err(Signal::Panic(
+                        "Text.codePointAt needs an Int index".into(),
+                    )));
+                };
+                Some(Ok(
+                    match usize::try_from(*index)
+                        .ok()
+                        .and_then(|position| text.chars().nth(position))
+                    {
+                        Some(ch) => some_value(Value::Int(ch as u32 as i64)),
+                        None => none_value(),
+                    },
+                ))
+            }
+            (Value::Text(text), "slice") => {
+                let (Some(Value::Int(start)), Some(Value::Int(end))) = (args.first(), args.get(1))
+                else {
+                    return Some(Err(Signal::Panic(
+                        "Text.slice needs two Int indexes".into(),
+                    )));
+                };
+                let chars: Vec<char> = text.chars().collect();
+                let sliced = match (usize::try_from(*start), usize::try_from(*end)) {
+                    (Ok(start), Ok(end)) if start <= end && end <= chars.len() => {
+                        Some(chars[start..end].iter().collect::<String>())
+                    }
+                    _ => None,
+                };
+                Some(Ok(match sliced {
+                    Some(value) => some_value(Value::Text(value)),
+                    None => none_value(),
+                }))
+            }
+            (Value::Text(text), "indexOf") => {
+                let needle = args.first().map(display_value).unwrap_or_default();
+                Some(Ok(match text.find(&needle) {
+                    Some(byte_index) => {
+                        some_value(Value::Int(text[..byte_index].chars().count() as i64))
+                    }
+                    None => none_value(),
+                }))
+            }
+            (Value::Text(text), "lastIndexOf") => {
+                let needle = args.first().map(display_value).unwrap_or_default();
+                Some(Ok(match text.rfind(&needle) {
+                    Some(byte_index) => {
+                        some_value(Value::Int(text[..byte_index].chars().count() as i64))
+                    }
+                    None => none_value(),
+                }))
+            }
             (Value::Float(value), "sqrt") => Some(Ok(Value::Float(value.sqrt()))),
             (Value::Float(value), "abs") => Some(Ok(Value::Float(value.abs()))),
             (Value::Text(text), "parseInt") => Some(Ok(match text.trim().parse::<i64>() {
@@ -2540,15 +3291,54 @@ impl<'a> Interpreter<'a> {
                 items.clear();
                 Some(Ok(Value::Unit))
             }
+            (Value::List(items), "insert") => {
+                let index = match args.first() {
+                    Some(Value::Int(value)) => *value,
+                    _ => return Some(Err(Signal::Panic("List.insert needs an Int index".into()))),
+                };
+                let Some(value) = args.get(1).cloned() else {
+                    return Some(Err(Signal::Panic("List.insert needs a value".into())));
+                };
+                let Ok(position) = usize::try_from(index) else {
+                    return Some(Err(Signal::Panic(format!(
+                        "List.insert index {index} is out of bounds for length {}",
+                        items.len()
+                    ))));
+                };
+                if position > items.len() {
+                    return Some(Err(Signal::Panic(format!(
+                        "List.insert index {index} is out of bounds for length {}",
+                        items.len()
+                    ))));
+                }
+                items.insert(position, value);
+                Some(Ok(Value::Unit))
+            }
             (Value::List(items), "remove") => {
                 if let Some(value) = args.first() {
                     if let Some(index) = items.iter().position(|item| values_equal(item, value)) {
                         items.remove(index);
+                        Some(Ok(Value::Bool(true)))
+                    } else {
+                        Some(Ok(Value::Bool(false)))
                     }
-                    Some(Ok(Value::Unit))
                 } else {
                     Some(Err(Signal::Panic("remove needs a value".into())))
                 }
+            }
+            (Value::List(items), "removeAt") => {
+                let index = match args.first() {
+                    Some(Value::Int(value)) => *value,
+                    _ => {
+                        return Some(Err(Signal::Panic(
+                            "List.removeAt needs an Int index".into(),
+                        )))
+                    }
+                };
+                Some(Ok(match usize::try_from(index) {
+                    Ok(position) if position < items.len() => some_value(items.remove(position)),
+                    _ => none_value(),
+                }))
             }
             (Value::List(items), "pop") => Some(Ok(match items.pop() {
                 Some(value) => some_value(value),
@@ -2597,6 +3387,24 @@ impl<'a> Interpreter<'a> {
                 Some(Ok(Value::Bool(
                     items.iter().any(|item| values_equal(item, &needle)),
                 )))
+            }
+            (Value::List(items), "indexOf") => {
+                let needle = args.first().cloned().unwrap_or(Value::Unit);
+                Some(Ok(
+                    match items.iter().position(|item| values_equal(item, &needle)) {
+                        Some(index) => some_value(Value::Int(index as i64)),
+                        None => none_value(),
+                    },
+                ))
+            }
+            (Value::List(items), "lastIndexOf") => {
+                let needle = args.first().cloned().unwrap_or(Value::Unit);
+                Some(Ok(
+                    match items.iter().rposition(|item| values_equal(item, &needle)) {
+                        Some(index) => some_value(Value::Int(index as i64)),
+                        None => none_value(),
+                    },
+                ))
             }
             (Value::List(items), "join") => {
                 let separator = args.first().map(display_value).unwrap_or_default();
@@ -2662,6 +3470,11 @@ impl<'a> Interpreter<'a> {
                 items.reverse();
                 Some(Ok(Value::Unit))
             }
+            (Value::List(items), "reversed") => {
+                let mut copy = items.clone();
+                copy.reverse();
+                Some(Ok(Value::List(copy)))
+            }
             (Value::List(items), "map") => {
                 let function = args.first().cloned().unwrap_or(Value::Unit);
                 let mut out = Vec::with_capacity(items.len());
@@ -2691,8 +3504,491 @@ impl<'a> Interpreter<'a> {
                 }
                 Some(Ok(Value::List(out)))
             }
+            (Value::List(items), "flatMap") => {
+                let function = args.first().cloned().unwrap_or(Value::Unit);
+                let mut out = Vec::new();
+                for item in items.iter() {
+                    match self.call_value(function.clone(), vec![item.clone()], expr.span) {
+                        Ok(Value::List(part)) | Ok(Value::Array(part)) => out.extend(part),
+                        Ok(other) => {
+                            return Some(Err(Signal::Panic(format!(
+                                "List.flatMap function must return List, found {}",
+                                display_value(&other)
+                            ))))
+                        }
+                        Err(signal) => return Some(Err(signal)),
+                    }
+                }
+                Some(Ok(Value::List(out)))
+            }
+            (Value::List(items), "chunked") => {
+                let Some(Value::Int(size)) = args.first() else {
+                    return Some(Err(Signal::Panic("List.chunked needs an Int size".into())));
+                };
+                if *size <= 0 {
+                    return Some(Err(Signal::Panic(
+                        "List.chunked size must be positive".into(),
+                    )));
+                }
+                let size = *size as usize;
+                Some(Ok(Value::List(
+                    items
+                        .chunks(size)
+                        .map(|chunk| Value::List(chunk.to_vec()))
+                        .collect(),
+                )))
+            }
+            (Value::List(items), "take") => {
+                let Some(Value::Int(count)) = args.first() else {
+                    return Some(Err(Signal::Panic("List.take needs an Int count".into())));
+                };
+                if *count < 0 {
+                    return Some(Err(Signal::Panic(
+                        "List.take count must be non-negative".into(),
+                    )));
+                }
+                let count = (*count as usize).min(items.len());
+                Some(Ok(Value::List(items[..count].to_vec())))
+            }
+            (Value::List(items), "drop") => {
+                let Some(Value::Int(count)) = args.first() else {
+                    return Some(Err(Signal::Panic("List.drop needs an Int count".into())));
+                };
+                if *count < 0 {
+                    return Some(Err(Signal::Panic(
+                        "List.drop count must be non-negative".into(),
+                    )));
+                }
+                let count = (*count as usize).min(items.len());
+                Some(Ok(Value::List(items[count..].to_vec())))
+            }
+            (Value::List(items), "toSet") => {
+                let mut out: Vec<Value> = Vec::new();
+                for item in items.iter() {
+                    if !out.iter().any(|existing| values_equal(existing, item)) {
+                        out.push(item.clone());
+                    }
+                }
+                Some(Ok(Value::Set(out)))
+            }
+            (Value::List(items), "toQueue") => {
+                Some(Ok(Value::Queue(items.iter().cloned().collect())))
+            }
+            (Value::List(items), "toStack") => Some(Ok(Value::Stack(items.clone()))),
+            (Value::List(items), "toDeque") => {
+                Some(Ok(Value::Deque(items.iter().cloned().collect())))
+            }
+            (Value::List(items), "any") => {
+                let predicate = args.first().cloned().unwrap_or(Value::Unit);
+                for item in items.iter() {
+                    match self.call_value(predicate.clone(), vec![item.clone()], expr.span) {
+                        Ok(Value::Bool(true)) => return Some(Ok(Value::Bool(true))),
+                        Ok(Value::Bool(false)) => {}
+                        Ok(other) => {
+                            return Some(Err(Signal::Panic(format!(
+                                "List.any predicate must return Bool, found {}",
+                                display_value(&other)
+                            ))))
+                        }
+                        Err(signal) => return Some(Err(signal)),
+                    }
+                }
+                Some(Ok(Value::Bool(false)))
+            }
+            (Value::List(items), "all") => {
+                let predicate = args.first().cloned().unwrap_or(Value::Unit);
+                for item in items.iter() {
+                    match self.call_value(predicate.clone(), vec![item.clone()], expr.span) {
+                        Ok(Value::Bool(true)) => {}
+                        Ok(Value::Bool(false)) => return Some(Ok(Value::Bool(false))),
+                        Ok(other) => {
+                            return Some(Err(Signal::Panic(format!(
+                                "List.all predicate must return Bool, found {}",
+                                display_value(&other)
+                            ))))
+                        }
+                        Err(signal) => return Some(Err(signal)),
+                    }
+                }
+                Some(Ok(Value::Bool(true)))
+            }
+            (Value::List(items), "find") => {
+                let predicate = args.first().cloned().unwrap_or(Value::Unit);
+                for item in items.iter() {
+                    match self.call_value(predicate.clone(), vec![item.clone()], expr.span) {
+                        Ok(Value::Bool(true)) => return Some(Ok(some_value(item.clone()))),
+                        Ok(Value::Bool(false)) => {}
+                        Ok(other) => {
+                            return Some(Err(Signal::Panic(format!(
+                                "List.find predicate must return Bool, found {}",
+                                display_value(&other)
+                            ))))
+                        }
+                        Err(signal) => return Some(Err(signal)),
+                    }
+                }
+                Some(Ok(none_value()))
+            }
+            (Value::List(items), "findIndex") => {
+                let predicate = args.first().cloned().unwrap_or(Value::Unit);
+                for (index, item) in items.iter().enumerate() {
+                    match self.call_value(predicate.clone(), vec![item.clone()], expr.span) {
+                        Ok(Value::Bool(true)) => {
+                            return Some(Ok(some_value(Value::Int(index as i64))))
+                        }
+                        Ok(Value::Bool(false)) => {}
+                        Ok(other) => {
+                            return Some(Err(Signal::Panic(format!(
+                                "List.findIndex predicate must return Bool, found {}",
+                                display_value(&other)
+                            ))))
+                        }
+                        Err(signal) => return Some(Err(signal)),
+                    }
+                }
+                Some(Ok(none_value()))
+            }
+            (Value::List(items), "count") => {
+                let predicate = args.first().cloned().unwrap_or(Value::Unit);
+                let mut count = 0i64;
+                for item in items.iter() {
+                    match self.call_value(predicate.clone(), vec![item.clone()], expr.span) {
+                        Ok(Value::Bool(true)) => count += 1,
+                        Ok(Value::Bool(false)) => {}
+                        Ok(other) => {
+                            return Some(Err(Signal::Panic(format!(
+                                "List.count predicate must return Bool, found {}",
+                                display_value(&other)
+                            ))))
+                        }
+                        Err(signal) => return Some(Err(signal)),
+                    }
+                }
+                Some(Ok(Value::Int(count)))
+            }
+            (Value::List(items), "forEach") => {
+                let function = args.first().cloned().unwrap_or(Value::Unit);
+                for item in items.iter() {
+                    match self.call_value(function.clone(), vec![item.clone()], expr.span) {
+                        Ok(Value::Unit) => {}
+                        Ok(other) => {
+                            return Some(Err(Signal::Panic(format!(
+                                "List.forEach function must return Unit, found {}",
+                                display_value(&other)
+                            ))))
+                        }
+                        Err(signal) => return Some(Err(signal)),
+                    }
+                }
+                Some(Ok(Value::Unit))
+            }
+            (Value::List(items), "fold") => {
+                let mut accumulator = args.first().cloned().unwrap_or(Value::Unit);
+                let function = args.get(1).cloned().unwrap_or(Value::Unit);
+                for item in items.iter() {
+                    match self.call_value(
+                        function.clone(),
+                        vec![accumulator, item.clone()],
+                        expr.span,
+                    ) {
+                        Ok(value) => accumulator = value,
+                        Err(signal) => return Some(Err(signal)),
+                    }
+                }
+                Some(Ok(accumulator))
+            }
+            (Value::List(items), "reduce") => {
+                let function = args.first().cloned().unwrap_or(Value::Unit);
+                let Some(first) = items.first() else {
+                    return Some(Ok(none_value()));
+                };
+                let mut accumulator = first.clone();
+                for item in items.iter().skip(1) {
+                    match self.call_value(
+                        function.clone(),
+                        vec![accumulator, item.clone()],
+                        expr.span,
+                    ) {
+                        Ok(value) => accumulator = value,
+                        Err(signal) => return Some(Err(signal)),
+                    }
+                }
+                Some(Ok(some_value(accumulator)))
+            }
+            (Value::Set(items), "len") => Some(Ok(Value::Int(items.len() as i64))),
+            (Value::Set(items), "isEmpty") => Some(Ok(Value::Bool(items.is_empty()))),
+            (Value::Set(items), "contains") => {
+                let needle = args.first().cloned().unwrap_or(Value::Unit);
+                Some(Ok(Value::Bool(
+                    items.iter().any(|item| values_equal(item, &needle)),
+                )))
+            }
+            (Value::Set(items), "insert") => {
+                let Some(value) = args.first().cloned() else {
+                    return Some(Err(Signal::Panic("Set.insert needs a value".into())));
+                };
+                if items.iter().any(|item| values_equal(item, &value)) {
+                    Some(Ok(Value::Bool(false)))
+                } else {
+                    items.push(value);
+                    Some(Ok(Value::Bool(true)))
+                }
+            }
+            (Value::Set(items), "remove") => {
+                let Some(value) = args.first().cloned() else {
+                    return Some(Err(Signal::Panic("Set.remove needs a value".into())));
+                };
+                Some(Ok(
+                    match items.iter().position(|item| values_equal(item, &value)) {
+                        Some(index) => {
+                            items.remove(index);
+                            Value::Bool(true)
+                        }
+                        None => Value::Bool(false),
+                    },
+                ))
+            }
+            (Value::Set(items), "clear") => {
+                items.clear();
+                Some(Ok(Value::Unit))
+            }
+            (Value::Set(items), "values") => Some(Ok(Value::List(items.clone()))),
+            (Value::Set(items), "sorted") => {
+                let mut copy = items.clone();
+                copy.sort_by(compare_values);
+                Some(Ok(Value::List(copy)))
+            }
+            (Value::Set(items), "union") => {
+                let Some(Value::Set(other)) = args.first() else {
+                    return Some(Err(Signal::Panic("Set.union needs a Set argument".into())));
+                };
+                let mut out = items.clone();
+                for value in other {
+                    if !out.iter().any(|item| values_equal(item, value)) {
+                        out.push(value.clone());
+                    }
+                }
+                Some(Ok(Value::Set(out)))
+            }
+            (Value::Set(items), "intersection") => {
+                let Some(Value::Set(other)) = args.first() else {
+                    return Some(Err(Signal::Panic(
+                        "Set.intersection needs a Set argument".into(),
+                    )));
+                };
+                Some(Ok(Value::Set(
+                    items
+                        .iter()
+                        .filter(|item| other.iter().any(|value| values_equal(*item, value)))
+                        .cloned()
+                        .collect(),
+                )))
+            }
+            (Value::Set(items), "difference") => {
+                let Some(Value::Set(other)) = args.first() else {
+                    return Some(Err(Signal::Panic(
+                        "Set.difference needs a Set argument".into(),
+                    )));
+                };
+                Some(Ok(Value::Set(
+                    items
+                        .iter()
+                        .filter(|item| !other.iter().any(|value| values_equal(*item, value)))
+                        .cloned()
+                        .collect(),
+                )))
+            }
+            (Value::Set(items), "symmetricDifference") => {
+                let Some(Value::Set(other)) = args.first() else {
+                    return Some(Err(Signal::Panic(
+                        "Set.symmetricDifference needs a Set argument".into(),
+                    )));
+                };
+                let mut out: Vec<Value> = items
+                    .iter()
+                    .filter(|item| !other.iter().any(|value| values_equal(item, value)))
+                    .cloned()
+                    .collect();
+                for value in other {
+                    if !items.iter().any(|item| values_equal(item, value)) {
+                        out.push(value.clone());
+                    }
+                }
+                Some(Ok(Value::Set(out)))
+            }
+            (Value::Set(items), "isSubsetOf") => {
+                let Some(Value::Set(other)) = args.first() else {
+                    return Some(Err(Signal::Panic(
+                        "Set.isSubsetOf needs a Set argument".into(),
+                    )));
+                };
+                Some(Ok(Value::Bool(items.iter().all(|item| {
+                    other.iter().any(|value| values_equal(item, value))
+                }))))
+            }
+            (Value::Set(items), "isSupersetOf") => {
+                let Some(Value::Set(other)) = args.first() else {
+                    return Some(Err(Signal::Panic(
+                        "Set.isSupersetOf needs a Set argument".into(),
+                    )));
+                };
+                Some(Ok(Value::Bool(other.iter().all(|value| {
+                    items.iter().any(|item| values_equal(item, value))
+                }))))
+            }
+            (Value::Queue(items), "len") => Some(Ok(Value::Int(items.len() as i64))),
+            (Value::Queue(items), "isEmpty") => Some(Ok(Value::Bool(items.is_empty()))),
+            (Value::Queue(items), "clear") => {
+                items.clear();
+                Some(Ok(Value::Unit))
+            }
+            (Value::Queue(items), "contains") => {
+                let needle = args.first().cloned().unwrap_or(Value::Unit);
+                Some(Ok(Value::Bool(
+                    items.iter().any(|item| values_equal(item, &needle)),
+                )))
+            }
+            (Value::Queue(items), "values") => {
+                Some(Ok(Value::List(items.iter().cloned().collect())))
+            }
+            (Value::Queue(items), "enqueue") => {
+                let Some(value) = args.first().cloned() else {
+                    return Some(Err(Signal::Panic("Queue.enqueue needs a value".into())));
+                };
+                items.push_back(value);
+                Some(Ok(Value::Unit))
+            }
+            (Value::Queue(items), "dequeue") => Some(Ok(match items.pop_front() {
+                Some(value) => some_value(value),
+                None => none_value(),
+            })),
+            (Value::Queue(items), "front") | (Value::Queue(items), "back") => {
+                let value = if name == "front" {
+                    items.front()
+                } else {
+                    items.back()
+                };
+                Some(Ok(match value {
+                    Some(value) => some_value(value.clone()),
+                    None => none_value(),
+                }))
+            }
+            (Value::Stack(items), "len") => Some(Ok(Value::Int(items.len() as i64))),
+            (Value::Stack(items), "isEmpty") => Some(Ok(Value::Bool(items.is_empty()))),
+            (Value::Stack(items), "clear") => {
+                items.clear();
+                Some(Ok(Value::Unit))
+            }
+            (Value::Stack(items), "contains") => {
+                let needle = args.first().cloned().unwrap_or(Value::Unit);
+                Some(Ok(Value::Bool(
+                    items.iter().any(|item| values_equal(item, &needle)),
+                )))
+            }
+            (Value::Stack(items), "values") => Some(Ok(Value::List(items.clone()))),
+            (Value::Stack(items), "push") => {
+                let Some(value) = args.first().cloned() else {
+                    return Some(Err(Signal::Panic("Stack.push needs a value".into())));
+                };
+                items.push(value);
+                Some(Ok(Value::Unit))
+            }
+            (Value::Stack(items), "pop") => Some(Ok(match items.pop() {
+                Some(value) => some_value(value),
+                None => none_value(),
+            })),
+            (Value::Stack(items), "peek") => Some(Ok(match items.last() {
+                Some(value) => some_value(value.clone()),
+                None => none_value(),
+            })),
+            (Value::Deque(items), "len") => Some(Ok(Value::Int(items.len() as i64))),
+            (Value::Deque(items), "isEmpty") => Some(Ok(Value::Bool(items.is_empty()))),
+            (Value::Deque(items), "clear") => {
+                items.clear();
+                Some(Ok(Value::Unit))
+            }
+            (Value::Deque(items), "contains") => {
+                let needle = args.first().cloned().unwrap_or(Value::Unit);
+                Some(Ok(Value::Bool(
+                    items.iter().any(|item| values_equal(item, &needle)),
+                )))
+            }
+            (Value::Deque(items), "values") => {
+                Some(Ok(Value::List(items.iter().cloned().collect())))
+            }
+            (Value::Deque(items), "pushFront") => {
+                let Some(value) = args.first().cloned() else {
+                    return Some(Err(Signal::Panic("Deque.pushFront needs a value".into())));
+                };
+                items.push_front(value);
+                Some(Ok(Value::Unit))
+            }
+            (Value::Deque(items), "pushBack") => {
+                let Some(value) = args.first().cloned() else {
+                    return Some(Err(Signal::Panic("Deque.pushBack needs a value".into())));
+                };
+                items.push_back(value);
+                Some(Ok(Value::Unit))
+            }
+            (Value::Deque(items), "popFront") => Some(Ok(match items.pop_front() {
+                Some(value) => some_value(value),
+                None => none_value(),
+            })),
+            (Value::Deque(items), "popBack") => Some(Ok(match items.pop_back() {
+                Some(value) => some_value(value),
+                None => none_value(),
+            })),
+            (Value::Deque(items), "front") | (Value::Deque(items), "back") => {
+                let value = if name == "front" {
+                    items.front()
+                } else {
+                    items.back()
+                };
+                Some(Ok(match value {
+                    Some(value) => some_value(value.clone()),
+                    None => none_value(),
+                }))
+            }
+            (Value::TextBuilder(buffer), "append") | (Value::TextBuilder(buffer), "appendLine") => {
+                let text = args.first().map(display_value).unwrap_or_default();
+                buffer.push_str(&text);
+                if name == "appendLine" {
+                    buffer.push('\n');
+                }
+                Some(Ok(Value::Unit))
+            }
+            (Value::TextBuilder(buffer), "appendChar") => {
+                let Some(Value::Char(ch)) = args.first() else {
+                    return Some(Err(Signal::Panic(
+                        "TextBuilder.appendChar needs a Char".into(),
+                    )));
+                };
+                buffer.push(*ch);
+                Some(Ok(Value::Unit))
+            }
+            (Value::TextBuilder(buffer), "clear") => {
+                buffer.clear();
+                Some(Ok(Value::Unit))
+            }
+            (Value::TextBuilder(buffer), "len") => {
+                Some(Ok(Value::Int(buffer.chars().count() as i64)))
+            }
+            (Value::TextBuilder(buffer), "isEmpty") => Some(Ok(Value::Bool(buffer.is_empty()))),
+            (Value::TextBuilder(buffer), "build") => Some(Ok(Value::Text(buffer.clone()))),
             (Value::Map(entries), "len") => Some(Ok(Value::Int(entries.len() as i64))),
             (Value::Map(entries), "isEmpty") => Some(Ok(Value::Bool(entries.is_empty()))),
+            (Value::Map(entries), "clear") => {
+                entries.clear();
+                Some(Ok(Value::Unit))
+            }
+            (Value::Map(entries), "containsValue") => {
+                let needle = args.first().cloned().unwrap_or(Value::Unit);
+                Some(Ok(Value::Bool(
+                    entries
+                        .iter()
+                        .any(|(_, value)| values_equal(value, &needle)),
+                )))
+            }
             (Value::Map(entries), "insert") => {
                 let key = args.first().cloned().unwrap_or(Value::Unit);
                 let value = args.get(1).cloned().unwrap_or(Value::Unit);
@@ -2738,6 +4034,43 @@ impl<'a> Interpreter<'a> {
             (Value::Map(entries), "values") => Some(Ok(Value::List(
                 entries.iter().map(|(_, value)| value.clone()).collect(),
             ))),
+            (Value::Map(entries), "getOrElse") => {
+                let key = args.first().cloned().unwrap_or(Value::Unit);
+                let fallback = args.get(1).cloned().unwrap_or(Value::Unit);
+                Some(Ok(entries
+                    .iter()
+                    .find(|(existing, _)| values_equal(existing, &key))
+                    .map(|(_, value)| value.clone())
+                    .unwrap_or(fallback)))
+            }
+            (Value::Map(entries), "merge") => {
+                let Some(Value::Map(other)) = args.first() else {
+                    return Some(Err(Signal::Panic("Map.merge needs a Map argument".into())));
+                };
+                let mut out = entries.clone();
+                for (key, value) in other {
+                    if let Some(slot) = out
+                        .iter_mut()
+                        .find(|(existing, _)| values_equal(existing, key))
+                    {
+                        slot.1 = value.clone();
+                    } else {
+                        out.push((key.clone(), value.clone()));
+                    }
+                }
+                Some(Ok(Value::Map(out)))
+            }
+            (Value::Map(entries), "mapValues") => {
+                let function = args.first().cloned().unwrap_or(Value::Unit);
+                let mut out = Vec::with_capacity(entries.len());
+                for (key, value) in entries.iter() {
+                    match self.call_value(function.clone(), vec![value.clone()], expr.span) {
+                        Ok(mapped) => out.push((key.clone(), mapped)),
+                        Err(signal) => return Some(Err(signal)),
+                    }
+                }
+                Some(Ok(Value::Map(out)))
+            }
             (
                 Value::Enum {
                     type_name,
@@ -2771,6 +4104,39 @@ impl<'a> Interpreter<'a> {
             }
             (
                 Value::Enum {
+                    type_name, variant, ..
+                },
+                "orElse",
+            ) if type_name == "Option" => {
+                if variant == "Some" {
+                    Some(Ok(original_receiver))
+                } else {
+                    Some(Ok(args.first().cloned().unwrap_or_else(none_value)))
+                }
+            }
+            (
+                Value::Enum {
+                    type_name,
+                    variant,
+                    fields,
+                },
+                "unwrapOrElse",
+            ) if type_name == "Option" => {
+                if variant == "Some" {
+                    Some(Ok(fields
+                        .first()
+                        .map(|(_, value)| value.clone())
+                        .unwrap_or(Value::Unit)))
+                } else {
+                    let function = args.first().cloned().unwrap_or(Value::Unit);
+                    match self.call_value(function, Vec::new(), expr.span) {
+                        Ok(value) => Some(Ok(value)),
+                        Err(signal) => Some(Err(signal)),
+                    }
+                }
+            }
+            (
+                Value::Enum {
                     type_name,
                     variant,
                     fields,
@@ -2784,6 +4150,56 @@ impl<'a> Interpreter<'a> {
                         .unwrap_or(Value::Unit)))
                 } else {
                     Some(Err(Signal::Panic("unwrap on None".into())))
+                }
+            }
+            (
+                Value::Enum {
+                    type_name,
+                    variant,
+                    fields,
+                },
+                "map" | "filter" | "andThen",
+            ) if type_name == "Option" => {
+                if variant != "Some" {
+                    return Some(Ok(none_value()));
+                }
+                let original = fields
+                    .first()
+                    .map(|(_, value)| value.clone())
+                    .unwrap_or(Value::Unit);
+                let function = args.first().cloned().unwrap_or(Value::Unit);
+                match name {
+                    "map" => match self.call_value(function, vec![original], expr.span) {
+                        Ok(mapped) => Some(Ok(some_value(mapped))),
+                        Err(signal) => Some(Err(signal)),
+                    },
+                    "filter" => {
+                        match self.call_value(function, vec![original.clone()], expr.span) {
+                            Ok(Value::Bool(true)) => Some(Ok(some_value(original))),
+                            Ok(Value::Bool(false)) => Some(Ok(none_value())),
+                            Ok(other) => Some(Err(Signal::Panic(format!(
+                                "Option.filter predicate must return Bool, found {}",
+                                display_value(&other)
+                            )))),
+                            Err(signal) => Some(Err(signal)),
+                        }
+                    }
+                    _ => match self.call_value(function, vec![original], expr.span) {
+                        Ok(value) => {
+                            if matches!(
+                                &value,
+                                Value::Enum { type_name, .. } if type_name == "Option"
+                            ) {
+                                Some(Ok(value))
+                            } else {
+                                Some(Err(Signal::Panic(format!(
+                                    "Option.andThen callback must return Option, found {}",
+                                    display_value(&value)
+                                ))))
+                            }
+                        }
+                        Err(signal) => Some(Err(signal)),
+                    },
                 }
             }
             (
@@ -2814,6 +4230,158 @@ impl<'a> Interpreter<'a> {
                 } else {
                     Some(Ok(args.first().cloned().unwrap_or(Value::Unit)))
                 }
+            }
+            (
+                Value::Enum {
+                    type_name,
+                    variant,
+                    fields,
+                },
+                "ok",
+            ) if type_name == "Result" => {
+                if variant == "Ok" {
+                    Some(Ok(fields
+                        .first()
+                        .map(|(_, value)| some_value(value.clone()))
+                        .unwrap_or_else(none_value)))
+                } else {
+                    Some(Ok(none_value()))
+                }
+            }
+            (
+                Value::Enum {
+                    type_name,
+                    variant,
+                    fields,
+                },
+                "err",
+            ) if type_name == "Result" => {
+                if variant == "Err" {
+                    Some(Ok(fields
+                        .first()
+                        .map(|(_, value)| some_value(value.clone()))
+                        .unwrap_or_else(none_value)))
+                } else {
+                    Some(Ok(none_value()))
+                }
+            }
+            (
+                Value::Enum {
+                    type_name,
+                    variant,
+                    fields,
+                },
+                "unwrapOrElse",
+            ) if type_name == "Result" => {
+                if variant == "Ok" {
+                    Some(Ok(fields
+                        .first()
+                        .map(|(_, value)| value.clone())
+                        .unwrap_or(Value::Unit)))
+                } else {
+                    let error = fields
+                        .first()
+                        .map(|(_, value)| value.clone())
+                        .unwrap_or(Value::Unit);
+                    let function = args.first().cloned().unwrap_or(Value::Unit);
+                    match self.call_value(function, vec![error], expr.span) {
+                        Ok(value) => Some(Ok(value)),
+                        Err(signal) => Some(Err(signal)),
+                    }
+                }
+            }
+            (
+                Value::Enum {
+                    type_name,
+                    variant,
+                    fields,
+                },
+                "mapErr",
+            ) if type_name == "Result" => {
+                if variant == "Ok" {
+                    Some(Ok(original_receiver))
+                } else {
+                    let error = fields
+                        .first()
+                        .map(|(_, value)| value.clone())
+                        .unwrap_or(Value::Unit);
+                    let function = args.first().cloned().unwrap_or(Value::Unit);
+                    match self.call_value(function, vec![error], expr.span) {
+                        Ok(mapped) => Some(Ok(err_value(mapped))),
+                        Err(signal) => Some(Err(signal)),
+                    }
+                }
+            }
+            (
+                Value::Enum {
+                    type_name,
+                    variant,
+                    fields,
+                },
+                "map" | "andThen",
+            ) if type_name == "Result" => {
+                if variant != "Ok" {
+                    return Some(Ok(original_receiver));
+                }
+                let value = fields
+                    .first()
+                    .map(|(_, value)| value.clone())
+                    .unwrap_or(Value::Unit);
+                let function = args.first().cloned().unwrap_or(Value::Unit);
+                match self.call_value(function, vec![value], expr.span) {
+                    Ok(mapped) if name == "map" => Some(Ok(ok_value(mapped))),
+                    Ok(mapped) => {
+                        if matches!(
+                            &mapped,
+                            Value::Enum { type_name, .. } if type_name == "Result"
+                        ) {
+                            Some(Ok(mapped))
+                        } else {
+                            Some(Err(Signal::Panic(format!(
+                                "Result.andThen callback must return Result, found {}",
+                                display_value(&mapped)
+                            ))))
+                        }
+                    }
+                    Err(signal) => Some(Err(signal)),
+                }
+            }
+            (Value::Range { start, .. }, "start") => Some(Ok(Value::Int(*start))),
+            (Value::Range { end, .. }, "end") => Some(Ok(Value::Int(*end))),
+            (Value::Range { inclusive, .. }, "isInclusive") => Some(Ok(Value::Bool(*inclusive))),
+            (
+                Value::Range {
+                    start,
+                    end,
+                    inclusive,
+                },
+                "contains",
+            ) => {
+                let value = match args.first() {
+                    Some(Value::Int(value)) => *value,
+                    _ => {
+                        return Some(Err(Signal::Panic(
+                            "Range.contains needs an Int argument".into(),
+                        )))
+                    }
+                };
+                let inside = if *inclusive {
+                    *start <= value && value <= *end
+                } else {
+                    *start <= value && value < *end
+                };
+                Some(Ok(Value::Bool(inside)))
+            }
+            (
+                Value::Range {
+                    start,
+                    end,
+                    inclusive,
+                },
+                "len",
+            ) => {
+                let span = *end as i128 - *start as i128 + if *inclusive { 1 } else { 0 };
+                Some(Ok(Value::Int(span.max(0).min(i64::MAX as i128) as i64)))
             }
             (Value::Capability(capability), "readText") if capability == "Fs" => {
                 let path = args.first().map(display_value).unwrap_or_default();
@@ -2934,8 +4502,10 @@ impl<'a> Interpreter<'a> {
                 self.flush_live_output();
                 Some(Ok(Value::Unit))
             }
-            (_, "clone") => Some(Ok(original_receiver)),
-            _ => None,
+            _ => {
+                let _ = original_receiver;
+                None
+            }
         }
     }
 
@@ -3262,6 +4832,14 @@ impl<'a> Interpreter<'a> {
                     "Bytes" => Value::Bytes(Vec::new()),
                     "List" | "Slice" => Value::List(Vec::new()),
                     "Map" => Value::Map(Vec::new()),
+                    "Set" => Value::Set(Vec::new()),
+                    "Queue" => Value::Queue(VecDeque::new()),
+                    "Stack" => Value::Stack(Vec::new()),
+                    "Deque" => Value::Deque(VecDeque::new()),
+                    "TextBuilder" => Value::TextBuilder(String::new()),
+                    "Iterator" => {
+                        Value::Iterator(Box::new(stdlib::IterValue::from_values(Vec::new())))
+                    }
                     "Option" => none_value(),
                     _ => {
                         let Some(decl) = self.structs.get(&name).cloned() else {
@@ -3507,16 +5085,26 @@ impl<'a> Interpreter<'a> {
                 }
                 Ok((start..=last).map(Value::Int).collect())
             }
-            Value::List(items) | Value::Array(items) | Value::Tuple(items) => Ok(items),
+            Value::List(items) | Value::Array(items) | Value::Tuple(items) | Value::Set(items) => {
+                Ok(items)
+            }
+            Value::Queue(items) | Value::Deque(items) => Ok(items.into_iter().collect()),
+            Value::Stack(items) => Ok(items),
             Value::Text(text) => Ok(text.chars().map(Value::Char).collect()),
             Value::Map(entries) => Ok(entries
                 .into_iter()
                 .map(|(key, value)| Value::Tuple(vec![key, value]))
                 .collect()),
-            other => Err(Signal::Panic(format!(
-                "{} cannot be iterated",
-                display_value(&other)
-            ))),
+            Value::Iterator(mut iterator) => {
+                stdlib::iterator_item_list(&mut iterator, self, Span::new(0, 0))
+            }
+            other => match stdlib_ext::user_iter_values(self, other.clone(), Span::new(0, 0)) {
+                Some(result) => result,
+                None => Err(Signal::Panic(format!(
+                    "{} cannot be iterated",
+                    display_value(&other)
+                ))),
+            },
         }
     }
 
@@ -3754,16 +5342,24 @@ impl<'a> Interpreter<'a> {
         args: &[Arg],
         values: Vec<Value>,
     ) -> Result<(Vec<Value>, Vec<Option<(String, Vec<Accessor>)>>), Signal> {
-        let mut assigned: Vec<Option<usize>> = vec![None; params.len()];
+        let variadic = params.last().is_some_and(|param| param.variadic);
+        let fixed_len = if variadic {
+            params.len() - 1
+        } else {
+            params.len()
+        };
+        let mut assigned: Vec<Option<usize>> = vec![None; fixed_len];
         let mut next_positional = 0usize;
         for (arg_index, arg) in args.iter().enumerate() {
             let index = if let Some(name) = &arg.name {
-                params.iter().position(|param| param.name == *name)
+                params[..fixed_len]
+                    .iter()
+                    .position(|param| param.name == *name)
             } else {
-                while next_positional < params.len() && assigned[next_positional].is_some() {
+                while next_positional < fixed_len && assigned[next_positional].is_some() {
                     next_positional += 1;
                 }
-                let index = (next_positional < params.len()).then_some(next_positional);
+                let index = (next_positional < fixed_len).then_some(next_positional);
                 next_positional += 1;
                 index
             };
@@ -3773,9 +5369,36 @@ impl<'a> Interpreter<'a> {
                 }
             }
         }
+        let mut variadic_values = Vec::new();
+        if variadic {
+            for (arg_index, arg) in args.iter().enumerate() {
+                if assigned.contains(&Some(arg_index)) {
+                    continue;
+                }
+                let value = values.get(arg_index).cloned().unwrap_or(Value::Unit);
+                if matches!(arg.value.kind, ExprKind::Spread(_)) {
+                    match value {
+                        Value::List(items) | Value::Array(items) => variadic_values.extend(items),
+                        other => {
+                            return Err(Signal::Panic(format!(
+                                "cannot spread {}; expected a list or fixed array",
+                                display_value(&other)
+                            )))
+                        }
+                    }
+                } else {
+                    variadic_values.push(value);
+                }
+            }
+        }
         let mut ordered = Vec::with_capacity(params.len());
         let mut write_backs = Vec::with_capacity(params.len());
         for (index, param) in params.iter().enumerate() {
+            if index == fixed_len && variadic {
+                ordered.push(Value::List(variadic_values.clone()));
+                write_backs.push(None);
+                continue;
+            }
             if let Some(arg_index) = assigned[index] {
                 ordered.push(values.get(arg_index).cloned().unwrap_or(Value::Unit));
                 write_backs.push(if param.mode == ParamMode::Write {
@@ -3801,9 +5424,28 @@ impl<'a> Interpreter<'a> {
         write_backs: Vec<Option<(String, Vec<Accessor>)>>,
     ) -> Eval {
         if is_external_c_stub(function) {
+            // C variadics receive raw values in the ABI; unpack the list that
+            // `prepare_call` packs for Morrow's own variadic binding.
+            let raw_values = if function.params.last().is_some_and(|p| p.variadic)
+                && values.len() == function.params.len()
+            {
+                let mut flat = values[..values.len() - 1].to_vec();
+                match values.last() {
+                    Some(Value::List(items)) | Some(Value::Array(items)) => {
+                        flat.extend(items.iter().cloned())
+                    }
+                    Some(other) => flat.push(other.clone()),
+                    None => {}
+                }
+                flat
+            } else {
+                values.clone()
+            };
             if let Some(runtime) = self.ffi.as_mut() {
                 if runtime.has_function(&function.name) {
-                    return runtime.call(&function.name, &values).map_err(Signal::Panic);
+                    return runtime
+                        .call(&function.name, &raw_values)
+                        .map_err(Signal::Panic);
                 }
                 return Err(Signal::Panic(format!(
                     "VM-fused C interop has no ABI descriptor for function `{}`; rebuild the application with the current Morrow compiler",
@@ -3845,10 +5487,12 @@ impl<'a> Interpreter<'a> {
             }
         }
         let previous_function = self.current_function.replace(function.name.clone());
+        self.call_stack.push(function.name.clone());
         let mut result = match &function.body {
             FnBody::Block(block) => self.eval_block(block),
             FnBody::Expr(expr) => self.eval_expr(expr),
         };
+        self.call_stack.pop();
         self.current_function = previous_function;
         // `return` inside a function ends this call, not the program.
         result = match result {
@@ -4409,6 +6053,25 @@ fn values_equal(left: &Value, right: &Value) -> bool {
                         .unwrap_or(false)
                 })
         }
+        (Value::Set(a), Value::Set(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|item| b.iter().any(|other| values_equal(item, other)))
+        }
+        (Value::Queue(a), Value::Queue(b)) | (Value::Deque(a), Value::Deque(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| values_equal(a, b))
+        }
+        (Value::Stack(a), Value::Stack(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| values_equal(a, b))
+        }
+        (Value::TextBuilder(a), Value::TextBuilder(b)) => a == b,
+        (Value::Regex(a), Value::Regex(b)) => a.0 == b.0,
+        (Value::File(a), Value::File(b)) => a == b,
+        (Value::ProcessOutput(a), Value::ProcessOutput(b)) => {
+            a.exit_code == b.exit_code && a.stdout == b.stdout && a.stderr == b.stderr
+        }
+        (Value::Duration(a), Value::Duration(b)) => a == b,
+        (Value::DateTime { millis: a, .. }, Value::DateTime { millis: b, .. }) => a == b,
         (
             Value::Struct {
                 type_name: a,
@@ -4496,6 +6159,17 @@ fn value_type_name(value: &Value) -> String {
         Value::Bytes(_) => "Bytes".into(),
         Value::List(_) => "List".into(),
         Value::Map(_) => "Map".into(),
+        Value::Set(_) => "Set".into(),
+        Value::Queue(_) => "Queue".into(),
+        Value::Stack(_) => "Stack".into(),
+        Value::Deque(_) => "Deque".into(),
+        Value::TextBuilder(_) => "TextBuilder".into(),
+        Value::Regex(_) => "Regex".into(),
+        Value::File(_) => "File".into(),
+        Value::Iterator(_) => "Iterator".into(),
+        Value::ArgParser(_) => "ArgParser".into(),
+        Value::ParsedArgs(_) => "ParsedArgs".into(),
+        Value::ProcessOutput(_) => "ProcessOutput".into(),
         Value::Tuple(_) => "Tuple".into(),
         Value::Array(_) => "Array".into(),
         Value::Range { .. } => "Range".into(),
@@ -4506,6 +6180,20 @@ fn value_type_name(value: &Value) -> String {
         Value::Function(_) => "Fn".into(),
         Value::Closure(_) => "Fn".into(),
         Value::Capability(name) => name.clone(),
+        Value::Duration(_) => "Duration".into(),
+        Value::DateTime { .. } => "DateTime".into(),
+        Value::BufferedReader(_) => "BufferedReader".into(),
+        Value::BufferedWriter(_) => "BufferedWriter".into(),
+        Value::Database(_) => "Database".into(),
+        Value::Image(_) => "Image".into(),
+        Value::Channel(_) => "Channel".into(),
+        Value::Mutex(_) => "Mutex".into(),
+        Value::AtomicInt(_) => "AtomicInt".into(),
+        Value::TaskQueue(_) => "TaskQueue".into(),
+        Value::TcpStream(_) => "TcpStream".into(),
+        Value::TcpListener(_) => "TcpListener".into(),
+        Value::UdpSocket(_) => "UdpSocket".into(),
+        Value::ChildProcess(_) => "ChildProcess".into(),
     }
 }
 
@@ -4545,6 +6233,63 @@ fn format_value(value: &Value, spec: Option<&str>) -> String {
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("{{{parts}}}")
+        }
+        Value::Set(items) => {
+            let parts = items
+                .iter()
+                .map(|item| format_value(item, None))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{{{parts}}}")
+        }
+        Value::Queue(items) | Value::Deque(items) => {
+            let parts = items
+                .iter()
+                .map(|item| format_value(item, None))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let label = if matches!(value, Value::Queue(_)) {
+                "Queue"
+            } else {
+                "Deque"
+            };
+            format!("{label}[{parts}]")
+        }
+        Value::Stack(items) => {
+            let parts = items
+                .iter()
+                .map(|item| format_value(item, None))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("Stack[{parts}]")
+        }
+        Value::TextBuilder(buffer) => buffer.clone(),
+        Value::Regex(regex) => format!("/{}/", regex.0),
+        Value::File(id) => format!("<File #{id}>"),
+        Value::Iterator(_) => "<Iterator>".into(),
+        Value::ArgParser(parser) => format!("<ArgParser {}>", parser.name),
+        Value::ParsedArgs(parsed) => {
+            let mut parts = Vec::new();
+            for flag in &parsed.flags {
+                parts.push(format!("--{flag}"));
+            }
+            for (name, value) in &parsed.options {
+                parts.push(format!("--{name}={value}"));
+            }
+            for item in &parsed.positionals {
+                parts.push(item.clone());
+            }
+            if let Some(command) = &parsed.command {
+                parts.insert(0, command.clone());
+            }
+            format!("ParsedArgs[{}]", parts.join(" "))
+        }
+        Value::ProcessOutput(output) => {
+            format!(
+                "ProcessOutput[exit {}, {} bytes]",
+                output.exit_code,
+                output.stdout.len()
+            )
         }
         Value::Record(fields) => {
             let parts = fields
@@ -4589,6 +6334,37 @@ fn format_value(value: &Value, spec: Option<&str>) -> String {
         Value::Function(name) => format!("<fn {name}>"),
         Value::Closure(_) => "<closure>".into(),
         Value::Capability(name) => format!("<{name}>"),
+        Value::Duration(nanos) => {
+            if nanos % 1_000_000 == 0 {
+                format!("{}ms", nanos / 1_000_000)
+            } else {
+                format!("{nanos}ns")
+            }
+        }
+        Value::DateTime {
+            millis,
+            offset_minutes,
+        } => stdlib_ext::format_datetime(*millis, *offset_minutes, None),
+        Value::BufferedReader(_) => "<BufferedReader>".into(),
+        Value::BufferedWriter(_) => "<BufferedWriter>".into(),
+        Value::Database(_) => "<Database>".into(),
+        Value::Image(image) => {
+            let guard = image.borrow();
+            format!("<Image {}x{}>", guard.width(), guard.height())
+        }
+        Value::Channel(_) => "<Channel>".into(),
+        Value::Mutex(_) => "<Mutex>".into(),
+        Value::AtomicInt(atomic) => {
+            format!(
+                "<AtomicInt {}>",
+                atomic.load(std::sync::atomic::Ordering::SeqCst)
+            )
+        }
+        Value::TaskQueue(_) => "<TaskQueue>".into(),
+        Value::TcpStream(_) => "<TcpStream>".into(),
+        Value::TcpListener(_) => "<TcpListener>".into(),
+        Value::UdpSocket(_) => "<UdpSocket>".into(),
+        Value::ChildProcess(_) => "<ChildProcess>".into(),
     };
     if let Some(spec) = spec {
         text = apply_format(text, spec, value);
@@ -4827,7 +6603,21 @@ fn value_to_json(value: &Value) -> Result<JsonValue, String> {
         Value::Char(value) => JsonValue::Text(value.to_string()),
         Value::Text(text) => JsonValue::Text(text.clone()),
         Value::Json(json) => json.clone(),
-        Value::List(items) | Value::Array(items) | Value::Tuple(items) => JsonValue::Array(
+        Value::List(items) | Value::Array(items) | Value::Tuple(items) | Value::Set(items) => {
+            JsonValue::Array(
+                items
+                    .iter()
+                    .map(value_to_json)
+                    .collect::<Result<Vec<_>, _>>()?,
+            )
+        }
+        Value::Queue(items) | Value::Deque(items) => JsonValue::Array(
+            items
+                .iter()
+                .map(value_to_json)
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        Value::Stack(items) => JsonValue::Array(
             items
                 .iter()
                 .map(value_to_json)
@@ -4903,6 +6693,7 @@ fn decode_json_value(
     json: &JsonValue,
     ty: &Ty,
     structs: &HashMap<String, StructDecl>,
+    enums: &HashMap<String, EnumDecl>,
 ) -> Result<Value, (String, String)> {
     Ok(match ty {
         Ty::Json => Value::Json(json.clone()),
@@ -4964,15 +6755,78 @@ fn decode_json_value(
         Ty::Option(inner) => match json {
             JsonValue::Null if **inner == Ty::Json => some_value(Value::Json(JsonValue::Null)),
             JsonValue::Null => none_value(),
-            value => some_value(decode_json_value(value, inner, structs)?),
+            value => some_value(decode_json_value(value, inner, structs, enums)?),
         },
         Ty::List(inner) => match json {
             JsonValue::Array(items) => {
                 let mut values = Vec::with_capacity(items.len());
                 for item in items {
-                    values.push(decode_json_value(item, inner, structs)?);
+                    values.push(decode_json_value(item, inner, structs, enums)?);
                 }
                 Value::List(values)
+            }
+            other => {
+                return Err((
+                    "WrongType".into(),
+                    format!("expected an array, found {}", json_kind(other)),
+                ))
+            }
+        },
+        Ty::Set(inner) => match json {
+            JsonValue::Array(items) => {
+                let mut values: Vec<Value> = Vec::new();
+                for item in items {
+                    let value = decode_json_value(item, inner, structs, enums)?;
+                    if !values.iter().any(|existing| values_equal(existing, &value)) {
+                        values.push(value);
+                    }
+                }
+                Value::Set(values)
+            }
+            other => {
+                return Err((
+                    "WrongType".into(),
+                    format!("expected an array, found {}", json_kind(other)),
+                ))
+            }
+        },
+        Ty::Queue(inner) => match json {
+            JsonValue::Array(items) => {
+                let mut values = VecDeque::with_capacity(items.len());
+                for item in items {
+                    values.push_back(decode_json_value(item, inner, structs, enums)?);
+                }
+                Value::Queue(values)
+            }
+            other => {
+                return Err((
+                    "WrongType".into(),
+                    format!("expected an array, found {}", json_kind(other)),
+                ))
+            }
+        },
+        Ty::Stack(inner) => match json {
+            JsonValue::Array(items) => {
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    values.push(decode_json_value(item, inner, structs, enums)?);
+                }
+                Value::Stack(values)
+            }
+            other => {
+                return Err((
+                    "WrongType".into(),
+                    format!("expected an array, found {}", json_kind(other)),
+                ))
+            }
+        },
+        Ty::Deque(inner) => match json {
+            JsonValue::Array(items) => {
+                let mut values = VecDeque::with_capacity(items.len());
+                for item in items {
+                    values.push_back(decode_json_value(item, inner, structs, enums)?);
+                }
+                Value::Deque(values)
             }
             other => {
                 return Err((
@@ -4987,7 +6841,7 @@ fn decode_json_value(
                 for (name, field) in fields {
                     values.push((
                         Value::Text(name.clone()),
-                        decode_json_value(field, value, structs)?,
+                        decode_json_value(field, value, structs, enums)?,
                     ));
                 }
                 Value::Map(values)
@@ -5009,11 +6863,150 @@ fn decode_json_value(
                     return Err(("MissingField".into(), format!("missing field `{name}`")));
                 };
                 let _ = entries;
-                values.push((name.clone(), decode_json_value(value, field_ty, structs)?));
+                values.push((
+                    name.clone(),
+                    decode_json_value(value, field_ty, structs, enums)?,
+                ));
             }
             Value::Record(values)
         }
+        Ty::Generic(name, args) => {
+            if let Some(decl) = structs.get(name) {
+                let substitutions: HashMap<String, Ty> = decl
+                    .generics
+                    .iter()
+                    .cloned()
+                    .zip(args.iter().cloned())
+                    .collect();
+                let JsonValue::Object(entries) = json else {
+                    return Err(("WrongType".into(), "expected an object".into()));
+                };
+                let mut values = Vec::with_capacity(decl.fields.len());
+                for field in &decl.fields {
+                    let Some(field_ty) = substitute_type_expr(&field.ty, &substitutions) else {
+                        return Err((
+                            "NotSerializable".into(),
+                            format!("cannot decode the field `{}`", field.name),
+                        ));
+                    };
+                    let found = entries.iter().find(|(name, _)| name == &field.name);
+                    let value = match found {
+                        Some((_, value)) => decode_json_value(value, &field_ty, structs, enums)?,
+                        None => {
+                            if let Ty::Option(_) = field_ty {
+                                none_value()
+                            } else if let Some(default) = &field.default {
+                                literal_default_value(default).ok_or((
+                                    "MissingField".into(),
+                                    format!("missing field `{}`", field.name),
+                                ))?
+                            } else {
+                                return Err((
+                                    "MissingField".into(),
+                                    format!("missing field `{}`", field.name),
+                                ));
+                            }
+                        }
+                    };
+                    values.push((field.name.clone(), value));
+                }
+                Value::Struct {
+                    type_name: name.clone(),
+                    fields: values,
+                }
+            } else if enums.contains_key(name) {
+                decode_json_value(json, &Ty::Named(name.clone()), structs, enums)?
+            } else {
+                return Err((
+                    "NotSerializable".into(),
+                    format!("type `{name}` is not a record that can be decoded"),
+                ));
+            }
+        }
         Ty::Named(name) => {
+            if let Some(decl) = enums.get(name) {
+                let JsonValue::Object(entries) = json else {
+                    return Err(("WrongType".into(), "expected an object".into()));
+                };
+                let Some(variant_name) = entries.iter().find(|(key, _)| key == "tag").and_then(
+                    |(_, value)| match value {
+                        JsonValue::Text(text) => Some(text.clone()),
+                        _ => None,
+                    },
+                ) else {
+                    return Err(("MissingField".into(), "missing field `tag`".into()));
+                };
+                let Some(info) = decl
+                    .variants
+                    .iter()
+                    .find(|variant| variant.name == variant_name)
+                else {
+                    return Err((
+                        "WrongType".into(),
+                        format!("unknown variant `{variant_name}` for `{name}`"),
+                    ));
+                };
+                let mut fields = Vec::new();
+                match &info.fields {
+                    VariantFields::Unit => {}
+                    VariantFields::Tuple(types) => {
+                        for (index, ty) in types.iter().enumerate() {
+                            let key = index.to_string();
+                            let Some((_, field_json)) =
+                                entries.iter().find(|(name, _)| *name == key)
+                            else {
+                                return Err((
+                                    "MissingField".into(),
+                                    format!("missing field `{key}`"),
+                                ));
+                            };
+                            let field_ty = type_expr_to_ty(ty).ok_or((
+                                "NotSerializable".into(),
+                                format!("cannot decode the field `{key}`"),
+                            ))?;
+                            fields.push((
+                                key,
+                                decode_json_value(field_json, &field_ty, structs, enums)?,
+                            ));
+                        }
+                    }
+                    VariantFields::Named(defs) => {
+                        for field in defs {
+                            let field_ty = type_expr_to_ty(&field.ty).ok_or((
+                                "NotSerializable".into(),
+                                format!("cannot decode the field `{}`", field.name),
+                            ))?;
+                            let found = entries.iter().find(|(name, _)| name == &field.name);
+                            let value = match found {
+                                Some((_, value)) => {
+                                    decode_json_value(value, &field_ty, structs, enums)?
+                                }
+                                None => {
+                                    if let Ty::Option(_) = field_ty {
+                                        none_value()
+                                    } else if let Some(default) = &field.default {
+                                        literal_default_value(default).ok_or((
+                                            "MissingField".into(),
+                                            format!("missing field `{}`", field.name),
+                                        ))?
+                                    } else {
+                                        return Err((
+                                            "MissingField".into(),
+                                            format!("missing field `{}`", field.name),
+                                        ));
+                                    }
+                                }
+                            };
+                            fields.push((field.name.clone(), value));
+                        }
+                    }
+                }
+                return Ok(Value::Enum {
+                    type_name: name.clone(),
+                    variant: variant_name,
+                    fields,
+                });
+            }
             let Some(decl) = structs.get(name) else {
                 return Err((
                     "NotSerializable".into(),
@@ -5033,7 +7026,7 @@ fn decode_json_value(
                 };
                 let found = entries.iter().find(|(name, _)| name == &field.name);
                 let value = match found {
-                    Some((_, value)) => decode_json_value(value, &field_ty, structs)?,
+                    Some((_, value)) => decode_json_value(value, &field_ty, structs, enums)?,
                     None => {
                         if let Ty::Option(_) = field_ty {
                             none_value()
@@ -5066,6 +7059,43 @@ fn decode_json_value(
     })
 }
 
+fn substitute_type_expr(ty: &TypeExpr, map: &HashMap<String, Ty>) -> Option<Ty> {
+    match &ty.kind {
+        TypeKind::Option(inner) => Some(Ty::option(substitute_type_expr(inner, map)?)),
+        TypeKind::Read(inner) | TypeKind::Write(inner) => substitute_type_expr(inner, map),
+        TypeKind::Map(key, value) => Some(Ty::Map(
+            Box::new(substitute_type_expr(key, map)?),
+            Box::new(substitute_type_expr(value, map)?),
+        )),
+        TypeKind::Path { path, args } => {
+            if args.is_empty() && path.len() == 1 {
+                if let Some(found) = map.get(&path[0]) {
+                    return Some(found.clone());
+                }
+            }
+            if args.is_empty() {
+                return type_expr_to_ty(ty);
+            }
+            let name = path.last()?.as_str();
+            let resolved: Vec<Ty> = args
+                .iter()
+                .map(|arg| substitute_type_expr(arg, map))
+                .collect::<Option<Vec<_>>>()?;
+            Some(match (name, resolved.as_slice()) {
+                ("List", [inner]) => Ty::list(inner.clone()),
+                ("Set", [inner]) => Ty::set(inner.clone()),
+                ("Queue", [inner]) => Ty::queue(inner.clone()),
+                ("Stack", [inner]) => Ty::stack(inner.clone()),
+                ("Deque", [inner]) => Ty::deque(inner.clone()),
+                ("Option", [inner]) => Ty::option(inner.clone()),
+                ("Map", [key, value]) => Ty::Map(Box::new(key.clone()), Box::new(value.clone())),
+                _ => Ty::Generic(name.to_string(), resolved),
+            })
+        }
+        _ => type_expr_to_ty(ty),
+    }
+}
+
 /// Resolve the small type language the interpreter needs for decoding. The
 /// checker owns real resolution; this only covers field types that appear in a
 /// record that is decoded.
@@ -5092,6 +7122,28 @@ fn type_expr_to_ty(ty: &TypeExpr) -> Option<Ty> {
                 "Map" if args.len() == 2 => Some(Ty::Map(
                     Box::new(type_expr_to_ty(&args[0])?),
                     Box::new(type_expr_to_ty(&args[1])?),
+                )),
+                "Set" if args.len() == 1 => Some(Ty::set(type_expr_to_ty(&args[0])?)),
+                "Queue" if args.len() == 1 => Some(Ty::queue(type_expr_to_ty(&args[0])?)),
+                "Stack" if args.len() == 1 => Some(Ty::stack(type_expr_to_ty(&args[0])?)),
+                "Deque" if args.len() == 1 => Some(Ty::deque(type_expr_to_ty(&args[0])?)),
+                "TextBuilder" if args.is_empty() => Some(Ty::TextBuilder),
+                "Regex" if args.is_empty() => Some(Ty::Regex),
+                "File" if args.is_empty() => Some(Ty::File),
+                "Iterator" if args.len() == 1 => {
+                    Some(Ty::Iterator(Box::new(type_expr_to_ty(&args[0])?)))
+                }
+                "ArgParser" if args.is_empty() => Some(Ty::ArgParser),
+                "ParsedArgs" if args.is_empty() => Some(Ty::ParsedArgs),
+                "ProcessOutput" if args.is_empty() => Some(Ty::ProcessOutput),
+                "Option" if args.len() == 1 => Some(Ty::option(type_expr_to_ty(&args[0])?)),
+                "Result" if args.len() == 2 => Some(Ty::result(
+                    type_expr_to_ty(&args[0])?,
+                    std::collections::BTreeSet::from([type_expr_to_ty(&args[1])?.base_name()]),
+                )),
+                other if !args.is_empty() => Some(Ty::Generic(
+                    other.to_string(),
+                    args.iter().filter_map(type_expr_to_ty).collect(),
                 )),
                 other => Some(Ty::Named(other.to_string())),
             }
@@ -5443,6 +7495,8 @@ fn is_io_builtin_name(name: &str) -> bool {
             | "input"
             | "readLine"
             | "readAll"
+            | "ask"
+            | "readInt"
     )
 }
 
@@ -5481,6 +7535,147 @@ fn err_value(error: Value) -> Value {
         variant: "Err".into(),
         fields: vec![("0".into(), error)],
     }
+}
+
+fn parse_error(message: String) -> Value {
+    Value::Enum {
+        type_name: "ParseError".into(),
+        variant: "Invalid".into(),
+        fields: vec![("message".into(), Value::Text(message))],
+    }
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_hex(text: &str) -> Result<Vec<u8>, String> {
+    let bytes = text.as_bytes();
+    if bytes.len() % 2 != 0 {
+        return Err(format!(
+            "hex text must have an even number of digits, found {}",
+            bytes.len()
+        ));
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for index in (0..bytes.len()).step_by(2) {
+        let high = hex_digit(bytes[index]);
+        let low = hex_digit(bytes[index + 1]);
+        match (high, low) {
+            (Some(high), Some(low)) => out.push((high << 4) | low),
+            (None, _) => return Err(format!("invalid hex digit at position {index}")),
+            (_, None) => return Err(format!("invalid hex digit at position {}", index + 1)),
+        }
+    }
+    Ok(out)
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let first = chunk[0] as u32;
+        let second = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let third = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let number = (first << 16) | (second << 8) | third;
+        out.push(TABLE[((number >> 18) & 63) as usize] as char);
+        out.push(TABLE[((number >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((number >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(number & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn base64_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(byte - b'a' + 26),
+        b'0'..=b'9' => Some(byte - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+fn decode_base64(text: &str) -> Result<Vec<u8>, String> {
+    let bytes = text.as_bytes();
+    if bytes.len() % 4 != 0 {
+        return Err(format!(
+            "base64 text length must be a multiple of 4, found {}",
+            bytes.len()
+        ));
+    }
+    let group_count = bytes.len() / 4;
+    let mut out = Vec::with_capacity(group_count * 3);
+    for (group_index, chunk) in bytes.chunks(4).enumerate() {
+        let last = group_index + 1 == group_count;
+        let padding = chunk.iter().rev().take_while(|byte| **byte == b'=').count();
+        if padding > 2 {
+            return Err(format!(
+                "invalid base64 padding at position {}",
+                group_index * 4
+            ));
+        }
+        if padding > 0 && !last {
+            return Err(format!(
+                "unexpected base64 padding at position {}",
+                group_index * 4 + 4 - padding
+            ));
+        }
+        let data_len = 4 - padding;
+        let mut values = [0u8; 4];
+        for index in 0..data_len {
+            match base64_value(chunk[index]) {
+                Some(value) => values[index] = value,
+                None => {
+                    return Err(format!(
+                        "invalid base64 character at position {}",
+                        group_index * 4 + index
+                    ))
+                }
+            }
+        }
+        match padding {
+            2 => {
+                if values[1] & 0x0f != 0 {
+                    return Err(format!(
+                        "non-canonical base64 padding at position {}",
+                        group_index * 4
+                    ));
+                }
+                out.push((values[0] << 2) | (values[1] >> 4));
+            }
+            1 => {
+                if values[2] & 0x03 != 0 {
+                    return Err(format!(
+                        "non-canonical base64 padding at position {}",
+                        group_index * 4
+                    ));
+                }
+                out.push((values[0] << 2) | (values[1] >> 4));
+                out.push((values[1] << 4) | (values[2] >> 2));
+            }
+            _ => {
+                out.push((values[0] << 2) | (values[1] >> 4));
+                out.push((values[1] << 4) | (values[2] >> 2));
+                out.push((values[2] << 6) | values[3]);
+            }
+        }
+    }
+    Ok(out)
 }
 
 impl<'a> Interpreter<'a> {

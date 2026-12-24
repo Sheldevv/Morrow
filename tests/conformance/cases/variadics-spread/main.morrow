@@ -1,0 +1,24 @@
+use std.text
+
+fn sum(values: Int...) -> Int {
+    var total = 0
+    for value in values {
+        total += value
+    }
+    return total
+}
+
+fn joinWith(separator: Text = ",", words: Text...) -> Text {
+    return std.text.join(words, separator)
+}
+
+fn main() {
+    let values = [1, 2, 3]
+    print(sum())
+    print(sum(1, 2, 3))
+    print(sum(...values))
+    print(sum(1, ...values, 4))
+    print(joinWith())
+    print(joinWith("-", "a", "b"))
+    print(joinWith("|", ...["x", "y"]))
+}

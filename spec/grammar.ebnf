@@ -138,8 +138,11 @@ const_param    = "const" ident ":" type [ "=" expr ] ;
 type_param     = ident [ ":" bounds ] [ "=" type ] ;
 
 params         = param { "," param } ;
-param          = ident ":" type [ "=" expr ]
-               | "..." ident ":" type ;        (* variadic: parsed, rejected *)
+param          = ident ":" type [ "..." | "=" expr ]
+               | "..." ident ":" type ;        (* trailing ellipsis is canonical; prefix is legacy *)
+(* A variadic parameter is last, has no default, binds as List<type> and
+ * accepts zero or more arguments. Function values of variadic functions are
+ * rejected (T092); constructors and class header parameters reject variadics. *)
 bounds         = bound { "+" bound } ;
 bound          = type | "pure" ;
 
@@ -268,7 +271,8 @@ call_suffix    = "(" [ args ] ")" ;
 index_suffix   = "[" expr "]" ;                (* one index; use m[0][1] *)
 field_suffix   = "." ident [ "<" type_args ">" ] [ "(" [ args ] ")" ] ;
 args           = arg { "," arg } [ "," ] ;
-arg            = [ ident ":" ] expr ;
+arg            = [ ident ":" ] expr
+               | "..." expr ;                  (* spread: only for a variadic tail, not named *)
 
 primary        = literal
                | "(" [ expr { "," expr } ] ")"

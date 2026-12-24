@@ -1,0 +1,9 @@
+fn main(args: Args) {
+    print("count {args.len()}")
+    var index = 0
+    while index < args.len() {
+        let value = args.get(index) ?? "?"
+        print("{index}: {value}")
+        index += 1
+    }
+}

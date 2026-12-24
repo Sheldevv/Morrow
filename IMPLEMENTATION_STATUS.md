@@ -1,6 +1,6 @@
 # Morrow implementation status
 
-Version 0.6.4 — 19 December 2026.
+Version 0.6.4 — 24 December 2026.
 
 This file is the honest account of what the repository does. The specification
 in `spec/` describes the language; this implementation is the reference
@@ -12,14 +12,23 @@ Parsing alone is not support.
 
 | Model | Command | Status | Evidence |
 |---|---|---|---|
-| Interpreter | `morrow run FILE [ARGS...]` | Implemented for the current language | 58 current programs; `cargo test --workspace` |
-| Bytecode + VM | `morrow build --bytecode` then `morrow vm IMAGE\|PKG [ARGS...]` | Implemented; format `MBC1`, version 1.0; packages are verified and run from `bytecode/main.mbc` | Every runnable manifest program produces the same exact output as the interpreter (`bytecode_vm_matches_the_interpreter_for_every_manifest_program`); `package_command_builds_*` runs an archive through the VM |
-| Native compiler | `morrow build FILE` | Implemented for a documented core; the rest is refused | `hello`, `fizzbuzz`, `functions`, `models` compare exactly with the interpreter; direct tests in `morrow-native` |
+| Interpreter | `morrow run FILE [ARGS...]` | Implemented for the current language | 75 manifest entries (73 runnable, 1 test-runner, 1 compile-only check); `python3 tools/conformance.py`; `cargo test --workspace` |
+| Bytecode + VM | `morrow build --bytecode` then `morrow vm IMAGE\|PKG [ARGS...]` | Implemented; format `MBC1`, version 1.6; packages are verified and run from `bytecode/main.mbc` | Every runnable manifest program produces the same exact output as the interpreter (`bytecode_vm_matches_the_interpreter_for_every_manifest_program`); `tools/conformance.py` passes 73/73 runnable examples and 28/28 feature tests; `package_command_builds_*` runs an archive through the VM |
+| Native compiler | `morrow build FILE` | Implemented for a substantial core with documented `N001` limits; genuine C11 code generation and host C compiler | `tools/conformance.py`: 29/73 runnable examples and 11/28 feature tests pass natively with exact output, 44 examples and 17 feature tests report documented `N001` limits, zero mismatches; native parity tests in `cli.rs`, `core.rs`, `collections.rs`, `stdlib_milestone.rs`, `language_expansion.rs` (strict generated-C compile)
 | Fused VM + image | `morrow build --fused FILE` (legacy host) and `morrow build --fused --target NAME...` / `--target all` (prebuilt MorrowVM runtimes) | Implemented, with embedded assets, program arguments, multi-target output, checksum-verified runtime download/cache, offline and no-download modes, safe extraction and per-target reporting | `all_four_execution_models_print_the_same_output`, `fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`, `fused_executable_embeds_assets`; `fused_targets.rs` (19 tests); `fused_runtime.rs` (4 tests); runtime unit tests (8) |
 | True VM-fused + MPK | `morrow build --fused-vm [--target NAME...\|all] [FILE]` | Implemented for pure-Morrow and packaged C-library applications with target shared libraries; prebuilt v0.6.4 MorrowVM runtime + embedded MPK, no local compiler, release/offline/assets/cache/runtime-tag; FFI manifest v2 with target and target-resolved struct layouts; structs by value/returns, struct/opaque pointers, nested structs/arrays/typedef aliases, field access; x86_64 SysV, Windows x64 (fixed positional register/stack and sret stub), AArch64 dispatch; explicit unsupported-construct errors; relative asset paths preserved; Linux x86_64 and Windows x86_64 via Wine executed for FFI and raylib FlappyBird, macOS/AArch64 assembled only | `fused_targets.rs` VM-fused FFI/ABI/asset/Windows-assembly tests, `morrow-package` C ABI layout tests, `examples/raylib-flappybird` Linux/Xvfb and Windows/Wine acceptance; existing `vm_fused_c_library_builds_without_compiler_and_runs_standalone_with_assets`, `vm_fused_pure_app_all_targets_assets_release_cache_and_no_compiler`, `vm_fused_c_library_assembles_all_targets_with_target_shared_libraries`, `vm_fused_rejects_runtime_without_vm_fusion_marker_and_missing_shared_library` |
 
 The five models share the lexer, parser, checker, diagnostics and runtime.
 There is no second front end and no second error model.
+
+`tools/conformance.py` is the unified four-model harness (`interpreter`,
+`bytecode`, `fused`, `native`). It runs the same sources, compares stdout and
+exit status, separates compile and runtime failures, isolates feature cases in
+temporary project directories with resources, and verifies declared native
+`N001` limitations. The committed results live in
+[docs/backends.md](docs/backends.md) and the generated
+[docs/conformance/](docs/conformance/) inventory (`inventory.json`,
+`examples.md`, `features.md`).
 
 ## Ecosystem (v0.5)
 
@@ -28,7 +37,7 @@ There is no second front end and no second error model.
 | `.mpk` container | Implemented: `MORROWPK` 1.0, manifest, index, SHA-256 hashes, DEFLATE, dedup, lazy entries, deterministic output, safe extraction | `cargo test -p morrow-package` (17 tests including semver and signatures) |
 | Package CLI | Implemented: `morrow pkg` add, remove, install, update, tree, search, info, download, publish, verify, keygen, sign, yank, owners, report, register, login, logout, whoami, token create/revoke; top-level aliases; JSON output for search, info, tree and whoami; official `@morrow`/`@morrowlang` shorthand resolution with canonical manifest and lockfile identities | CLI tests `package_command_*`, `add_install_*`, `crates/morrow-cli/tests/ecosystem_v05.rs` and `namespace_shorthand.rs` |
 | Project kinds | `application`, `library`, `native-library`, `toolchain` in `[package] kind`; optional metadata (`authors`, `keywords`, `categories`, `homepage`, `repository`, `documentation`, `private`); semantic-version validation | Library and application package tests; ecosystem tests |
-| Source imports and project modules | Implemented for `morrow check`, `morrow run`, `morrow test` and `morrow lsp`: `[language] oop_mode` (`project`, `file`, `hybrid`; default `hybrid`), project-wide discovery, logical `package` declarations (project/hybrid), file imports, package imports, selected declarations, namespace aliases, brace groups, file globs (direct child files only) and package/group globs; `use` and `import` are synonyms. Direct `morrow.toml` dependencies load from path directories, `.mpk` project/shared cache, or registry download cached in `.morrow/packages`; `.mh` and C headers contribute docs, functions, parameters, constants, structs and enums; public `extend` methods work on imported types. Visibility covers `T012`, ambiguity `T013`, file-mode package `T014`, cross-package cycles `M-1`, and missing imports `T006`. Limits: bytecode/native `morrow build` rejects multi-file projects and library imports, `morrow package` packages one `src/lib.morrow`, C function bodies are not translated, transitive dependencies are not loaded, and there is no persistent build cache | CLI `crates/morrow-cli/tests/oop_packages.rs` (9 end-to-end tests); `cargo test -p morrow-lsp` (33 tests including project/file/hybrid modes, package alias completion, visibility diagnostics, cycle diagnostics, source reload, C/native imports); `cargo test -p morrow-package surface::tests`; `examples/oop/*` verified with `morrow run`/`check` |
+| Source imports and project modules | Implemented for `morrow check`, `morrow run`, `morrow test`, `morrow lsp` and `morrow build`: `[language] oop_mode` (`project`, `file`, `hybrid`; default `hybrid`), project-wide discovery, logical `package` declarations (project/hybrid), file imports, package imports, selected declarations, namespace aliases, brace groups, file globs (direct child files only) and package/group globs; `use` and `import` are synonyms. Direct `morrow.toml` dependencies load from path directories, `.mpk` project/shared cache, or registry download cached in `.morrow/packages`; `.mh` and C headers contribute docs, functions, parameters, constants, structs and enums; public `extend` methods work on imported types. Visibility covers `T012`, ambiguity `T013`, file-mode package `T014`, cross-package cycles `M-1`, and missing imports `T006`. Native, bytecode and fused `morrow build` include multi-file project sources: bytecode and fused run full module semantics; direct native builds compile project types, constants, and unqualified functions inside the native core and report `N001` outside it. Limits: bytecode builds reject C-library imports, `morrow package` packages one `src/lib.morrow`, C function bodies are not translated, transitive dependencies are not loaded, and there is no persistent build cache | CLI `crates/morrow-cli/tests/oop_packages.rs` (10 end-to-end tests, including multi-file builds in every OOP mode and package alias builds); `cargo test -p morrow-lsp` (33 tests including project/file/hybrid modes, package alias completion, visibility diagnostics, cycle diagnostics, source reload, C/native imports); `cargo test -p morrow-package surface::tests`; `examples/oop/*` verified with `morrow run`/`check` and bytecode/fused builds |
 | Official libraries | `libraries/morrow-gfx` (`@morrow/gfx`, pure Morrow software frame model), `libraries/morrow-gui` (`@morrow/gui`, pure Morrow layout and hit testing) and `libraries/raylib` (`@morrow/raylib`, raylib 6.2 headers and native libraries for Linux, macOS and Windows with a planned Morrow header); ready-to-upload `.mpk` files in `dist/packages/` | `morrow test libraries/morrow-gfx/src/lib.morrow`, `morrow test libraries/morrow-gui/src/lib.morrow`, `morrow test libraries/raylib/src/lib.morrow`; `morrow inspect dist/packages/*.mpk --list --verify` |
 | Dependencies | Path, git (`rev`, `tag`, `branch` pinned to a commit) and registry (HTTP(S) or local directory); lockfile with canonical identity, archive SHA-256, source, commit and dev flag; shared package cache and git cache; `--offline`; yanked versions skipped; dependency tree; shorthand resolves centrally in `morrow-package::identity` (unique official namespace wins, both official namespaces are an ambiguity error, explicit qualified names never fall back, legacy names keep their identity) | `ecosystem_v05.rs`: `remote_registry_end_to_end_*`, `git_dependencies_are_pinned_in_the_lockfile`; `namespace_shorthand.rs`; `morrow-package` identity tests; `morrow-registry` qualified HTTP route test |
 | Signatures | Ed25519 detached signatures (`morrow-signature-v1`) over format, name, version and archive SHA-256; keygen/sign/verify; registry verifies, stores and returns signatures; download writes `.sig.json`; tampered archives and wrong keys rejected | `morrow-package` signature tests; `remote_registry_end_to_end_*` (unsigned, signed, tampered) |
@@ -39,7 +48,7 @@ There is no second front end and no second error model.
 | Online playground (WebAssembly) | Implemented: `crates/morrow-wasm` compiles the parser, checker, interpreter, bytecode encoder/VM and native C generator to `website/wasm/morrow.wasm`; `#/playground` runs it in a Web Worker (`website/assets/morrow-worker.js`) with vendored Monaco Editor 0.52.2 and a Morrow language definition and a standard-input box passed to `std.io`. Users choose the bytecode VM (default), the interpreter or native C output, edit and run any example, run `@test` files, and see output, C source or rendered diagnostics. Browser sandbox: in-memory `Fs` seeded with `examples/words.txt`, `Assets` with `words.txt`, empty `Args`, `Clock.nowMillis` returns 0 | `node --test hosting/test/wasm.test.mjs` runs every example in `examples/manifest.tsv` through both the interpreter and bytecode VM, checks expected output and parity, checks the native C generator and its diagnostics, the in-memory filesystem, compile errors and failing tests; `tests/browser/playground.spec.js` checks Monaco, worker execution, all three engines, edits, Reset, reload, Ctrl+Enter, docs highlighting and mobile layout |
 | CI/CD | Workflows in `.github/workflows/ci.yml` and `release.yml`: Linux Rust tests and conformance checks, WebAssembly build and Node tests, Playwright browser tests, hosted Worker API tests, Linux/macOS/Windows builds and smoke tests; release validation, five-runner release matrix, VS Code `.vsix` and Zed extension packaging, archives, `SHA256SUMS`, `release-metadata.json` and GitHub Release publishing. The release workflow runs for a `v*` tag or for a `main` push whose workspace version has no tag yet; it creates the tag when starting from `main`. `tools/check_release.py` and `tools/build_release_metadata.py` validate metadata locally | GitHub Actions runs for `main`; local checks: `check_release.py --tag v0.6.0`, `build_release_metadata.py` on a sample directory, `npm run test:browser`, `node --test hosting/test/wasm.test.mjs` |
 | Plugins | External executables, API version check, explicit permission grants, no execution on install, help discovery | `plugin_install_does_not_execute_*`; 11 plugin unit tests |
-| Editor support | Language server (`morrow lsp` and standalone `morrow-lsp`), project source and dependency loading from `morrow.toml` using the shared checker and selected OOP mode (`project`/`file`/`hybrid`), project-wide and imported/package/alias/glob completions, hover and signature help, project-file and package go-to-definition, manifest and `.morrow` source reload, VS Code extension (manifest + source watchers, `package`/`import` highlighting, doc-block highlighting), Zed extension, tree-sitter grammar with `package`/`import`, `alias`, `class`, `constructor`, `init`, `extern c type` and qualified-attribute rules, brace groups and globs. Builtin docs cover `Number`, `Double`, `Integer`, `Boolean`, `String`; document symbols cover classes, aliases and struct attributes | `cargo test -p morrow-lsp` (34 tests: project/file/hybrid modes, package alias completion, visibility/cycle diagnostics, language-expansion symbols, source reload, C/native imports); CLI LSP test; `node editors/vscode/test/validate.js`; tree-sitter parse/query on package/import/language-expansion samples; `docs/editors.md` |
+| Editor support | Language server (`morrow lsp` and standalone `morrow-lsp`), project source and dependency loading from `morrow.toml` using the shared checker and selected OOP mode (`project`/`file`/`hybrid`), project-wide and imported/package/alias/glob completions, hover and signature help, project-file and package go-to-definition, manifest and `.morrow` source reload, VS Code extension (manifest + source watchers, `package`/`import` highlighting, doc-block highlighting), Zed extension, tree-sitter grammar with `package`/`import`, `alias`, `class`, `constructor`, `init`, `extern c type` and qualified-attribute rules, brace groups and globs. Builtin docs cover `Number`, `Double`, `Integer`, `Boolean`, `String`, `Queue`, `Stack`, `Deque`, `TextBuilder`, `Option`, `Result`, `Range`, collection/text methods and `std.text.*` path members with completion, hover and signature help; document symbols cover classes, aliases and struct attributes, and constructor inference completes `TextBuilder`/`Queue`/`Stack`/`Deque` values | `cargo test -p morrow-lsp` (41 tests: project/file/hybrid modes, package alias completion, visibility/cycle diagnostics, language-expansion symbols, source reload, C/native imports, new collection/TextBuilder/std.text completion, hover and signature help); CLI LSP test; `node editors/vscode/test/validate.js`; tree-sitter parse/query on package/import/language-expansion samples; `docs/editors.md` |
 
 Implemented limits that are not claimed as complete:
 
@@ -55,24 +64,28 @@ Implemented limits that are not claimed as complete:
 - **Compiler import:** `morrow check`, `morrow run`, `morrow test` and
   `morrow lsp` load project source files (with OOP modes, packages and flexible
   imports) and direct project dependencies (Morrow source, `.mh` and C headers).
-  Bytecode and native `morrow build` reject library imports and multi-file
-  project builds, C function bodies are not executed (calling one in the
-  interpreter panics with an explicit message), transitive dependencies are not
-  loaded, and external dependency definitions do not jump to source files yet.
+  Multiple files, OOP modes and project dependencies are included in native,
+  bytecode and fused `morrow build`; bytecode builds reject C-library imports,
+  native builds link C libraries and compile only the native core (other
+  features report `N001`), and C function bodies are not executed (calling one
+  in the interpreter panics with an explicit message). Transitive dependencies
+  are not loaded, and external dependency definitions do not jump to source
+  files yet.
 - **Toolchain linker/assembler:** declared, listed and displayed, but the
   built-in native backend does not invoke them.
 - **Plugins from the registry:** `morrow plugin install` accepts a local
   directory or downloaded `.mpk`; it does not fetch by name from a registry.
 
 The language gaps below are unchanged from 0.4 except where noted: user
-generics and traits parse and are refused with explicit diagnostics, FFI is
-refused, and concurrency and a fixed-width bytecode lowering are not
-implemented. Multi-file source organization is implemented for `morrow check`,
-`run`, `test` and `lsp` through project OOP modes, logical packages and
-file/package/glob imports; `morrow build` still compiles one source file and
-rejects multi-file projects with an explicit message. Project dependency
-imports use `use`/`import` and do not merge other `.morrow` source files into
-one build artifact.
+generic functions and generic methods are implemented, while user generic types,
+generic aliases, bounds and traits parse and are refused with explicit
+diagnostics; FFI is refused, and concurrency and a fixed-width bytecode
+lowering are not implemented. Multi-file source organization is implemented for `morrow check`,
+`run`, `test`, `lsp` and `morrow build` (native, bytecode and fused) through
+project OOP modes, logical packages and file/package/glob imports. Project
+dependency imports use `use`/`import`; pure-Morrow dependency modules embed
+into bytecode and fused builds, and packaged C libraries build natively or
+through `--fused-vm`.
 
 ### Runnable chapter 17 examples and Learn
 
@@ -83,12 +96,18 @@ one build artifact.
   They are listed in `examples/manifest.tsv` and checked with exact output by
   `python3 tools/check_examples.py`. The chapter keeps each section's teaching
   topic with the current language and states what is still future design
-  (traits, user generics, `@derive`, `Box`, `Set`, `Deque`, `comptime`, FFI,
+  (traits, user generic types and bounds, `@derive`, `Box`, `comptime`, FFI,
   async/parallel tasks, plugin ABI, allocators/unsafe, MMIO and GUI/game
   backends).
 - New built-in methods used by the examples: `Text.lines()`, `Text.bytes()`,
-  `Float.sqrt()`, `Float.abs()`, `List.first()`, `List.last()` and
-  `List.retain(predicate)`.
+  `Float.sqrt()`, `Float.abs()`, `List` helpers (`first`, `last`, `contains`,
+  `indexOf`, `lastIndexOf`, `reversed`, `removeAt`, `insert`, `remove`,
+  `add`, `retain(predicate)`, `any`, `all`, `find`, `findIndex`, `count`,
+  `flatMap`, `chunked`, `take`, `drop`, `toSet`/`toQueue`/`toStack`/`toDeque`,
+  `forEach`, `fold`, `reduce`), `Map` helpers (`clear`, `containsValue`),
+  `Set` (`Set.new`, `Set.of`, `values`, `sorted`, set algebra and iteration),
+  `Option.map/filter/andThen`, `Result.map/andThen` and
+  `Range.start/end/isInclusive/contains`.
 - A separate beginner **Learn** area (`learn/*.md`, `#/learn`) teaches the
   current language from zero programming knowledge. It has its own sidebar,
   search and version selector and is separate from Docs; all 43 Morrow code
@@ -100,6 +119,12 @@ one build artifact.
   length, then a fixed-width little-endian encoding of the checked program, its
   expression type table, the source name and length, and embedded assets.
 - The major version must match the VM; a newer minor version is rejected.
+- The current format is version `1.6`. Minor `6` appended `Ty::Generic`, `Ty::Duration`, `Ty::DateTime`, `Ty::TcpStream`, `Ty::TcpListener`, `Ty::UdpSocket`, `Ty::ChildProcess`, `Ty::BufferedReader`, `Ty::BufferedWriter`, `Ty::Database`, `Ty::Image`, `Ty::Channel`, `Ty::Mutex`, `Ty::AtomicInt` and `Ty::TaskQueue` for user generics, traits and the extended standard library; images with older minors remain loadable. Minor `5` added `Ty::Regex`, `Ty::File`, `Ty::Iterator`, `Ty::ArgParser`, `Ty::ParsedArgs` and `Ty::ProcessOutput`. Minor `2` added variadic spread
+  expression payloads, minor `3` appended `Ty::Set` to the type enum for the
+  built-in `Set`, and minor `4` appended `Ty::TypeParam`, `Ty::Queue`,
+  `Ty::Stack`, `Ty::Deque` and `Ty::TextBuilder` for generic functions/methods
+  and the new collection/builder types; images with older minors remain
+  loadable.
 - Every image is validated before execution: magic, length, checksum, format
   version, duplicate function names, asset names and sizes. A corrupt or
   truncated file is an error, never a panic.
@@ -113,29 +138,62 @@ one build artifact.
 
 ### Native backend
 
-Implemented for this core:
+Implemented for this core (verified by `tools/conformance.py`, the native
+positive tests and the existing strict generated-C FFI test):
 
-- `Int`, `Float`, `Bool`, `Text` and `Unit`, functions, literal constants,
-  bindings, assignment and compound assignment;
+- `Int`, `Float`, `Bool`, `Text`, `Number`, `Unit`, functions, recursion,
+  literal constants, global variables, bindings, destructuring `let` for
+  tuples/records, assignment and compound assignment;
 - checked integer arithmetic (overflow and division by zero panic with the same
-  exit code as the interpreter), comparison, boolean logic, bit operations;
-- `if`/`else if`/`else`, `while`, `loop`, range `for`, `break`, `continue`,
-  `return`;
-- `print`, `eprintln`, `panic`, `assert`, interpolation;
+  exit code as the interpreter), comparison, boolean logic, bit operations,
+  casts, float text formatting including `:.N` precision interpolation;
+- `if`/`else if`/`else` both as statement and value, `while`, `loop`, range
+  `for`, list `for`, `for mut` (including `continue` and element removal),
+  `break`, `continue`, `return`, `defer`;
+- records (`type`/object literals and structural record mapping), tuples,
+  unit enums, struct equality, field/fixed-key access, `extend` methods,
+  `view` parameters, implicit `self`, `mut self` methods;
+- closures with read-only captures and higher-order `List` callbacks;
+- generic `List<T>` for `Int`, `Text`, structs, nested lists and options:
+  literals, indexing, iteration, `List.new`/`List.of`, `len`, `isEmpty`,
+  `push`/`add`, `pop`, `get`, `first`, `last`, `removeAt`, `remove`, `clear`,
+  `insert`, `contains`, `indexOf`, `lastIndexOf`, `reverse`, `reversed`, `sort`,
+  `sorted`, `sortBy`, `sortedBy`, `take`, `drop`, `join`, `forEach`, `map`,
+  `filter`, `retain`, `any`, `all`, `find`, `findIndex`, `count`, `fold`,
+  `reduce`, `flatMap`, `chunked`;
+- `Option<T>`: `.Some`/`.None`, `??`, `isSome`, `isNone`, `unwrap`, `unwrapOr`,
+  `unwrapOrElse`, `map`, `filter`, `andThen`, `orElse`, `contains`, equality,
+  formatting and `match`;
+- `Text` methods: `len` (UTF-8 chars), `isEmpty`, `trim`, `toLower`/`toUpper`
+  (ASCII-only; see limits), `contains`, `startsWith`, `endsWith`, `split`,
+  `splitWhitespace`, `lines`, `bytes`, `replace`, `indexOf`, `lastIndexOf`,
+  `slice`, `clone`;
+- `print`, `eprintln`, `panic`, `assert`, interpolation and formatting for all
+  native value types; project multi-file functions/constants; `@struct` and
+  `pure` declarations in the native core;
 - `-O0`, `-O1`, `-O2`, `-O3`, `-Os`, `-Oz`; `--release` means `-O2` unless a
   level is given;
 - `--cc PATH`, `MORROW_CC_<TARGET>`, `<triple>-gcc`, and `clang --target=...`;
 - `--emit-c PATH` keeps the generated C11 source.
 
-Refused with `N001` (a clear diagnostic, never a silent fallback): lists, maps,
-records, enums, `Option`, errors and `throws`, views, closures, pattern matching,
-JSON, modules, `main` parameters, embedded assets, `std.io` input and formatted
-output, and any program whose project configuration or attributes request
-non-strict leniency. Use `--fused`
-or `--bytecode` for those. `N002` means the program has no `main`; `N003` is an
-internal missing type. Strict programs still require exact types in this tier:
-an annotated binding, a binary operand and a call argument must all have
-exactly the expected type.
+Refused with `N001` (a clear diagnostic, never a silent fallback): payload
+enums and payload pattern matching, `Result`, errors and `throws`, generic
+functions/methods and explicit type arguments, default/variadic parameters and
+spread, classes/constructors/`init`, `Map`, `Set`, `Queue`, `Stack`, `Deque`,
+`TextBuilder`, lazy `Iterator`, `Json`, `std.data`, regex, `std.text`
+codec/namespace helpers, `std.fs`, `std.io` input/formatted output, `std.sys`,
+`std.time`, `std.cli`, `std.collections` namespace functions, `main`
+capabilities (`Args`, `Env`, `System`, `Clock`, `Assets`), `Char`/`Bytes`, FFI
+and C libraries, non-strict leniency, contracts, and embedded assets. Use
+`--fused` or `--bytecode` for those. `N002` means the program has no `main`;
+`N003` is an internal missing type. Strict programs still require exact types in
+this tier: an annotated binding, a binary operand and a call argument must all
+have exactly the expected type.
+
+Known native limits that are not `N001`: `Text.toLower`/`toUpper` map ASCII
+only (the interpreter/VM map Unicode case); text and list storage is allocated
+for the process lifetime with no collector; complete tables are in
+[docs/backends.md](docs/backends.md).
 
 Targets are declared in `morrow-native/src/target.rs`: `x86_64-linux-gnu`,
 `x86_64-linux-musl`, `aarch64-linux-gnu`, `aarch64-linux-musl`,
@@ -274,29 +332,35 @@ Implemented and tested:
 
 | Area | What works | Test or example |
 |---|---|---|
-| List literals | `[1, 2, 3]`, nesting, indexing, `len`, `push`, `get`, `map`, `filter`, `sort`, `sortBy`; `map`/`filter` are eager | `eager_collection_calls_do_not_see_later_changes`, `arrays` |
-| Concise type syntax | `T[]` is `List<T>`; `T[N]` is a fixed array; suffixes chain, so `Int[]?` and `Int?[]` differ; `{K: V}` is `Map<K, V>`; after `type Name =`, a braced body is a record when its first entry is not a known type name and a map alias when it starts with a built-in or declared type/class/enum/alias. Capitalization is never consulted; `alias Name = {K: V}` is always a map | `concise_array_and_map_types_resolve_to_existing_types`, `braced_type_bodies_use_declared_names_not_capitalization`, `types` |
+| Lists and collection helpers | `[1, 2, 3]`, nesting, indexing; `List` read helpers `len`, `isEmpty`, `get`, `first`, `last`, `contains`, `indexOf`, `lastIndexOf`, `reversed`, `join`, `sorted`, `sortedBy`, `map`, `filter`, `any`, `all`, `find`, `findIndex`, `count`, `forEach`, `fold`, `reduce`, `flatMap`, `chunked(size)`, `take(count)`, `drop(count)`, `toSet`, `toQueue`, `toStack`, `toDeque`; mutators `push`/`add`, `pop`, `insert(index, value)`, `removeAt(index)`, `remove(value) -> Bool`, `clear`, `retain`, `reverse`, `sort`, `sortBy`; `flatMap` flattens callback lists, `chunked(size)` panics for `size <= 0`, `take`/`drop` panic for negative counts and clamp large counts, and `List.toStack` puts the first element at the bottom; `add(value)` is an alias of `push` and appends at the end without an index; higher-order methods are eager and callbacks cannot use `throws`; `any`/`all`/`find`/`findIndex` short-circuit, `reduce` returns `.None` on empty and does not call its callback for one element, `fold` returns the initial value on empty, `forEach` runs all elements and returns `Unit`; `map`/`filter`/`flatMap` return new lists; `get`/`removeAt` return `.None` out of range without changing the list; `insert` accepts `0..=len` and panics outside it without clamping; `remove` removes the first equal element and returns whether one was removed; `reversed` leaves the source unchanged; `len`/`isEmpty` are the standard accessors (no `length`/`size` aliases) and fixed arrays support only `len`/`isEmpty`; mutating calls need a mutable place (`M020`); length changes during `for mut` report `M030`; equality follows `==` for generic elements; interpreter, bytecode VM, standalone VM, fused and WebAssembly agree; native refuses the new list helpers with `N001` | `crates/morrow-cli/tests/collections.rs` (6 tests), `crates/morrow-cli/tests/stdlib_milestone.rs` (6 tests), `eager_collection_calls_do_not_see_later_changes`, `collections`, `arrays` |
+| Concise type syntax | `T[]` is `List<T>`; `T[N]` is a fixed array; suffixes chain, so `Int[]?` and `Int?[]` differ; `{K: V}` is `Map<K, V>`; after `type Name =`, a braced body is a record when its first entry is not a known type name and a map alias when it starts with a built-in or declared type/class/enum/alias. Capitalization is never consulted; `alias Name = {K: V}` is always a map. Explicit type-argument constructor calls work for `List<Int>.new()`, `List<Text>.of(...)`, `Map<Text, Int>.new()`, `Set<Int>.new()` and `Set<Int>.of(...)`; wrong type-argument counts report `T008` and constructor argument errors report `T031`/`T030` | `concise_array_and_map_types_resolve_to_existing_types`, `braced_type_bodies_use_declared_names_not_capitalization`, `types`, `crates/morrow-cli/tests/collections.rs` |
 | `Number` type | First-class built-in numeric type; values stay `Int` or `Float` at runtime. `Int`/`Float`/`Double` convert to `Number` implicitly in every leniency mode including `strict`; narrowing needs `as Int` or `as Float`. Two `Int` operands keep integer arithmetic; mixed `Number` operations promote to binary64; comparisons and conversions follow `docs/types-and-classes.md`. Works in collections, generics, records/classes, `Option`, JSON decode and aliases; interpreter, bytecode VM, fused and WebAssembly share the evaluator. Native direct builds refuse `Number` with `N001`. Limits: no native `Number` lowering; FFI conversion is metadata only | `crates/morrow-cli/tests/language_expansion.rs` (10 tests), `examples/language-expansion.morrow` |
+| Generic functions and methods | `fn name<T, U>(...)` and `extend` generic methods with type-parameter substitution; inference from non-closure arguments, closures, variadic arguments/spreads and expected return types; explicit `f<Type>(...)` and `obj.m<Type>(...)` calls; recursion with explicit type arguments; generic module functions in projects; generic variadics and callback forwarding; equality/printing/collection use on generic values; `T030` conflicts, `T033` unresolved, `T008` explicit count, `T011` explicit args on non-generic call, `T092` generic function values; interpreter, bytecode VM, standalone VM, fused and WebAssembly agree; native refuses with `N001`; limits: no trait bounds, const generics, user generic types or aliases | `crates/morrow-cli/tests/generics.rs` (4 tests), `examples/generic-functions.morrow`, `examples/spec17-07-generics.morrow`, `docs/types-and-classes.md` |
 | Type aliases | `alias Name = Type` and `type Name = Type` are transparent aliases for primitives, records, enums, distinct types, arrays, maps, optionals, tuples, function types, generic instances and compound types; chains resolve on demand; cycles report `T015`; built-in `String`=`Text`, `Integer`=`Int`, `Boolean`=`Bool`, `Double`=`Float`; `Decimal` reports `T017`; aliases construct/pattern-match as their target and export across project/file packages; LSP completion/docs. Limits: cross-file alias cycle detection is per-file/import graph; user generic aliases still `T090` | `language_expansion.rs`, parser/semantics tests, LSP test |
 | Class declaration styles | `class`, `data class` and `type` share one nominal product model with value semantics and no inheritance. Header parameters become public fields and automatic-constructor parameters; `constructor(...)` bodies run with mutable `self` and require all non-default fields (`T034`); `init` runs once after fields and header parameters; class literal rejected with `T034` when a constructor exists. Methods in class/extend omit the receiver to get implicit read `self: view Type`; mutation needs explicit `mut self`. Constructors, methods and aliases export across packages. Limits: no constructor delegation (`this(...)`), no constructor overload resolution beyond normal call checking, no properties/getters | `language_expansion.rs` (class styles, constructor errors, package/file modes), parser tests |
 | Struct-like attributes | `@struct` marks product-layout/value intent; `@cstruct("CName")` and `extern c type Name = { ... }` imply `@cstruct`+`@struct`, restrict fields to `Int`/`Float`/`Bool`/`Char`/nested `@cstruct` (`T016`), preserve declaration order and value copying; redundant `@struct` with `@cstruct`/`extern c type` and invalid targets report `P0025`. Limits: no C calls, no emitted padding/alignment/ABI offsets, native backend refuses products with `N001`; conversion hooks and `override` remain unresolved design and are not implemented | `language_expansion.rs`, parser/semantics tests, `docs/types-and-classes.md` |
 | Object literals | `{ name: "Ada", age: 36 }`, quoted or bare keys, field shorthand, mixed types, dot and fixed-key access, nesting, mutation through a place | `object_literals_support_quoted_keys_and_field_shorthand`, `data` |
 | Records | exact-field conversion to a declared `type` at a typed boundary, structural method resolution, no implicit nominal identity | `a_record_converts_to_a_named_type_only_with_exact_fields`, `a_record_with_the_wrong_fields_does_not_convert` |
-| Maps | `map { "a": 1 }`, Text and integer keys, index returns `Option`, `insert`, `get`, `keys`, `entries`, `sorted` | `map_missing_keys_are_none_and_accessors_agree`, `maps` |
-| `Option` | `T?`, `.Some`, `.None`, `??` right-associative, `match`, `isSome`/`unwrapOr`; `Option<Option<T>>` rejected | `coalesce_is_right_associative`, `nullable` |
-| Ranges | `0..n` exclusive, `0..=n` inclusive; `..<` accepted as legacy | `pipelines_insert_the_value_and_ranges_change_spelling`, `ranges` |
+| Maps | `map { "a": 1 }`, Text and integer keys, index returns `Option`, `insert`, `get`, `getOrElse(key, fallback)`, `containsKey`, `containsValue`, `remove`, `keys`, `values`, `entries`, `merge(other)`, `mapValues(transform)`, `sorted`, `len`, `isEmpty`, `clear`; `containsValue`, `getOrElse` and `remove` use `==`, `clear` needs a mutable place (`M020`), empty `containsValue` is false, `merge` and `mapValues` copy the receiver, and missing keys return `.None`; interpreter, bytecode VM, standalone VM, fused and WebAssembly agree; native refuses all map helpers with `N001` | `map_missing_keys_are_none_and_accessors_agree`, `maps`, `crates/morrow-cli/tests/collections.rs`, `crates/morrow-cli/tests/stdlib_milestone.rs` |
+| Sets | Built-in generic `Set<T>`; constructors `Set.new()` (annotation required, `T033` otherwise) and `Set.of(...)` (deduplicates in first-occurrence order); methods `len`, `isEmpty`, `contains`, `insert -> Bool`, `remove -> Bool`, `clear`, `values -> List<T>`, `sorted -> List<T>` (ordered elements only), `union`, `intersection`, `difference`, `symmetricDifference`, `isSubsetOf`, `isSupersetOf`; equality via `==` is order-insensitive and uses the same equality as `List` (records, enums and nested collections work); printing uses `{a, b}` and iteration, `values()` and union/intersection/difference preserve insertion/receiver order; `insert`/`remove`/`clear` need a mutable place (`M020`); `for item in set` is read-only copy iteration and `for mut` reports `T034`; indexing reports `T030`; JSON encodes a set as an array and `Json.decode<Set<T>>` removes duplicates; interpreter, bytecode VM, standalone VM, fused and WebAssembly agree; native refuses `Set` values and helpers with `N001` | `crates/morrow-cli/tests/collections.rs` (6 tests), `crates/morrow-cli/tests/stdlib_milestone.rs` (6 tests), `examples/collections.morrow`, `examples/spec17-05-collections.morrow`, `docs/collections.md` |
+| Queues, stacks and deques | Built-in generic `Queue<T>`, `Stack<T>` and `Deque<T>` with `new()` (annotation required, `T033`) and `of(...)`, explicit type-argument constructors, `len`, `isEmpty`, `contains`, `values`, `clear`, safe `Option`-returning `front`/`back`/`dequeue`/`pop`/`peek`/`popFront`/`popBack`, `enqueue`/`dequeue`, `push`/`pop`/`peek`, `pushFront`/`pushBack`/`popFront`/`popBack`; value semantics, order-sensitive equality, front-to-back iteration/printing (`Stack.values()` bottom-to-top), JSON array encode/decode including nested collections, records and enums; mutating calls require a mutable place (`M020`), `for mut` reports `T034`, wrong types report `T030`, wrong arity `T031`; interpreter, bytecode VM, standalone VM, fused and WebAssembly agree; native refuses with `N001` | `crates/morrow-cli/tests/stdlib_milestone.rs` (6 tests), `examples/collections.morrow`, `docs/collections.md` |
+| `TextBuilder` | Mutable UTF-8 builder with value semantics: `TextBuilder.new()`, `append`, `appendChar`, `appendLine`, `clear`, `len`, `isEmpty`, `build`; equality, printing, `clone`, JSON string encoding; `mut TextBuilder` parameters; immutable mutation reports `M020`, wrong argument types/arity `T030`/`T031`, type arguments `T011`; interpreter, bytecode VM, standalone VM, fused and WebAssembly agree; native refuses with `N001` | `crates/morrow-cli/tests/stdlib_milestone.rs` (6 tests), `examples/text-encoding.morrow`, `docs/text.md` |
+| `Option` | `T?`, `.Some`, `.None`, `??` right-associative, `match`, `isSome`, `isNone`, `unwrapOr`, `unwrapOrElse`, `orElse`, `unwrap`, `map`, `filter`, `andThen`; callbacks are non-throwing functions (nullary for `unwrapOrElse`); `orElse` takes an `Option<T>`; `Option<Option<T>>` rejected; native refuses method calls with `N001` | `coalesce_is_right_associative`, `nullable`, `crates/morrow-cli/tests/core.rs`, `crates/morrow-cli/tests/stdlib_milestone.rs` |
+| `Result` | `Result<T, E>` (enum error type), `isOk`, `isErr`, `ok`, `err`, `unwrapOr`, `unwrapOrElse`, `map`, `mapErr`, `andThen`; `Result.andThen` requires a compatible error set; `unwrapOrElse` callback receives the error; `mapErr` may change the error type; native refuses method calls with `N001` | `crates/morrow-cli/tests/core.rs`, `crates/morrow-cli/tests/stdlib_milestone.rs` |
+| Ranges | `0..n` exclusive, `0..=n` inclusive; `..<` accepted as legacy; `start`, `end`, `isInclusive`, `contains`, `len` helpers; `len` returns the iteration count and is 0 for empty/reversed ranges without overflow; native refuses range values and method calls with `N001` | `pipelines_insert_the_value_and_ranges_change_spelling`, `ranges`, `crates/morrow-cli/tests/core.rs`, `crates/morrow-cli/tests/stdlib_milestone.rs` |
 | Pipeline | `x \|> f`, `x \|> f(a)`, `x \|> Mod.f(a)`, `x \|> obj.m`, `x \|> obj.m(a)`, `x \|> .m(a)`; left-associative, tighter than `catch`, looser than `??`; eager | `pipelines_accept_bare_calls_calls_and_methods`, `pipe_dot_form_uses_the_value_as_the_receiver`, `pipelines` |
 | Enum payloads | positional `Code(Int, Text)`, named `User { name: Text }`, named inside `()`, matching by position or field | `enum_payloads_support_positional_and_named_forms`, `enums` |
 | Throwing calls | `fn f() -> T throws E`; a call has type `T`; `E` must be in the caller's set or inside `catch` (`E022`); failure is a signal; `Result` stays explicit | `a_throwing_call_has_its_plain_type_and_propagates_failure`, `errors` |
 | Function values | `let f = parse`, `fn() -> Unit throws E` types, calls through values, subset widening of error sets | `a_function_value_keeps_its_error_set`, `throwing_function_values_and_defer_keep_their_contract` |
 | `catch` | handles a thrown error and an `Err` result; optional binding; single-error binding is typed, multi-error binding is opaque | `throws_and_catch` |
 | `defer` | runs on normal exit, `return`, error propagation and loop exits | `reports_uncaught_error` |
-| Iteration | read iteration binds copies; `for mut item in list` writes back; map/range/text and structural changes are rejected | `iteration`, `mutable_iteration_writes_each_element_back` |
+| Iteration | read iteration binds copies; `for mut item in list` writes back; `Set` iteration yields values in insertion order and rejects `for mut` with `T034`; map/range/text and structural changes are rejected | `iteration`, `mutable_iteration_writes_each_element_back`, `crates/morrow-cli/tests/collections.rs` |
 | JSON | `Json.parse`, `Json.stringify`, `Json.encode`, `Json.decode<T>`, `Json.Null`, typed accessors, `Option` indexing, lexeme-preserving numbers | `json`, `json-decode` |
 | JSON null policy | `None` record fields omitted; `Some(Json.Null)` written as null; missing vs null kept; decoding symmetric | `none_is_omitted_from_a_record_but_some_json_null_is_written` |
 | Views | `view T` read receivers and parameters; `mut T` write receivers; writes through a read view rejected (`M020`) | `a_read_view_cannot_be_mutated` |
 | Embedded assets | `Assets` capability: `exists`, `readText`, `entries`; read-only, no filesystem access; carried by bytecode and fused images | `fused_executable_embeds_assets`, `vm_reads_only_embedded_assets`, `assets` |
 | Standard I/O | `std.io`: `input(prompt)` (prompt flush, line strip, EOF panic), `readLine`, `readAll`, `write`, `print`, `println`, `writeln`, `writeLine`, `eprint`, `eprintln`, `flush`; `Stdin`/`Stdout`/`Stderr` capabilities; works in interpreter, VM, fused and WebAssembly with stdin; native refuses with `N001`; forbidden in `pure` | `io`, CLI I/O tests, `std_io` interpreter/VM/WASM tests |
+| Standard text | `std.text`: `trim`, `toLower`, `toUpper`, `split`, `splitWhitespace`, `join`, `contains`, `startsWith`, `endsWith`, `replace`, `chars`, `lines`, `bytes`, `encodeUtf8`, `decodeUtf8`, `repeat`, `encodeHex`, `decodeHex`, `encodeBase64`, `decodeBase64`, `codePoints`, `fromCodePoints`, `charAt`; existing `Text` methods stay available, plus Unicode-character-indexed `charAt`, `codePointAt`, `slice`, `indexOf`, `lastIndexOf` returning `Option`; `encodeUtf8` matches `bytes`; `decodeUtf8` accepts `Int[]` or fixed arrays and returns `Result<Text, ParseError>`, rejecting out-of-range values or invalid UTF-8 without panicking; hex accepts upper/lower case, Base64 decode is strict padded canonical, `fromCodePoints` rejects surrogates/out-of-range values, and all decoding returns `Result<Text, ParseError>` without panicking; `TextBuilder` is implemented; all functions are pure; interpreter, VM, fused and WebAssembly agree; native refuses with `N001`; limits: UTF-16, other encodings, Unicode categories/normalization, grapheme clusters and regex | `text-encoding` example, `crates/morrow-cli/tests/text.rs`, `crates/morrow-cli/tests/stdlib_milestone.rs` (6 tests: interpreter/bytecode/standalone VM/fused parity, native refusal, invalid input, Unicode/indexing, TextBuilder, diagnostics), `docs/text.md` |
 | Math, random and noise | `std.math`: predeclared constants `PI`, `TAU`, `E` (also `std.math.*`); numeric helpers `abs`, `min`, `max`, `clamp`, `sqrt`, `cbrt`, `pow`, `exp`, `ln`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `floor`, `ceil`, `round`, `trunc`, `hypot`, `sign`, `lerp`, `inverseLerp`, `remap`, `smoothstep`, `degrees`, `radians`, `isNaN`, `isInfinite`; integer helpers `gcd`, `lcm`, `isPrime`, `factorial`; SplitMix64 random helpers `seed`, `random`, `randomRange`, `randomInt`, `randomBool`, `randomGaussian`, `randomNormal` (fresh seed each run; explicit `seed` is deterministic) (forbidden in `pure`, `E010`); deterministic noise `noise`, `noise2`, `perlin`, `perlin2`, `fbm`, `fbm1`; user declarations shadow unqualified names; same algorithms in interpreter, VM, fused, native C and WebAssembly | `math` example, `crates/morrow-cli/tests/math.rs` (interpreter/bytecode/standalone/VM/fused/native parity, pure checks, error cases), `host_math` unit tests, `docs/math.md` |
 | Leniency profiles | Configurable `strict` (default), `slight`, `lenient`, `dynamic` and `fault-tolerant` profiles through `@leniency`, `@implicit_casts`, `@dynamic_values`, `@recoverable_errors` and `@file:` attributes on files, functions, OOP declarations, `extend` blocks/methods, blocks, constants and statements; project `[syntax]` / `[syntax.rules]` configuration; explicit precedence and scope restoration; integer division unchanged by widening; runtime-checked `Json` conversions; `isolate` boundaries with `Result<T, ErrorSet>` that never catch panics. Interpreter, bytecode VM, fused and WebAssembly agree; native direct builds refuse non-strict leniency with `N001` | `crates/morrow-cli/tests/leniency.rs` (11 tests), `morrow` semantics tests, `leniency` example, `docs/leniency.md` |
 
@@ -311,10 +375,10 @@ New code should use the new spellings.
 | Inline anonymous record types | Not in 0.4 syntax. A record type is written only as `type Name = { ... }`; structural record values are inferred. |
 | `is` | Not in the grammar or operator table. Use `match`. |
 | `while let` | Not implemented; only `if let` exists. |
-| Iterator / lazy adapters / `.collect()` | Not in 0.4. Collection transformations are eager. |
+| Iterator / lazy adapters / `.collect()` | Not implemented. Collection transformations are eager; `Set`, `Queue`, `Stack`, `Deque` and `TextBuilder` are built-in, but lazy adapters, collection traits/interfaces and persistent collections are not implemented. |
 | Traits and conformance | Trait declarations and `extend T : Trait` are parsed; explicit error (`P0102`). `dyn` is `T091`. |
-| Generic functions and user generic types | Parsed; explicit error (`T090`). Built-in `List`, `Map`, `Option`, `Result` are generic. |
-| Variadic parameters | Parsed; explicit error (`T092`). |
+| User generic types, bounds and aliases | Parsed; explicit error (`T090`). Generic functions and generic methods are implemented; built-in `List`, `Map`, `Set`, `Queue`, `Stack`, `Deque`, `Option` and `Result` are generic types. Trait bounds, const generics and user generic declarations remain future work. |
+| Variadics and spread | Implemented: `name: Type...` (canonical) and legacy `...name: Type`; last parameter only, no default/view, binds as `List<Type>`; zero or more arguments; `...value` explicitly spreads a `List<T>` or fixed array; no implicit array unpacking (`T094`); variadic and generic function values rejected (`T092`); methods, module functions and generic variadics supported; constructors/header parameters and variadics in closures rejected; interpreter, bytecode VM, standalone VM, fused and WebAssembly agree; native refuses with `N001`; FFI variadics unsupported; bytecode format minor is 5 (minor 2 added spread expressions, minor 3 added `Ty::Set`, minor 4 added generic/collection/builder type tags, minor 5 added regex/file/iterator/CLI type tags; older minor images remain loadable) | `crates/morrow-cli/tests/variadics.rs`, `examples/variadics.morrow` |
 | Multi-dimensional indexing | `m[0, 1]` reports `P0010`; write `m[0][1]`. |
 | Array-to-`List` conversion | No implicit conversion; an array stays an array. |
 | `extern` / FFI | Parsed as a block and rejected with `P0100` in Morrow source. `native-library` packages can be built, published and downloaded; their `.mh` and C headers are read for docs, types, constants and function signatures in imports and the language server. In `--fused-vm` builds, declared C functions in packaged libraries are called through the runtime FFI for supported signatures (scalars, floats, bool, chars, C strings/returns, `char **`, integer arrays/pointers, `void *` handles, enums as i32, C structs by value in arguments/returns including nested structs/arrays/typedef aliases, struct pointers, struct field access) using embedded target shared libraries and target-resolved layouts; unsupported constructs (unions, bitfields, complex numbers, unresolved layouts, callbacks, variadics) report an explicit call-time error; mutable array write-back and ownership transfer remain unsupported. Outside a VM-fused payload, calling a C function in the interpreter panics with an explicit message, and native/bytecode behavior is unchanged. |
@@ -326,7 +390,7 @@ New code should use the new spellings.
 | Direct machine-code backend | Not implemented. Cranelift is the planned next tier; C11 is the current native backend. |
 | Fixed-width bytecode lowering | Not implemented; the image is a structured checked tree (D27). |
 | Bytecode as an untrusted sandbox | Images are integrity-checked and capability rules still apply, but the VM is not a security sandbox for hostile bytecode. |
-| Source modules and package linking | Project source modules use `[language] oop_mode` (`project`, `file`, `hybrid`; default `hybrid`), logical `package` declarations, project-wide discovery, explicit file/package imports, selected declarations, aliases, brace groups and globs in `morrow check`, `run`, `test` and `lsp`. `use` and `import` are synonyms. Project dependencies load with `use`/`import` (source, `.mh` and C headers). Bytecode/native `morrow build` compiles one file only and rejects multi-file projects and library imports; transitive dependencies are not loaded. |
+| Source modules and package linking | Project source modules use `[language] oop_mode` (`project`, `file`, `hybrid`; default `hybrid`), logical `package` declarations, project-wide discovery, explicit file/package imports, selected declarations, aliases, brace groups and globs in `morrow check`, `run`, `test`, `lsp` and `morrow build` (native, bytecode and fused). `use` and `import` are synonyms. Project dependencies load with `use`/`import` (source, `.mh` and C headers). Bytecode and fused builds embed multi-file projects and pure-Morrow modules; bytecode rejects C-library imports. Direct native builds compile project types, constants and unqualified functions inside the native core and report `N001` for features outside it. Transitive dependencies are not loaded. |
 | Hosted registry and website | Implemented on FreeBuff Sites: the Worker in `hosting/` serves the static website and `/api/v1` with D1 and R2. Limits: FreeBuff free-tier quotas, one hosted region, no email delivery or malware scanning, and preview data is test data. |
 | Playground limits | The playground runs the interpreter and bytecode VM in WebAssembly and generates native C, but it cannot compile or run a native executable in the browser because there is no host C compiler. It uses an in-memory `Fs`, empty `Args`, one embedded asset and a fixed `Clock` value. It runs in one Web Worker under the shared 50 million step limit and cannot open multi-file projects or packages. |
 | Provenance, transparency logs and vulnerability scanning | Not implemented. Ed25519 package signatures, archive hashes, immutable versions and publisher metadata are implemented. |
@@ -471,10 +535,10 @@ programs without running them.
   `editors/tree-sitter-morrow`.
 - `docs/editors.md` — setup and limits for both extensions.
 
-`examples/` has 29 current programs, all listed in
-`examples/manifest.tsv`. 28 run with their expected output;
-`examples/assets.morrow` is type-checked there and built with an embedded asset
-in the CLI tests. `examples/v0.1/` keeps the 10
+`examples/` has 63 current programs, all listed in
+`examples/manifest.tsv`. 61 run with their expected output, `tests.morrow` runs
+in test mode, and `examples/assets.morrow` is type-checked there and built with
+an embedded asset in the CLI tests. `examples/v0.1/` keeps the 10
 previous programs as history; it is not part of the current example set.
 
 ## Explicitly unsupported (by design)
@@ -483,3 +547,133 @@ Implementation inheritance, token macros, implicit numeric conversion,
 truthiness, assignment as an expression, `static mut`, a stable language ABI,
 and a second syntax for `&T` beyond the legacy spelling are absent from Morrow
 by design.
+
+### Standard-library expansion (23 December 2026, unreleased)
+
+- **`std.core`:** `Option` adds `okOr`, `contains`, `mapOr`, `zip`, `or`,
+  `expect`, `inspect`; `Result` adds `unwrap`, `expect`, `mapOr`, `or`,
+  `inspect`; `Range` adds `isEmpty`, `values`, `iter`, `first`, `last`;
+  `std.core.toText/typeName/identity/compare`; `Int`/`Float`/`Bool`/`Char`
+  conversion and classification methods; `String` indexing and math helpers
+  return safe `Option` results.
+- **Lazy `Iterator<T>`:** built-in lazy iterator with `Iterator.new/of`, `next`,
+  `peek`, `map`, `filter`, `take`, `skip`, `takeWhile`, `dropWhile`,
+  `enumerate`, `chain`, `zip`, `flatMap`, `collect`, `toList`, `toSet`,
+  `toQueue`, `toStack`, `toDeque`, `count`, `forEach`, `fold`, `reduce`, `any`,
+  `all`, `find`, `first`, `last`, `min`, `max`, `sum`, `product`, `join`;
+  `iter()` on every collection, map, set and range.
+- **`std.text` and regex:** Unicode-safe `Text` methods (`byteLen`, `trimStart`,
+  `trimEnd`, `reverse`, `repeat`, `padStart`, `padEnd`, `capitalize`,
+  `replaceFirst`, `stripPrefix`, `stripSuffix`, `count`, `words`, `isBlank`,
+  `parseFloat`, `iter`), `TextBuilder.appendInt/appendFloat/appendBool`,
+  URL/UTF-16/byte-level hex and Base64 encodings and a dependency-free `Regex`
+  engine (`Regex.new`, `pattern`, `groupCount`, `isMatch`, `find`,
+  `findIndex`, `findAll`, `replace`, `split`, plus `std.text.regex*`).
+- **`std.collections`:** aggregate and algorithm helpers on `List`, `Map`, `Set`
+  (`sum`, `product`, `min`/`max`/`minBy`/`maxBy`, `partition`, `groupBy`,
+  `distinct`, `zip`, `enumerate`, `windowed`, `sortedDescending`,
+  `sortDescending`, `binarySearch`, `intersperse`, `flatten`, `getOrInsert`,
+  `mapKeys`, `invert`, `isDisjointFrom`) and the pure `std.collections.*`
+  functions `zip`, `enumerate`, `flatten`, `unique`, `groupBy`, `partition`,
+  `binarySearch`, `sort`, `sortBy`, `reverse`, `intersperse`.
+- **`std.io`/`std.fs`:** `std.io.ask`/`readInt`; `Fs` gains byte/text read and
+  write, append, `File` streaming handles (`openRead/openWrite/openAppend`,
+  `readLine/readAll/readBytes/write/writeLine/writeBytes/flush/close/isClosed`),
+  directories (`createDir/createDirAll/listDir/walk/removeDir/removeDirAll`),
+  `copy`, `rename`, `removeFile`, `size`, `modifiedMillis`, `isFile`/`isDir`,
+  read-only permissions; pure path helpers `std.fs.join`, `normalize`,
+  `resolve`, `isAbsolute`, `parent`, `fileName`, `fileStem`, `extension`,
+  `components`, `separator`.
+- **`std.data`:** `std.data.parseCsv/parseCsvWith/formatCsv/formatCsvWith`,
+  `parseToml/formatToml`, `parseXml/formatXml` (JSON tree shape) and
+  `Json.isValid`; malformed input returns `ParseError`/`JsonError`.
+- **`std.math`, `std.time`, `std.sys`:** `std.math.log`, `fract`, `wrap`,
+  `roundTo`, `approxEqual`, `moveTowards`, `shuffle`, `randomChoice`; standalone
+  calendar/duration helpers in `std.time` (`formatIso`, `parseIso`,
+  `formatDuration`, `isLeapYear`, `daysInMonth`, `fromParts`, `startOfDay`,
+  `year`...`millisecond`, `weekday`, `dayOfYear`) and `Clock.sleep`,
+  `monotonicMillis`, `nowMillis`, `nowSeconds`; `Env` (`get`, `getOrElse`,
+  `contains`, `entries`), `System` (`osName`, `arch`, `family`,
+  `pathSeparator`, `lineSeparator`, `executablePath`, `currentDir`,
+  `tempDir`), `Process` (`run`, `exit`, `id`) with `ProcessOutput`
+  (`exitCode`, `success`, `stdout`, `stderr`), `Args` extras (`all`, `isEmpty`,
+  `contains`, `first`), and `std.sys.*` platform helpers.
+- **`std.cli`:** `ArgParser`/`ParsedArgs` (flags, options, repeatable options,
+  positionals, subcommands, help, validation errors), interactive
+  `std.cli.confirm` and `std.cli.select`, ANSI styling helpers, `table`,
+  `progressBar`, `spinner`, line/screen clearing and cursor movement.
+- **Architecture:** all new functions are evaluated by the shared
+  `morrow-interpreter` runtime over the checked AST, so interpreter, bytecode
+  VM, standalone VM, fused executables and WebAssembly agree without new
+  bytecode instructions. Bytecode format minor 5 appends the six new `Ty`
+  variants. Built-in error enums `ParseError`, `JsonError`, `IOError` and
+  `OutOfRange` are constructible in source.
+- **Tests/examples/docs:** `crates/morrow-cli/tests/stdlib_expansion.rs`
+  (9 tests: four-model parity for core/text/collections/iterators/regex,
+  data/time/sys/cli parity, filesystem streams and errors, path helpers,
+  env/process/system/clock/args parity, interactive prompts, purity/
+  mutability/type diagnostics, runtime edge cases, native `N001` refusals),
+  LSP builtin docs test (41 LSP tests), new examples `iterators`, `regex`,
+  `data-formats`, `cli-tool`, `time`, `file-streams`, `paths`, `system`
+  (72 current examples, 10 historical), new guides `docs/iterators.md`,
+  `docs/regex.md`, `docs/data.md`, `docs/fs.md`, `docs/time.md`,
+  `docs/sys.md`, `docs/cli-apps.md`.
+- **Native backend:** new types (`Regex`, `File`, `Iterator`, `ArgParser`,
+  `ParsedArgs`, `ProcessOutput`), new namespace functions and new capabilities
+  remain explicit `N001` refusals; the scalar native core is unchanged.
+- **Remaining limits:** no user traits/interfaces, user generic types/aliases,
+  const generics, closures with mutable capture, streaming CSV/TOML/XML
+  parsers, time zones, asynchronous processes/signals, collection hashing or
+  persistent collections.
+
+## Generics, traits and standard-library completion (24 December 2026)
+
+- **Generic type system:** user generic classes (`class Box<T>`), generic type
+  aliases (`type IntBox = Box<Int>`), multiple type parameters, nested generic
+  types, generic functions and methods with explicit type arguments or
+  inference, trait bounds (`<T: ToText>`), substitution and checking of type
+  parameters, and diagnostics for wrong arity and missing bounds. The parser
+  resolves generic class self types and infers generics on `extend Box<T>`.
+- **Traits and protocols:** parsed `trait` declarations with required and
+  default methods, `extend Target : Trait` implementations (including generic
+  targets and record/enum targets), supertraits, multiple bounds, default
+  method dispatch and conflict/missing-method checks. Predeclared traits:
+  `Equatable`, `Comparable`, `ToText`, `Hash`, `Clone`, `Default`, `Iterable<T>`,
+  `Iterator<T>`, `Serializable`, `Reader`, `Writer`. Primitive values satisfy
+  the structural built-in protocols; user types satisfy them through trait
+  implementations or matching methods.
+- **Collections and iterators:** protocol-driven iteration (`Iterable.iter`,
+  `Iterator.next`) for built-in and user iterable types, lazy adapters,
+  `collect`/`toList`/`toSet`, generic bounded algorithms (`largest<T:
+  Comparable>`), Comparable-based sorting, and hashing/equality paths for
+  `Map`/`Set`. Existing collection semantics and APIs are preserved.
+- **Standard-library modules:**
+  - `std.crypto`: SHA-1/256/512, HMAC-SHA-256, CRC-32, OS random, hex/constant-time comparison, dependency-free.
+  - `std.io`/`std.fs`: `Reader`/`Writer` traits, `BufferedReader`, `BufferedWriter`, memory reader/writer, stream adapters, temp files/dirs, richer metadata and permissions, symlinks, directory walking.
+  - `std.data`/`std.text`: JSON-lines streaming, CSV row streaming, XML/TOML helpers, UTF-16/UTF-32/URL codecs, NFC/NFD normalization, accent removal, Unicode character classification, extra regex helpers, generic `serialize`/`deserialize`.
+  - `std.time`/`std.sys`: `Duration` and `DateTime` values, arithmetic, parsing/formatting and UTC offset helpers, environment mutation, `spawn`/`runPipeline` child processes with piped input/output.
+  - `std.concurrent`: `Channel<T>`, `Mutex<T>`, `AtomicInt`, `TaskQueue`, parallel map and worker reporting (cooperative deterministic runtime).
+  - `std.net`: real TCP stream/listener and UDP sockets on native hosts; WebAssembly reports `NetError.Unsupported`.
+  - `std.reflect`, `std.debug`, `std.test`, `std.bench`: runtime type/field inspection, assertions, dumps, call-stack traces, test helpers, timers and benchmarks.
+  - `std.db`: in-memory and JSON-backed document database with tables, ids, queries, updates, deletes and JSON export.
+  - `std.media`: RGBA images, pixel operations, PPM/BMP codecs, WAV encoding/decoding and sample inspection.
+  - `std.gui`: headless cross-platform widget tree, layout boxes, hit testing, events, text and SVG rendering architecture.
+- **Native compiler:** trait declarations no longer refuse; `extend` trait
+  implementations are statically dispatched on records/classes, default trait
+  methods (user and built-in `Comparable`/`Equatable`) are materialized per
+  target type, and primitive values support the built-in protocol methods
+  (`toText`, `compare`, `equals`, `lessThan*`, `clone`, `hash` for numbers).
+  Generic types/functions, throwing functions, `Result`, closures with
+  capabilities and the extended standard-library types still report explicit
+  `N001`.
+- **Conformance:** 75 example entries (73 runnable) and 28 feature cases.
+  Interpreter, bytecode VM and fused VM pass all runnable examples and all
+  feature cases. Native passes 29/73 runnable examples and 11/28 feature cases,
+  including `traits-static-dispatch`; all remaining cases report documented
+  `N001` diagnostics with zero mismatches.
+- **Incomplete modules/limits:** native generic specialization for user
+  generic types and generic functions; full time-zone database; async
+  networking and scheduler; SQL/driver-backed `std.db`; platform-native
+  windowing/rendering for `std.gui`; full XML/TOML streaming parsers; generic
+  reflection metadata; and native support for Map/Set/Iterator/Json/I/O
+  modules.

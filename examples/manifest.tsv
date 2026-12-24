@@ -4,6 +4,8 @@ assets	check	-	-
 args	run	alpha beta	examples/expected/args.out
 arrays	run	-	examples/expected/arrays.out
 closures	run	-	examples/expected/closures.out
+collections	run	-	examples/expected/collections.out
+core	run	-	examples/expected/core.out
 data	run	-	examples/expected/data.out
 enums	run	-	examples/expected/enums.out
 errors	run	-	examples/expected/errors.out
@@ -11,6 +13,7 @@ files	run	-	examples/expected/files.out
 fizzbuzz	run	-	examples/expected/fizzbuzz.out
 functions	run	-	examples/expected/functions.out
 generics	run	-	examples/expected/generics.out
+generic-functions	run	-	examples/expected/generic-functions.out
 hello	run	-	examples/expected/hello.out
 io	run	-	examples/expected/io.out
 leniency	run	-	examples/expected/leniency.out
@@ -29,7 +32,9 @@ ranges	run	-	examples/expected/ranges.out
 structs	run	-	examples/expected/structs.out
 temperature	run	-	examples/expected/temperature.out
 tests	test	-	examples/expected/tests.out
+text-encoding	run	-	examples/expected/text-encoding.out
 types	run	-	examples/expected/types.out
+variadics	run	-	examples/expected/variadics.out
 variables	run	-	examples/expected/variables.out
 wordcount	run	-	examples/expected/wordcount.out
 spec17-01-hello	run	-	examples/expected/spec17-01-hello.out
@@ -59,3 +64,14 @@ spec17-24-leniency	run	-	examples/expected/spec17-24-leniency.out
 spec17-25-dynamic	run	-	examples/expected/spec17-25-dynamic.out
 spec17-26-isolation	run	-	examples/expected/spec17-26-isolation.out
 language-expansion	run	-	examples/expected/language-expansion.out
+iterators	run	-	examples/expected/iterators.out
+regex	run	-	examples/expected/regex.out
+data-formats	run	-	examples/expected/data-formats.out
+cli-tool	run	-	examples/expected/cli-tool.out
+time	run	-	examples/expected/time.out
+file-streams	run	-	examples/expected/file-streams.out
+paths	run	-	examples/expected/paths.out
+system	run	-	examples/expected/system.out
+traits-and-generics	run	-	examples/expected/traits-and-generics.out
+traits-static-dispatch	run	-	examples/expected/traits-static-dispatch.out
+stdlib-foundations	run	-	examples/expected/stdlib-foundations.out

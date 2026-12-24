@@ -1,0 +1,105 @@
+5
+false
+4
+9
+true
+false
+1
+true
+3
+true
+[9, 2, 7, 2, 4]
+[4, 2, 7, 2, 9]
+2
+[4, 7, 2, 9]
+true
+[4, 7, 2, 9]
+true
+false
+false
+[4, 7, 9]
+[8, 4, 7, 9, 10, 11]
+4
+true
+true
+8
+5
+3
+49
+49
+true
+value 8
+value 4
+value 7
+value 9
+value 10
+value 11
+1
+true
+[test, write]
+1
+true
+true
+true
+true
+true
+false
+true
+false
+true
+5
+true
+true
+0
+true
+true
+false
+{3, 1}
+true
+false
+true
+false
+{3, 1, 2}
+[1, 2, 3]
+true
+{3, 1, 2, 4, 5}
+{3, 2}
+{1, 4}
+true
+true
+true
+set item 3
+set item 1
+set item 2
+true
+true
+false
+true
+0
+1
+-1
+{a: 1, b: 20, c: 3}
+{a: 10, b: 20}
+{1, 3}
+true
+true
+Queue[2, 3, 4]
+2
+3
+4
+[3, 4]
+Stack[1, 2, 3]
+3
+2
+Deque[1, 2, 3, 4]
+1
+4
+[2, 3]
+[[1, 2], [3, 4]]
+[1, 2]
+[3]
+[1, 10, 2, 20]
+{1, 2, 3}
+Queue[1, 2]
+Stack[1, 2]
+Deque[1, 2]

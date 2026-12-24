@@ -1,7 +1,7 @@
 # Lesson 9 — What comes next
 
 You have met the core of Morrow: values, choices, loops, functions, lists,
-maps, records, enums, errors and files. This lesson helps you keep going.
+sets, maps, records, enums, errors and files. This lesson helps you keep going.
 
 ## Read error messages calmly
 
@@ -56,11 +56,12 @@ design.
 ## What is not in Morrow yet
 
 The advanced Docs describe some planned features. They do not work today:
-user-defined traits, user-written generic types and functions, `@derive`,
-`Box`, `Set`, `Deque`, `comptime`, C interoperability, async or parallel tasks,
-the plugin ABI, raw pointers, memory-mapped hardware access, and window or
-graphics backends. Morrow's design documents explain the plans. Learn stays
-with what works now so every program you write can run.
+user-defined traits, user-written generic types, `@derive`, `Box`, `comptime`,
+C interoperability, async or parallel tasks, the plugin ABI, raw pointers,
+memory-mapped hardware access, and window or graphics backends. User generic
+functions and generic methods do work, and built-in collections include
+`Queue`, `Stack`, `Deque` and `TextBuilder`. Morrow's design documents explain
+the plans. Learn stays with what works now so every program you write can run.
 
 ## Practice projects
 

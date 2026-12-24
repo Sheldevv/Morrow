@@ -1,0 +1,15 @@
+fn main() throws JsonError {
+    let text = "\{ \"name\": \"Morrow\", \"tags\": [\"lang\", \"safe\"], \"version\": 3 \}"
+    let data = Json.parse(text)?
+    print(data.text("name") ?? "?")
+    print(data.int("version") ?? 0)
+    print(data.has("tags"))
+    match data["missing"] {
+        .None => print("missing key"),
+        .Some(value) => print("present {value}"),
+    }
+    print(Json.stringify(data)?)
+    let csv = std.data.parseCsv("a,b\n1,2").unwrap()
+    print(csv)
+    print(std.data.formatCsv(List.of(List.of("x", "y"), List.of("1", "2"))))
+}

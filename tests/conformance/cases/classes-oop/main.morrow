@@ -1,0 +1,26 @@
+type Vec2 = { x: Number, y: Number }
+
+extend Vec2 {
+    fn magnitude() -> Number { self.x * self.x + self.y * self.y }
+}
+
+class Counter {
+    value: Int = 0
+    constructor(start: Int) { self.value = start }
+    fn get() -> Int { self.value }
+    fn add(self: mut Counter, amount: Int) { self.value += amount }
+}
+
+class Rectangle(width: Float, height: Float) {
+    area: Float = 0.0
+    init { self.area = self.width * self.height }
+    fn scaled(factor: Float) -> Float { self.area * factor }
+}
+
+fn main() {
+    var counter = Counter(5)
+    counter.add(3)
+    let rect = Rectangle(2.0, 3.0)
+    let v: Vec2 = { x: 3, y: 4 }
+    print("class {counter.get()} {rect.area} {rect.scaled(2.0)} {v.magnitude()}")
+}

@@ -1,0 +1,4 @@
+fn main() {
+    print(triple(4))
+    print(joined("a", "b"))
+}

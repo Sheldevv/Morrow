@@ -1,6 +1,6 @@
 # 17 — Code examples
-Status: **current and runnable**. Every program in this chapter is a complete program that compiles and runs with the current toolchain. Each section below contains the exact source in `examples/spec17-XX-*.morrow`; all 26 files are listed in [`examples/manifest.tsv`](../examples/manifest.tsv) and checked for exact output by `python3 tools/check_examples.py` (57 current examples in total). The interpreter, bytecode VM and WebAssembly playground test cover the runnable set; the native C backend still accepts only its documented core subset.
-Some language designs described in other chapters are not implemented yet: user-defined traits, user-written generic types and functions, `@derive`, `Box`, `Set`, `Deque`, `comptime`, FFI, structured concurrency, parallel tasks, the plugin ABI, raw pointers and memory-mapped I/O. Each section below states what is missing and how the runnable program teaches the same idea with today’s language. Chapters 01–16 remain the normative description of the current core and the design of later features.
+Status: **current and runnable**. Every program in this chapter is a complete program that compiles and runs with the current toolchain. Each section below contains the exact source in `examples/spec17-XX-*.morrow`; all 26 files are listed in [`examples/manifest.tsv`](../examples/manifest.tsv) and checked for exact output by `python3 tools/check_examples.py` (63 current examples in total). The interpreter, bytecode VM and WebAssembly playground test cover the runnable set; the native C backend still accepts only its documented core subset.
+Some language designs described in other chapters are not implemented yet: user-defined traits, user-written generic types and functions, `@derive`, `Box`, `Deque`, `comptime`, FFI, structured concurrency, parallel tasks, the plugin ABI, raw pointers and memory-mapped I/O. Each section below states what is missing and how the runnable program teaches the same idea with today’s language. Chapters 01–16 remain the normative description of the current core and the design of later features.
 Two conventions used throughout:
 - Views are created by the compiler at call boundaries, so no `&` appears at a call site. `f(x)` passes a read view if `f` takes `view T`, and a write view if it takes `mut T`.
 - Capabilities (`Fs`, `Net`, `Clock`, `Args`, `Dyn`, `Assets`, `Stdin`, `Stdout`, `Stderr`) are handles passed by value. The current toolchain provides `Fs`, `Clock`, `Args` and `Assets`.
@@ -102,9 +102,9 @@ fn main() {
 ```
 **What runs today, and what is still future design.** `sortedBy`, `filter`, `map` and `last` are implemented. Collection calls are eager: each call returns a new `List` immediately. Closure capture is read-only; moving owned values into stored closures is not part of the current toolchain.
 ## 17.5 Collections
-This program shows `Map`, `List`, sorted iteration and key checks. Source: [`examples/spec17-05-collections.morrow`](../examples/spec17-05-collections.morrow).
+This program shows `Map`, `Set`, `Queue`, `List`, sorted iteration and key checks. Source: [`examples/spec17-05-collections.morrow`](../examples/spec17-05-collections.morrow).
 ```morrow
-// 17.5 Collections: maps, lists and deterministic sorted output.
+// 17.5 Collections: sets, maps, lists and deterministic sorted output.
 fn main() {
     var scores: Map<Text, Int> = Map.new()
     scores.insert("Ada", 98)
@@ -119,23 +119,22 @@ fn main() {
         print("{name}: {score}")
     }
 
-    var seen: Map<Int, Bool> = Map.new()
+    var seen: Set<Int> = Set.new()
     for n in [1, 2, 2, 3, 3, 3] {
-        if seen.containsKey(n) {
+        if !seen.insert(n) {
             continue
         }
-        seen.insert(n, true)
         print("{n} is new")
     }
 
-    var queue: List<Int> = List.of(1, 2, 3)
-    queue.push(4)
-    print("queue has {queue.len()} items; first is {queue.first().unwrap()}")
+    var queue: Queue<Int> = Queue.of(1, 2, 3)
+    queue.enqueue(4)
+    print("queue has {queue.len()} items; first is {queue.front().unwrap()}")
     let sortedList: List<Int> = [3, 1, 2].sorted()
     print(sortedList)
 }
 ```
-**What runs today, and what is still future design.** `Map.get`, `Map.keys`, `Map.sorted`, `containsKey` and `List.first` are implemented. `Set`, `Deque` and `Map.update` are not implemented yet, so this program models the set with a `Map<Int, Bool>` and the queue with a `List<Int>`.
+**What runs today, and what is still future design.** `Map.get`, `Map.keys`, `Map.sorted`, `containsKey`, `Set.insert`, `Set.contains`, `Queue.of`/`enqueue`/`front` and `List.sorted` are implemented. `Map.update` and lazy iterators are still future design; this program uses the built-in `Queue<Int>`.
 ## 17.6 Pattern matching
 This program shows recursive enums, exhaustive `match`, guards and option patterns. Source: [`examples/spec17-06-patterns.morrow`](../examples/spec17-06-patterns.morrow).
 ```morrow
@@ -180,21 +179,11 @@ fn main() {
 ```
 **What runs today, and what is still future design.** The recursive enum `Expr` holds its children directly, and `match` covers every case. `Box<T>`, range patterns such as `n @ 1..=9` and an implicit reference-counted heap are still design-only; this version uses guards such as `n >= 1 && n <= 9`.
 ## 17.7 Generics
-This program shows a stack, typed helpers and nested built-in collections. Source: [`examples/spec17-07-generics.morrow`](../examples/spec17-07-generics.morrow).
+This program shows a generic function, a built-in stack, typed helpers and nested built-in collections. Source: [`examples/spec17-07-generics.morrow`](../examples/spec17-07-generics.morrow).
 ```morrow
-// 17.7 Generic collections and typed helper functions.
-type Stack = { items: List<Int> }
-
-fn newStack() -> Stack = Stack { items: List.new() }
-
-extend Stack {
-    fn push(self: mut Stack, item: Int) {
-        self.items.push(item)
-    }
-
-    fn pop(self: mut Stack) -> Int? = self.items.pop()
-
-    fn len(self: view Stack) -> Int = self.items.len()
+// 17.7 Generic functions, built-in stacks and nested collections.
+fn show<T>(value: T) -> T {
+    return value
 }
 
 fn largest(items: view List<Int>) -> Int? {
@@ -220,10 +209,10 @@ fn dot(a: view List<Float>, b: view List<Float>) -> Float {
 }
 
 fn main() {
-    var stack: Stack = newStack()
+    var stack: Stack<Int> = Stack.new()
     stack.push(1)
     stack.push(2)
-    print("{stack.pop() ?? 0}")
+    print("{show(stack.pop() ?? 0)}")
 
     let numbers = [3, 9, 4]
     print("{largest(numbers).unwrap()}")
@@ -240,7 +229,7 @@ fn main() {
     print(total)
 }
 ```
-**What runs today, and what is still future design.** User-defined generic types, monomorphised generic functions and const generics are not implemented. This program uses a concrete `Stack` for `Int`, concrete helpers, `Map<Text, List<Int>>` and `List<Int?>` from the built-in generic collections.
+**What runs today, and what is still future design.** User generic functions and generic methods are implemented, with inferred and explicit type arguments. User-defined generic types, trait bounds and const generics are not implemented. This program uses the built-in `Stack<Int>`, a generic function `show<T>`, concrete helpers, `Map<Text, List<Int>>` and `List<Int?>` from the built-in generic collections; `examples/generic-functions.morrow` shows more generic functions and generic methods.
 ## 17.8 Classes and interfaces
 This program shows methods on an enum as data-oriented objects. Source: [`examples/spec17-08-objects.morrow`](../examples/spec17-08-objects.morrow).
 ```morrow
@@ -1181,9 +1170,9 @@ fn main() {
 | 2 | Variables | spec17-02-variables.morrow | `let`, `var`, `const`, tuples, destructuring, interpolation | — |
 | 3 | Functions | spec17-03-functions.morrow | expression body, defaults, `view` | contracts (`requires`), variadics |
 | 4 | Closures | spec17-04-closures.morrow | capture, `sortedBy`, `filter`, `map` | stored owning closures |
-| 5 | Collections | spec17-05-collections.morrow | `Map`, `List`, `??`, sorted iteration | `Set`, `Deque`, `Map.update` |
+| 5 | Collections | spec17-05-collections.morrow | `Map`, `Set`, `List`, `??`, sorted iteration | `Map.update`, lazy iterators, collection traits |
 | 6 | Patterns | spec17-06-patterns.morrow | enum, exhaustive `match`, guards, bindings | `Box`, range patterns |
-| 7 | Generics | spec17-07-generics.morrow | concrete stack, built-in generic collections | user generics, monomorphisation, const generics |
+| 7 | Generics | spec17-07-generics.morrow | concrete stack, built-in generic collections | user generic types, trait bounds, const generics |
 | 8 | Objects | spec17-08-objects.morrow | `extend` methods on an enum | traits, `dyn`, default methods |
 | 9 | Data-oriented | spec17-09-data-oriented.morrow | parallel `List` columns, index loops | `@derive(Table)`, SoA container |
 | 10 | Errors | spec17-10-errors.morrow | error enum, `throw`, `throws`, `catch` | `distinct`, `Error`, `From` |

@@ -1,0 +1,15 @@
+fn add(a: Number, b: Number) -> Number {
+    return a + b
+}
+
+fn main() {
+    let a = 7
+    let b = 2
+    print("{a + b} {a - b} {a * b} {a / b} {a % b}")
+    print("{a & 3} {a | 8} {a ^ 1} {a << 2} {a >> 1}")
+    let average = (10.0 + 20.0) / 2.0
+    print("{average}")
+    print("{add(1, 2.5)}")
+    print("{a as Float}")
+    print("{true && !false} {3 < 4} {4 <= 4} {5 > 6}")
+}

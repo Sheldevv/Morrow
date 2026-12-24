@@ -1,0 +1,23 @@
+fn main() {
+    let value: Int? = .Some(2)
+    print(value.map(|x| x + 1).unwrapOr(0))
+    print(value.filter(|x| x > 1).unwrapOr(0))
+    print(value.andThen(|x| .Some(x * 2)).unwrapOr(0))
+    print(value.isSome())
+    print(value.isNone())
+    print(value.contains(2))
+    print(value.unwrapOr(99))
+    let empty: Int? = .None
+    print(empty.orElse(.Some(9)).unwrapOr(0))
+    print(empty.unwrapOr(7))
+    match value {
+        .Some(item) => print("some {item}"),
+        .None => print("none"),
+    }
+    match empty {
+        .Some(item) => print("some {item}"),
+        .None => print("none"),
+    }
+    print(value ?? 0)
+    print(empty ?? 5)
+}

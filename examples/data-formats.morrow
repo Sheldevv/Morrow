@@ -1,0 +1,32 @@
+// CSV, TOML, XML and JSON processing with std.data and Json.
+fn main() {
+    let csv = "name,age\n\"Ada, A.\",36\nLinus,55"
+    let rows = std.data.parseCsv(csv).unwrap()
+    print(rows.len())
+    print(rows)
+    print(std.data.formatCsv(List.of(List.of("x", "y"), List.of("1", "2"))))
+    print(std.data.parseCsvWith("a|b\n1|2", "|").unwrap())
+    print(std.data.parseCsv("\"unterminated").isErr())
+
+    let toml = "title = \"Morrow\"\ncount = 3\nactive = true\n"
+    let config = std.data.parseToml(toml).unwrap()
+    print(config.text("title"))
+    print(config.int("count"))
+    print(config.bool("active"))
+    print(std.data.parseToml("key = ").isErr())
+
+    let xml = "<root id=\"1\"><item>hi</item><item>bye</item></root>"
+    let tree = std.data.parseXml(xml).unwrap()
+    print(tree.text("tag"))
+    let attributes = tree.object("attributes").unwrap()
+    print(attributes.get("id").unwrap().asText())
+    print(tree.array("children").unwrap().len())
+    let formatted = std.data.formatXml(tree).unwrap()
+    print(formatted.contains("<item>hi</item>"))
+    print(std.data.parseXml("<root>").isErr())
+
+    let json = Json.parse("\{\"name\":\"Morrow\",\"tags\":[\"lang\",\"stdlib\"]\}").unwrap()
+    print(Json.isValid("\{\"ok\": true\}"))
+    print(json.text("name"))
+    print(Json.stringify(json).unwrap())
+}

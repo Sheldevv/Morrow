@@ -1,0 +1,7 @@
+pub fn triple(value: Int) -> Int {
+    return value * 3
+}
+
+pub fn joined(left: Text, right: Text) -> Text {
+    return "{left}-{right}"
+}

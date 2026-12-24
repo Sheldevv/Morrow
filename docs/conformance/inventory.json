@@ -1,0 +1,4005 @@
+{
+  "schema": 1,
+  "generated_by": "tools/conformance.py --write-inventory",
+  "execution_models": {
+    "interpreter": "morrow run (direct source execution)",
+    "bytecode": "morrow build --bytecode + morrowvm standalone VM",
+    "fused": "morrow build --fused standalone executable with embedded VM",
+    "native": "morrow build genuine native executable (host C compiler)"
+  },
+  "example_manifest": {
+    "total": 75,
+    "runnable": 73,
+    "runnable_summary": {
+      "total": 73,
+      "backends": {
+        "interpreter": {
+          "passed": 73
+        },
+        "bytecode": {
+          "passed": 73
+        },
+        "fused": {
+          "passed": 73
+        },
+        "native": {
+          "unsupported": 44,
+          "passed": 29
+        }
+      }
+    },
+    "all_summary": {
+      "total": 75,
+      "backends": {
+        "interpreter": {
+          "passed": 75
+        },
+        "bytecode": {
+          "skipped": 2,
+          "passed": 73
+        },
+        "fused": {
+          "skipped": 2,
+          "passed": 73
+        },
+        "native": {
+          "skipped": 2,
+          "unsupported": 44,
+          "passed": 29
+        }
+      }
+    }
+  },
+  "feature_tests": {
+    "total": 28,
+    "summary": {
+      "total": 28,
+      "backends": {
+        "interpreter": {
+          "passed": 28
+        },
+        "bytecode": {
+          "passed": 28
+        },
+        "fused": {
+          "passed": 28
+        },
+        "native": {
+          "passed": 11,
+          "unsupported-expected": 17
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "name": "assets",
+      "kind": "example",
+      "category": "check",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "check",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "skipped",
+          "phase": null,
+          "exit_code": null,
+          "detail": "manifest mode `check` (compile-only example)"
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "skipped",
+          "phase": null,
+          "exit_code": null,
+          "detail": "manifest mode `check` (compile-only example)"
+        },
+        "native": {
+          "backend": "native",
+          "status": "skipped",
+          "phase": null,
+          "exit_code": null,
+          "detail": "manifest mode `check` (compile-only example)"
+        }
+      }
+    },
+    {
+      "name": "args",
+      "kind": "example",
+      "category": "run",
+      "args": [
+        "alpha",
+        "beta"
+      ],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support `main` parameters in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "arrays",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "closures",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "collections",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support this type in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "core",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support this type in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "data",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "enums",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support the type `Shape` in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "errors",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support throwing functions in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "files",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support throwing functions in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "fizzbuzz",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "functions",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "generics",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support the type `Index` in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "generic-functions",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support generic functions yet"
+        }
+      }
+    },
+    {
+      "name": "hello",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "io",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support `std.io` input and formatted output yet"
+        }
+      }
+    },
+    {
+      "name": "leniency",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support throwing functions in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "iteration",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "json-decode",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support throwing functions in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "json",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support throwing functions in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "maps",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support this value type in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "math",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "models",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "nested",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support this type in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "nullable",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "objects",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "patterns",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support the type `Token` in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "pipelines",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "ranges",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "structs",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "temperature",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "tests",
+      "kind": "example",
+      "category": "test",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "skipped",
+          "phase": null,
+          "exit_code": null,
+          "detail": "manifest mode `test` (test-runner example; no executable entry point)"
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "skipped",
+          "phase": null,
+          "exit_code": null,
+          "detail": "manifest mode `test` (test-runner example; no executable entry point)"
+        },
+        "native": {
+          "backend": "native",
+          "status": "skipped",
+          "phase": null,
+          "exit_code": null,
+          "detail": "manifest mode `test` (test-runner example; no executable entry point)"
+        }
+      }
+    },
+    {
+      "name": "text-encoding",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend cannot call `std.text.encodeUtf8`"
+        }
+      }
+    },
+    {
+      "name": "types",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support this type in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "variadics",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support default or variadic parameters in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "variables",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "wordcount",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support this type in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "spec17-01-hello",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "spec17-02-variables",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "spec17-03-functions",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support default or variadic parameters in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "spec17-04-closures",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "spec17-05-collections",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support this type in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "spec17-06-patterns",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support the type `Expr` in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "spec17-07-generics",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support generic functions yet"
+        }
+      }
+    },
+    {
+      "name": "spec17-08-objects",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support the type `Shape` in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "spec17-09-data-oriented",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "spec17-10-errors",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support throwing functions in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "spec17-11-files",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support throwing functions in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "spec17-12-json",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support throwing functions in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "spec17-13-http",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support throwing functions in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "spec17-14-async",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "spec17-15-parallel",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "spec17-16-gui",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support method calls on this value in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "spec17-17-game",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "spec17-18-foreign",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "spec17-19-memory",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "spec17-20-compile-time",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "spec17-21-plugin",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "spec17-22-systems",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "spec17-23-application",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support throwing functions in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "spec17-24-leniency",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support `Char` and `Bytes` in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "spec17-25-dynamic",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support the type `Json` in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "spec17-26-isolation",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support throwing functions in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "language-expansion",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support the type `UserMap` in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "iterators",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support the list method `toList` yet"
+        }
+      }
+    },
+    {
+      "name": "regex",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend cannot call `std.text.regexIsValid`"
+        }
+      }
+    },
+    {
+      "name": "data-formats",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support the list method `unwrap` yet"
+        }
+      }
+    },
+    {
+      "name": "cli-tool",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support the type `ArgParser` in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "time",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support `main` parameters in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "file-streams",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support throwing functions in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "paths",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend cannot call `std.fs.join`"
+        }
+      }
+    },
+    {
+      "name": "system",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support `main` parameters in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "traits-and-generics",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support generic type declaration `Box yet"
+        }
+      }
+    },
+    {
+      "name": "traits-static-dispatch",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "stdlib-foundations",
+      "kind": "example",
+      "category": "run",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend cannot call `std.crypto.sha256`"
+        }
+      }
+    }
+  ],
+  "features": [
+    {
+      "name": "numbers",
+      "kind": "feature",
+      "category": "types",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "text-basics",
+      "kind": "feature",
+      "category": "text",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "collections-list",
+      "kind": "feature",
+      "category": "collections",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "collections-map-set",
+      "kind": "feature",
+      "category": "collections",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported-expected",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support this type in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "collections-adapters",
+      "kind": "feature",
+      "category": "collections",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported-expected",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support Queue, Stack and Deque values in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "option-basics",
+      "kind": "feature",
+      "category": "core",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "result-errors",
+      "kind": "feature",
+      "category": "errors",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported-expected",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support throwing functions in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "closures",
+      "kind": "feature",
+      "category": "functions",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "generics",
+      "kind": "feature",
+      "category": "generics",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported-expected",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support generic functions yet"
+        }
+      }
+    },
+    {
+      "name": "variadics-spread",
+      "kind": "feature",
+      "category": "functions",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported-expected",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support default or variadic parameters in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "classes-oop",
+      "kind": "feature",
+      "category": "objects",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported-expected",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend cannot call `Counter`"
+        }
+      }
+    },
+    {
+      "name": "enums-match",
+      "kind": "feature",
+      "category": "objects",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported-expected",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support the type `Shape` in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "text-encoding",
+      "kind": "feature",
+      "category": "text",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported-expected",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend cannot call `std.text.encodeUtf8`"
+        }
+      }
+    },
+    {
+      "name": "json-data",
+      "kind": "feature",
+      "category": "data",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported-expected",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support throwing functions in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "io-fs",
+      "kind": "feature",
+      "category": "io",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported-expected",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support throwing functions in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "args-capability",
+      "kind": "feature",
+      "category": "cli",
+      "args": [
+        "alpha",
+        "beta"
+      ],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported-expected",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support `main` parameters in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "math-random",
+      "kind": "feature",
+      "category": "math",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "time-sys",
+      "kind": "feature",
+      "category": "runtime",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported-expected",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support `main` parameters in the native backend yet"
+        }
+      }
+    },
+    {
+      "name": "iterators",
+      "kind": "feature",
+      "category": "collections",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported-expected",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support the list method `toList` yet"
+        }
+      }
+    },
+    {
+      "name": "regex",
+      "kind": "feature",
+      "category": "text",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported-expected",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend cannot call `std.text.regexIsValid`"
+        }
+      }
+    },
+    {
+      "name": "attributes-purity",
+      "kind": "feature",
+      "category": "language",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "equality-ordering",
+      "kind": "feature",
+      "category": "language",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "unicode-strings",
+      "kind": "feature",
+      "category": "text",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "modules-multifile",
+      "kind": "feature",
+      "category": "modules",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "traits-generics",
+      "kind": "feature",
+      "category": "language",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported-expected",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support generic type declaration `Box yet"
+        }
+      }
+    },
+    {
+      "name": "traits-static-dispatch",
+      "kind": "feature",
+      "category": "language",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        }
+      }
+    },
+    {
+      "name": "traits-protocols",
+      "kind": "feature",
+      "category": "collections",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported-expected",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend does not support generic functions yet"
+        }
+      }
+    },
+    {
+      "name": "stdlib-ext-foundations",
+      "kind": "feature",
+      "category": "stdlib",
+      "args": [],
+      "backends": {
+        "interpreter": {
+          "backend": "interpreter",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "bytecode": {
+          "backend": "bytecode",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "fused": {
+          "backend": "fused",
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
+        },
+        "native": {
+          "backend": "native",
+          "status": "unsupported-expected",
+          "phase": "compile",
+          "exit_code": 1,
+          "detail": "the native backend cannot call `std.crypto.sha256`"
+        }
+      }
+    }
+  ],
+  "native_limitations": [
+    {
+      "diagnostic": "the native backend does not support throwing functions in the native backend yet",
+      "count": 15,
+      "cases": [
+        "errors",
+        "files",
+        "leniency",
+        "json-decode",
+        "json",
+        "spec17-10-errors",
+        "spec17-11-files",
+        "spec17-12-json",
+        "spec17-13-http",
+        "spec17-23-application",
+        "spec17-26-isolation",
+        "file-streams",
+        "result-errors",
+        "json-data",
+        "io-fs"
+      ]
+    },
+    {
+      "diagnostic": "the native backend does not support this type in the native backend yet",
+      "count": 7,
+      "cases": [
+        "collections",
+        "core",
+        "nested",
+        "types",
+        "wordcount",
+        "spec17-05-collections",
+        "collections-map-set"
+      ]
+    },
+    {
+      "diagnostic": "the native backend does not support `main` parameters in the native backend yet",
+      "count": 5,
+      "cases": [
+        "args",
+        "time",
+        "system",
+        "args-capability",
+        "time-sys"
+      ]
+    },
+    {
+      "diagnostic": "the native backend does not support generic functions yet",
+      "count": 4,
+      "cases": [
+        "generic-functions",
+        "spec17-07-generics",
+        "generics",
+        "traits-protocols"
+      ]
+    },
+    {
+      "diagnostic": "the native backend does not support default or variadic parameters in the native backend yet",
+      "count": 3,
+      "cases": [
+        "variadics",
+        "spec17-03-functions",
+        "variadics-spread"
+      ]
+    },
+    {
+      "diagnostic": "the native backend does not support the type `Shape` in the native backend yet",
+      "count": 3,
+      "cases": [
+        "enums",
+        "spec17-08-objects",
+        "enums-match"
+      ]
+    },
+    {
+      "diagnostic": "the native backend cannot call `std.crypto.sha256`",
+      "count": 2,
+      "cases": [
+        "stdlib-foundations",
+        "stdlib-ext-foundations"
+      ]
+    },
+    {
+      "diagnostic": "the native backend cannot call `std.text.encodeUtf8`",
+      "count": 2,
+      "cases": [
+        "text-encoding",
+        "text-encoding"
+      ]
+    },
+    {
+      "diagnostic": "the native backend cannot call `std.text.regexIsValid`",
+      "count": 2,
+      "cases": [
+        "regex",
+        "regex"
+      ]
+    },
+    {
+      "diagnostic": "the native backend does not support generic type declaration `Box yet",
+      "count": 2,
+      "cases": [
+        "traits-and-generics",
+        "traits-generics"
+      ]
+    },
+    {
+      "diagnostic": "the native backend does not support the list method `toList` yet",
+      "count": 2,
+      "cases": [
+        "iterators",
+        "iterators"
+      ]
+    },
+    {
+      "diagnostic": "the native backend cannot call `Counter`",
+      "count": 1,
+      "cases": [
+        "classes-oop"
+      ]
+    },
+    {
+      "diagnostic": "the native backend cannot call `std.fs.join`",
+      "count": 1,
+      "cases": [
+        "paths"
+      ]
+    },
+    {
+      "diagnostic": "the native backend does not support Queue, Stack and Deque values in the native backend yet",
+      "count": 1,
+      "cases": [
+        "collections-adapters"
+      ]
+    },
+    {
+      "diagnostic": "the native backend does not support `Char` and `Bytes` in the native backend yet",
+      "count": 1,
+      "cases": [
+        "spec17-24-leniency"
+      ]
+    },
+    {
+      "diagnostic": "the native backend does not support `std.io` input and formatted output yet",
+      "count": 1,
+      "cases": [
+        "io"
+      ]
+    },
+    {
+      "diagnostic": "the native backend does not support method calls on this value in the native backend yet",
+      "count": 1,
+      "cases": [
+        "spec17-16-gui"
+      ]
+    },
+    {
+      "diagnostic": "the native backend does not support the list method `unwrap` yet",
+      "count": 1,
+      "cases": [
+        "data-formats"
+      ]
+    },
+    {
+      "diagnostic": "the native backend does not support the type `ArgParser` in the native backend yet",
+      "count": 1,
+      "cases": [
+        "cli-tool"
+      ]
+    },
+    {
+      "diagnostic": "the native backend does not support the type `Expr` in the native backend yet",
+      "count": 1,
+      "cases": [
+        "spec17-06-patterns"
+      ]
+    },
+    {
+      "diagnostic": "the native backend does not support the type `Index` in the native backend yet",
+      "count": 1,
+      "cases": [
+        "generics"
+      ]
+    },
+    {
+      "diagnostic": "the native backend does not support the type `Json` in the native backend yet",
+      "count": 1,
+      "cases": [
+        "spec17-25-dynamic"
+      ]
+    },
+    {
+      "diagnostic": "the native backend does not support the type `Token` in the native backend yet",
+      "count": 1,
+      "cases": [
+        "patterns"
+      ]
+    },
+    {
+      "diagnostic": "the native backend does not support the type `UserMap` in the native backend yet",
+      "count": 1,
+      "cases": [
+        "language-expansion"
+      ]
+    },
+    {
+      "diagnostic": "the native backend does not support this value type in the native backend yet",
+      "count": 1,
+      "cases": [
+        "maps"
+      ]
+    }
+  ]
+}

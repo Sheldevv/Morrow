@@ -8,6 +8,9 @@ use morrow_syntax::*;
 use crate::module::ModuleApi;
 use crate::ty::{capability, Ty};
 
+#[path = "ext_api.rs"]
+mod ext_api;
+
 #[derive(Clone, Debug)]
 pub struct FieldInfo {
     pub name: String,
@@ -25,6 +28,8 @@ pub struct VariantInfo {
 #[derive(Clone, Debug, Default)]
 pub struct StructInfo {
     pub fields: Vec<FieldInfo>,
+    /// Type parameter names of a generic struct, record or class.
+    pub generics: Vec<String>,
     pub distinct: bool,
     pub alias: bool,
     /// True when the type has an explicit or automatic constructor call.
@@ -40,6 +45,41 @@ pub struct StructInfo {
 #[derive(Clone, Debug, Default)]
 pub struct EnumInfo {
     pub variants: Vec<VariantInfo>,
+    /// Type parameter names of a generic enum.
+    pub generics: Vec<String>,
+}
+
+/// A resolved trait bound on one function or type parameter.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TraitBound {
+    pub param: String,
+    pub trait_name: String,
+    pub args: Vec<Ty>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TraitMethodInfo {
+    pub sig: FnSig,
+    pub has_self: bool,
+    pub has_default: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TraitInfo {
+    pub generics: Vec<String>,
+    /// Supertraits as `(trait name, resolved trait arguments)`.
+    pub supertraits: Vec<(String, Vec<Ty>)>,
+    pub methods: HashMap<String, TraitMethodInfo>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ImplInfo {
+    /// Type parameters of a generic `extend<T> Type<T> : Trait<T>` block.
+    pub generics: Vec<String>,
+    pub target: Ty,
+    pub trait_name: String,
+    pub trait_args: Vec<Ty>,
+    pub methods: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,8 +95,9 @@ pub struct ParamInfo {
     pub ty: Ty,
     pub mode: Mode,
     pub has_default: bool,
-    /// A trailing `...args: T` parameter accepts any number of extra
-    /// arguments. Used by imported C functions such as `TextFormat`.
+    /// A trailing variadic parameter (`parts: Text...` or legacy `...parts:
+    /// Text`) accepts zero or more `T` arguments and binds as `List<T>` in the
+    /// function body. Imported C variadic functions use this flag too.
     pub variadic: bool,
 }
 
@@ -68,6 +109,12 @@ pub struct FnSig {
     pub errors: BTreeSet<String>,
     pub pure: bool,
     pub unsafe_fn: bool,
+    /// Type parameter names for a generic function or method. Calls infer a
+    /// concrete type for each name from the arguments, the expected type, or
+    /// explicit call type arguments.
+    pub generics: Vec<String>,
+    /// Trait bounds declared on the generic parameters.
+    pub bounds: Vec<TraitBound>,
 }
 
 impl FnSig {
@@ -237,6 +284,23 @@ struct Checker<'a> {
     conversions: HashMap<(usize, usize), Ty>,
     scopes: Vec<HashMap<String, VarInfo>>,
     generic_names: HashSet<String>,
+    /// Bounds active for the enclosing generic signature or body.
+    generic_bounds: HashMap<String, Vec<TraitBound>>,
+    /// User-declared and predeclared traits by name.
+    traits: HashMap<String, TraitInfo>,
+    /// Trait declarations (user and built-in) with default bodies.
+    trait_decls: HashMap<String, TraitDecl>,
+    /// Deterministic resolution order for trait declarations.
+    trait_order: Vec<String>,
+    /// Explicit `extend Type : Trait` implementations keyed by
+    /// `(target base name, trait name)`.
+    impls: HashMap<(String, String), ImplInfo>,
+    /// Generic type alias declarations: `(type params, body)`.
+    alias_generics: HashMap<String, (Vec<String>, TypeExpr)>,
+    /// Generic alias bounds by alias name.
+    alias_bounds: HashMap<String, Vec<GenericBound>>,
+    /// Bounds on generic type declarations (structs, records, classes, enums).
+    type_bounds: HashMap<String, Vec<GenericBound>>,
     return_ty: Ty,
     errors: BTreeSet<String>,
     pure: bool,
@@ -303,6 +367,14 @@ impl<'a> Checker<'a> {
             conversions: HashMap::new(),
             scopes: Vec::new(),
             generic_names: HashSet::new(),
+            generic_bounds: HashMap::new(),
+            traits: HashMap::new(),
+            trait_decls: HashMap::new(),
+            trait_order: Vec::new(),
+            impls: HashMap::new(),
+            alias_generics: HashMap::new(),
+            alias_bounds: HashMap::new(),
+            type_bounds: HashMap::new(),
             return_ty: Ty::Unit,
             errors: BTreeSet::new(),
             pure: false,
@@ -332,6 +404,7 @@ impl<'a> Checker<'a> {
         }
         self.leniency = settings;
         self.register_builtin_enums();
+        self.register_builtin_traits();
         self.register_names();
         self.register_imports();
         self.register_project_discovery();
@@ -339,6 +412,7 @@ impl<'a> Checker<'a> {
         self.resolve_structs();
         self.validate_struct_reprs();
         self.resolve_enums();
+        self.resolve_traits();
         self.register_signatures();
         self.check_consts();
         self.check_struct_defaults();
@@ -498,6 +572,7 @@ impl<'a> Checker<'a> {
         self.enums.insert(
             "IOError".into(),
             EnumInfo {
+                generics: Vec::new(),
                 variants: vec![
                     VariantInfo {
                         name: "NotFound".into(),
@@ -522,6 +597,7 @@ impl<'a> Checker<'a> {
         self.enums.insert(
             "ParseError".into(),
             EnumInfo {
+                generics: Vec::new(),
                 variants: vec![VariantInfo {
                     name: "Invalid".into(),
                     fields: vec![FieldInfo {
@@ -536,6 +612,7 @@ impl<'a> Checker<'a> {
         self.enums.insert(
             "OutOfRange".into(),
             EnumInfo {
+                generics: Vec::new(),
                 variants: vec![VariantInfo {
                     name: "Index".into(),
                     fields: vec![FieldInfo {
@@ -547,24 +624,138 @@ impl<'a> Checker<'a> {
                 }],
             },
         );
+        self.enums.insert(
+            "JsonError".into(),
+            EnumInfo {
+                generics: Vec::new(),
+                variants: ["InvalidSyntax", "MissingField", "NotSerializable"]
+                    .into_iter()
+                    .map(|name| VariantInfo {
+                        name: name.into(),
+                        fields: vec![FieldInfo {
+                            name: "message".into(),
+                            ty: Ty::Text,
+                            has_default: false,
+                            public: true,
+                        }],
+                    })
+                    .collect(),
+            },
+        );
+        for error_name in ["MediaError", "DbError", "NetError"] {
+            self.enums.insert(
+                error_name.into(),
+                EnumInfo {
+                    generics: Vec::new(),
+                    variants: ["InvalidInput", "NotFound", "Conflict", "Unsupported"]
+                        .into_iter()
+                        .map(|name| VariantInfo {
+                            name: name.into(),
+                            fields: vec![FieldInfo {
+                                name: "message".into(),
+                                ty: Ty::Text,
+                                has_default: false,
+                                public: true,
+                            }],
+                        })
+                        .collect(),
+                },
+            );
+        }
+    }
+
+    /// Predeclared protocols. They are real trait declarations parsed by the
+    /// same parser as user traits, so default methods and bounds behave the
+    /// same way for built-in and user-defined types.
+    fn register_builtin_traits(&mut self) {
+        const BUILTIN_TRAITS: &str = crate::BUILTIN_TRAITS_SOURCE;
+        let _unused_traits_source_marker = r#"
+trait Equatable {
+    fn equals(self: view Self, other: view Self) -> Bool pure
+}
+trait Comparable : Equatable {
+    fn compare(self: view Self, other: view Self) -> Int pure
+    fn lessThan(self: view Self, other: view Self) -> Bool pure { return self.compare(other) < 0 }
+    fn lessThanOrEqual(self: view Self, other: view Self) -> Bool pure { return self.compare(other) <= 0 }
+    fn greaterThan(self: view Self, other: view Self) -> Bool pure { return self.compare(other) > 0 }
+    fn greaterThanOrEqual(self: view Self, other: view Self) -> Bool pure { return self.compare(other) >= 0 }
+}
+trait ToText {
+    fn toText(self: view Self) -> Text pure
+}
+trait Hash {
+    fn hash(self: view Self) -> Int pure
+}
+trait Clone {
+    fn clone(self: view Self) -> Self pure
+}
+trait Default {
+    fn default() -> Self
+}
+trait Iterable<T> {
+    fn iter(self: view Self) -> Iterator<T> pure
+}
+trait Iterator<T> {
+    fn next(self: mut Self) -> Option<T>
+}
+trait Serializable {
+    fn toJson(self: view Self) -> Json pure
+}
+trait Reader {
+    fn readChunk(self: mut Self, maxBytes: Int) -> Result<List<Int>, IOError>
+}
+trait Writer {
+    fn writeBytes(self: mut Self, bytes: List<Int>) -> Result<Int, IOError>
+}
+"#;
+        let parsed = parse_program(BUILTIN_TRAITS);
+        for item in parsed.program.items {
+            if let ItemKind::Trait(decl) = item.kind {
+                self.trait_decls.insert(decl.name.clone(), decl.clone());
+                self.trait_order.push(decl.name.clone());
+            }
+        }
     }
 
     fn register_names(&mut self) {
         let program: &'a Program = self.program;
         for item in &program.items {
             match &item.kind {
+                ItemKind::Trait(decl) => {
+                    if self.trait_decls.contains_key(&decl.name) {
+                        self.error(
+                            "T002",
+                            format!("trait `{}` is declared twice", decl.name),
+                            decl.name_span,
+                        );
+                    } else {
+                        self.trait_decls.insert(decl.name.clone(), decl.clone());
+                        self.trait_order.push(decl.name.clone());
+                    }
+                }
                 ItemKind::Struct(decl) => {
                     if self.is_type_name(&decl.name) {
                         self.duplicate_type(&decl.name, decl.name_span);
                     }
-                    self.structs
-                        .insert(decl.name.clone(), StructInfo::default());
+                    self.structs.insert(
+                        decl.name.clone(),
+                        StructInfo {
+                            generics: decl.generics.clone(),
+                            ..StructInfo::default()
+                        },
+                    );
                 }
                 ItemKind::Enum(decl) => {
                     if self.is_type_name(&decl.name) {
                         self.duplicate_type(&decl.name, decl.name_span);
                     }
-                    self.enums.insert(decl.name.clone(), EnumInfo::default());
+                    self.enums.insert(
+                        decl.name.clone(),
+                        EnumInfo {
+                            generics: decl.generics.clone(),
+                            ..EnumInfo::default()
+                        },
+                    );
                 }
                 ItemKind::Function(function) => {
                     if self.fns.contains_key(&function.name) {
@@ -606,20 +797,21 @@ impl<'a> Checker<'a> {
             let ItemKind::Struct(decl) = &item.kind else {
                 continue;
             };
-            if decl.generics.len() > 0 {
-                if matches!(decl.kind, StructKind::Alias(_)) {
-                    self.error(
-                        "T090",
-                        format!(
-                            "generic type `{}` is parsed but monomorphisation is not implemented yet",
-                            decl.name
-                        ),
-                        decl.name_span,
-                    );
-                }
-                continue;
-            }
             if let StructKind::Alias(inner) = &decl.kind {
+                if !decl.generics.is_empty() {
+                    // Generic aliases are instantiated on demand with
+                    // substituted arguments (and their own cycle detection).
+                    self.alias_generics
+                        .insert(decl.name.clone(), (decl.generics.clone(), inner.clone()));
+                    self.alias_bounds
+                        .insert(decl.name.clone(), decl.bounds.clone());
+                    self.alias_spans.insert(decl.name.clone(), decl.name_span);
+                    if let Some(info) = self.structs.get_mut(&decl.name) {
+                        info.alias = true;
+                        info.generics = decl.generics.clone();
+                    }
+                    continue;
+                }
                 if self
                     .alias_decls
                     .insert(decl.name.clone(), inner.clone())
@@ -630,6 +822,7 @@ impl<'a> Checker<'a> {
                 self.alias_spans.insert(decl.name.clone(), decl.name_span);
                 if let Some(info) = self.structs.get_mut(&decl.name) {
                     info.alias = true;
+                    info.generics = decl.generics.clone();
                 }
             }
         }
@@ -683,6 +876,20 @@ impl<'a> Checker<'a> {
                     continue;
                 }
             }
+            let prev_names = self.generic_names.clone();
+            let prev_bounds = self.generic_bounds.clone();
+            self.generic_names = decl.generics.iter().cloned().collect();
+            self.generic_bounds = HashMap::new();
+            for param in &decl.generics {
+                self.generic_bounds.entry(param.clone()).or_default();
+            }
+            if !decl.generics.is_empty() {
+                self.type_bounds
+                    .insert(decl.name.clone(), decl.bounds.clone());
+            }
+            if let Some(info) = self.structs.get_mut(&decl.name) {
+                info.generics = decl.generics.clone();
+            }
             if let StructKind::Distinct(inner) = &decl.kind {
                 let ty = self.resolve_type(inner);
                 if let Some(info) = self.structs.get_mut(&decl.name) {
@@ -694,9 +901,13 @@ impl<'a> Checker<'a> {
                         public: false,
                     }];
                 }
+                self.generic_names = prev_names;
+                self.generic_bounds = prev_bounds;
                 continue;
             }
             if !matches!(decl.kind, StructKind::Product) {
+                self.generic_names = prev_names;
+                self.generic_bounds = prev_bounds;
                 continue;
             }
             let mut fields = Vec::new();
@@ -716,12 +927,16 @@ impl<'a> Checker<'a> {
                     public: field.public,
                 });
             }
+            // Constructor parameter types are resolved in the same generic
+            // context as fields.
             if let Some(info) = self.structs.get_mut(&decl.name) {
                 info.fields = fields;
                 info.has_constructors =
                     !decl.constructors.is_empty() || !decl.auto_params.is_empty();
                 info.repr = decl.repr.clone();
             }
+            self.generic_names = prev_names;
+            self.generic_bounds = prev_bounds;
         }
     }
 
@@ -769,15 +984,16 @@ impl<'a> Checker<'a> {
             let ItemKind::Enum(decl) = &item.kind else {
                 continue;
             };
-            if decl.generics.len() > 0 {
-                self.error(
-                    "T090",
-                    format!(
-                        "generic enum `{}` is parsed but monomorphisation is not implemented yet",
-                        decl.name
-                    ),
-                    decl.name_span,
-                );
+            let prev_names = self.generic_names.clone();
+            let prev_bounds = self.generic_bounds.clone();
+            self.generic_names = decl.generics.iter().cloned().collect();
+            self.generic_bounds = HashMap::new();
+            for param in &decl.generics {
+                self.generic_bounds.entry(param.clone()).or_default();
+            }
+            if !decl.generics.is_empty() {
+                self.type_bounds
+                    .insert(decl.name.clone(), decl.bounds.clone());
             }
             let mut variants = Vec::new();
             let mut names = HashSet::new();
@@ -821,8 +1037,622 @@ impl<'a> Checker<'a> {
             }
             if let Some(info) = self.enums.get_mut(&decl.name) {
                 info.variants = variants;
+                info.generics = decl.generics.clone();
+            }
+            self.generic_names = prev_names;
+            self.generic_bounds = prev_bounds;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Traits, bounds and generic type helpers
+    // ------------------------------------------------------------------
+
+    fn add_generic_bounds(&mut self, names: &[String], bounds: &[GenericBound]) {
+        for bound in bounds {
+            if !names.contains(&bound.param) {
+                let span = bound
+                    .traits
+                    .first()
+                    .map(|trait_ty| trait_ty.span)
+                    .unwrap_or(self.program.span);
+                self.error(
+                    "T008",
+                    format!(
+                        "bound names `{}`, which is not a type parameter",
+                        bound.param
+                    ),
+                    span,
+                );
+            }
+            for trait_ty in &bound.traits {
+                if let Some(TraitBound {
+                    trait_name, args, ..
+                }) = self.resolve_trait_ref(trait_ty)
+                {
+                    self.generic_bounds
+                        .entry(bound.param.clone())
+                        .or_default()
+                        .push(TraitBound {
+                            param: bound.param.clone(),
+                            trait_name,
+                            args,
+                        });
+                }
             }
         }
+    }
+
+    fn resolve_trait_ref(&mut self, ty: &TypeExpr) -> Option<TraitBound> {
+        let TypeKind::Path { path, args } = &ty.kind else {
+            self.error("T097", "a trait bound must name a trait", ty.span);
+            return None;
+        };
+        let name = path.last().cloned().unwrap_or_default();
+        let Some(decl) = self.trait_decls.get(&name) else {
+            self.error("T097", format!("unknown trait `{name}`"), ty.span);
+            return None;
+        };
+        let arity = decl.generics.len();
+        if args.len() != arity {
+            self.error(
+                "T008",
+                format!(
+                    "trait `{name}` takes {arity} type argument(s), found {}",
+                    args.len()
+                ),
+                ty.span,
+            );
+        }
+        let resolved: Vec<Ty> = args
+            .iter()
+            .take(arity)
+            .map(|arg| self.resolve_type(arg))
+            .collect();
+        Some(TraitBound {
+            param: String::new(),
+            trait_name: name,
+            args: resolved,
+        })
+    }
+
+    fn resolve_traits(&mut self) {
+        let order = self.trait_order.clone();
+        for name in order {
+            let Some(decl) = self.trait_decls.get(&name).cloned() else {
+                continue;
+            };
+            let prev_names = self.generic_names.clone();
+            let prev_bounds = self.generic_bounds.clone();
+            self.generic_names.clear();
+            self.generic_bounds.clear();
+            for param in &decl.generics {
+                self.generic_names.insert(param.clone());
+                self.generic_bounds.entry(param.clone()).or_default();
+            }
+            self.generic_names.insert("Self".into());
+            self.add_generic_bounds(&decl.generics, &decl.bounds);
+            let mut supertraits = Vec::new();
+            for supertrait in &decl.supertraits {
+                if let Some(bound) = self.resolve_trait_ref(supertrait) {
+                    if bound.trait_name == decl.name {
+                        self.error(
+                            "T097",
+                            format!("trait `{}` cannot be its own supertrait", decl.name),
+                            supertrait.span,
+                        );
+                    } else {
+                        supertraits.push((bound.trait_name, bound.args));
+                    }
+                }
+            }
+            let trait_args: Vec<Ty> = decl
+                .generics
+                .iter()
+                .map(|param| Ty::TypeParam(param.clone()))
+                .collect();
+            {
+                let entry = self.generic_bounds.entry("Self".into()).or_default();
+                entry.push(TraitBound {
+                    param: "Self".into(),
+                    trait_name: decl.name.clone(),
+                    args: trait_args,
+                });
+                for (super_name, super_args) in &supertraits {
+                    entry.push(TraitBound {
+                        param: "Self".into(),
+                        trait_name: super_name.clone(),
+                        args: super_args.clone(),
+                    });
+                }
+            }
+            let mut methods = HashMap::new();
+            for method in &decl.methods {
+                let has_self = method
+                    .params
+                    .first()
+                    .is_some_and(|param| param.name == "self");
+                let receiver = Ty::TypeParam("Self".into());
+                let sig = self.signature(method, if has_self { Some(&receiver) } else { None });
+                if methods.contains_key(&method.name) {
+                    self.error(
+                        "T002",
+                        format!("trait `{name}` declares method `{}` twice", method.name),
+                        method.name_span,
+                    );
+                }
+                methods.insert(
+                    method.name.clone(),
+                    TraitMethodInfo {
+                        sig,
+                        has_self,
+                        has_default: !method.is_abstract,
+                    },
+                );
+            }
+            self.traits.insert(
+                name.clone(),
+                TraitInfo {
+                    generics: decl.generics.clone(),
+                    supertraits,
+                    methods,
+                },
+            );
+            self.generic_names = prev_names;
+            self.generic_bounds = prev_bounds;
+        }
+    }
+
+    fn trait_supertrait_closure(&self, trait_name: &str) -> Vec<String> {
+        let mut seen = vec![trait_name.to_string()];
+        let mut index = 0;
+        while index < seen.len() {
+            let current = seen[index].clone();
+            index += 1;
+            if let Some(info) = self.traits.get(&current) {
+                for (super_name, _) in &info.supertraits {
+                    if !seen.contains(super_name) {
+                        seen.push(super_name.clone());
+                    }
+                }
+            } else {
+                // Built-in relations remain available even before or without a
+                // full TraitInfo entry.
+                if current == "Comparable" && !seen.contains(&"Equatable".to_string()) {
+                    seen.push("Equatable".into());
+                }
+            }
+        }
+        seen
+    }
+
+    fn find_trait_method(
+        &self,
+        trait_name: &str,
+        trait_args: &[Ty],
+        method: &str,
+        self_ty: &Ty,
+        visited: &mut Vec<String>,
+    ) -> Option<FnSig> {
+        if visited.iter().any(|seen| seen == trait_name) {
+            return None;
+        }
+        visited.push(trait_name.to_string());
+        let info = self.traits.get(trait_name)?;
+        if let Some(method_info) = info.methods.get(method) {
+            let mut names = info.generics.clone();
+            names.push("Self".into());
+            let mut mapping: HashMap<String, Ty> = HashMap::new();
+            for (param, arg) in info.generics.iter().zip(trait_args.iter()) {
+                mapping.insert(param.clone(), arg.clone());
+            }
+            mapping.insert("Self".into(), self_ty.clone());
+            let mut sig = method_info.sig.clone();
+            sig.params = sig
+                .params
+                .iter()
+                .map(|param| ParamInfo {
+                    ty: substitute_type_params(&param.ty, &names, &mapping),
+                    ..param.clone()
+                })
+                .collect();
+            sig.ret = substitute_type_params(&sig.ret, &names, &mapping);
+            sig.generics = Vec::new();
+            sig.bounds = Vec::new();
+            let _ = method_info.has_self;
+            return Some(sig);
+        }
+        let supertraits = info.supertraits.clone();
+        let generics = info.generics.clone();
+        let mut mapping: HashMap<String, Ty> = HashMap::new();
+        for (param, arg) in generics.iter().zip(trait_args.iter()) {
+            mapping.insert(param.clone(), arg.clone());
+        }
+        for (super_name, super_args) in supertraits {
+            let resolved_args: Vec<Ty> = super_args
+                .iter()
+                .map(|arg| substitute_type_params(arg, &generics, &mapping))
+                .collect();
+            if let Some(sig) =
+                self.find_trait_method(&super_name, &resolved_args, method, self_ty, visited)
+            {
+                return Some(sig);
+            }
+        }
+        None
+    }
+
+    fn trait_bound_method_sig(&self, param: &str, method: &str, self_ty: &Ty) -> Option<FnSig> {
+        let bounds = self.generic_bounds.get(param)?.clone();
+        for bound in bounds {
+            let mut visited = Vec::new();
+            if let Some(sig) = self.find_trait_method(
+                &bound.trait_name,
+                &bound.args,
+                method,
+                self_ty,
+                &mut visited,
+            ) {
+                return Some(sig);
+            }
+        }
+        None
+    }
+
+    /// Look for a default method of a trait explicitly implemented for the
+    /// receiver type. Returns the signature with `Self` and impl generics
+    /// substituted.
+    fn impl_default_method_sig(&self, receiver_ty: &Ty, method: &str) -> Option<FnSig> {
+        let base = receiver_ty.base_name();
+        let candidates: Vec<ImplInfo> = self
+            .impls
+            .iter()
+            .filter(|((target, _), _)| *target == base)
+            .map(|(_, info)| info.clone())
+            .collect();
+        for info in candidates {
+            let mut mapping = HashMap::new();
+            let mut conflicts = Vec::new();
+            bind_type_params(
+                &info.target,
+                receiver_ty,
+                &info.generics,
+                &mut mapping,
+                &mut conflicts,
+                Span::new(0, 0),
+            );
+            if !conflicts.is_empty() {
+                continue;
+            }
+            let trait_args: Vec<Ty> = info
+                .trait_args
+                .iter()
+                .map(|arg| substitute_type_params(arg, &info.generics, &mapping))
+                .collect();
+            let mut visited = Vec::new();
+            if let Some(sig) = self.find_trait_method(
+                &info.trait_name,
+                &trait_args,
+                method,
+                receiver_ty,
+                &mut visited,
+            ) {
+                // Only default methods can be supplied automatically; required
+                // methods are already present in `self.methods`.
+                let has_default = self
+                    .traits
+                    .get(&info.trait_name)
+                    .and_then(|info| info.methods.get(method))
+                    .is_some_and(|info| info.has_default);
+                if has_default {
+                    return Some(sig);
+                }
+            }
+        }
+        None
+    }
+
+    fn args_match(expected: &[Ty], actual: &[Ty]) -> bool {
+        if expected.is_empty() || actual.is_empty() {
+            return true;
+        }
+        expected.len() == actual.len()
+            && expected.iter().zip(actual).all(|(left, right)| {
+                *left == *right || *left == Ty::Unknown || *right == Ty::Unknown
+            })
+    }
+
+    fn bounds_include(&self, bounds: &[TraitBound], trait_name: &str, trait_args: &[Ty]) -> bool {
+        for bound in bounds {
+            let closure = self.trait_supertrait_closure(&bound.trait_name);
+            if closure.iter().any(|name| name == trait_name) {
+                if bound.trait_name == trait_name {
+                    if Self::args_match(&bound.args, trait_args) {
+                        return true;
+                    }
+                } else if self.supertrait_args_match(
+                    &bound.trait_name,
+                    &bound.args,
+                    trait_name,
+                    trait_args,
+                ) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn supertrait_args_match(
+        &self,
+        source: &str,
+        source_args: &[Ty],
+        target: &str,
+        target_args: &[Ty],
+    ) -> bool {
+        let Some(info) = self.traits.get(source) else {
+            return target_args.is_empty();
+        };
+        let mut mapping = HashMap::new();
+        for (param, arg) in info.generics.iter().zip(source_args.iter()) {
+            mapping.insert(param.clone(), arg.clone());
+        }
+        for (super_name, super_args) in &info.supertraits {
+            let resolved: Vec<Ty> = super_args
+                .iter()
+                .map(|arg| substitute_type_params(arg, &info.generics, &mapping))
+                .collect();
+            if super_name == target {
+                return Self::args_match(&resolved, target_args);
+            }
+            if self
+                .trait_supertrait_closure(super_name)
+                .iter()
+                .any(|n| n == target)
+                && self.supertrait_args_match(super_name, &resolved, target, target_args)
+            {
+                return true;
+            }
+        }
+        target_args.is_empty()
+    }
+
+    fn type_implements_trait(&self, ty: &Ty, trait_name: &str, trait_args: &[Ty]) -> bool {
+        if *ty == Ty::Unknown || *ty == Ty::Never {
+            return true;
+        }
+        if let Ty::TypeParam(param) = ty {
+            let bounds = self.generic_bounds.get(param).cloned().unwrap_or_default();
+            return self.bounds_include(&bounds, trait_name, trait_args);
+        }
+        // Explicit implementations are matched structurally against the
+        // declared target and trait arguments.
+        let base = ty.base_name();
+        if let Some(info) = self
+            .impls
+            .get(&(base.clone(), trait_name.to_string()))
+            .cloned()
+        {
+            let mut mapping = HashMap::new();
+            let mut conflicts = Vec::new();
+            bind_type_params(
+                &info.target,
+                ty,
+                &info.generics,
+                &mut mapping,
+                &mut conflicts,
+                Span::new(0, 0),
+            );
+            if conflicts.is_empty() {
+                let trait_args_resolved: Vec<Ty> = info
+                    .trait_args
+                    .iter()
+                    .map(|arg| substitute_type_params(arg, &info.generics, &mapping))
+                    .collect();
+                if Self::args_match(&trait_args_resolved, trait_args) {
+                    return true;
+                }
+            }
+        }
+        if let Some(info) = self.impls.get(&(base.clone(), trait_name.to_string())) {
+            // A generic impl target such as `impl<T> Box<T> : Trait<T>` can also
+            // match an unresolved receiver; accept when its arguments unify.
+            let mut mapping = HashMap::new();
+            let mut conflicts = Vec::new();
+            bind_type_params(
+                &info.target,
+                ty,
+                &info.generics,
+                &mut mapping,
+                &mut conflicts,
+                Span::new(0, 0),
+            );
+            if conflicts.is_empty() && Self::args_match(&info.trait_args, trait_args) {
+                return true;
+            }
+        }
+        match trait_name {
+            "Equatable" => match ty {
+                Ty::Unit
+                | Ty::Int
+                | Ty::Float
+                | Ty::Number
+                | Ty::Bool
+                | Ty::Char
+                | Ty::Text
+                | Ty::Bytes
+                | Ty::Range
+                | Ty::Json
+                | Ty::TextBuilder
+                | Ty::Duration
+                | Ty::DateTime => true,
+                Ty::Option(inner)
+                | Ty::Result(inner, _)
+                | Ty::List(inner)
+                | Ty::Set(inner)
+                | Ty::Queue(inner)
+                | Ty::Stack(inner)
+                | Ty::Deque(inner) => self.type_implements_trait(inner, "Equatable", &[]),
+                Ty::Map(key, value) => {
+                    self.type_implements_trait(key, "Equatable", &[])
+                        && self.type_implements_trait(value, "Equatable", &[])
+                }
+                Ty::Tuple(items) => items
+                    .iter()
+                    .all(|item| self.type_implements_trait(item, "Equatable", &[])),
+                Ty::Array(inner, _) | Ty::Slice(inner) => {
+                    self.type_implements_trait(inner, "Equatable", &[])
+                }
+                Ty::Record(fields) => fields
+                    .iter()
+                    .all(|(_, field)| self.type_implements_trait(field, "Equatable", &[])),
+                _ => false,
+            },
+            "Comparable" => {
+                matches!(
+                    ty,
+                    Ty::Int
+                        | Ty::Float
+                        | Ty::Number
+                        | Ty::Bool
+                        | Ty::Char
+                        | Ty::Text
+                        | Ty::Duration
+                        | Ty::DateTime
+                )
+            }
+            "ToText" => matches!(
+                ty,
+                Ty::Unit
+                    | Ty::Int
+                    | Ty::Float
+                    | Ty::Number
+                    | Ty::Bool
+                    | Ty::Char
+                    | Ty::Text
+                    | Ty::Json
+                    | Ty::TextBuilder
+                    | Ty::Duration
+                    | Ty::DateTime
+                    | Ty::List(_)
+                    | Ty::Set(_)
+                    | Ty::Queue(_)
+                    | Ty::Stack(_)
+                    | Ty::Deque(_)
+                    | Ty::Map(_, _)
+                    | Ty::Option(_)
+                    | Ty::Result(_, _)
+                    | Ty::Tuple(_)
+                    | Ty::Array(_, _)
+                    | Ty::Record(_)
+            ),
+            "Hash" => match ty {
+                Ty::Unit
+                | Ty::Int
+                | Ty::Float
+                | Ty::Number
+                | Ty::Bool
+                | Ty::Char
+                | Ty::Text
+                | Ty::Bytes
+                | Ty::Json
+                | Ty::Duration
+                | Ty::DateTime => true,
+                Ty::Option(inner)
+                | Ty::Result(inner, _)
+                | Ty::List(inner)
+                | Ty::Set(inner)
+                | Ty::Queue(inner)
+                | Ty::Stack(inner)
+                | Ty::Deque(inner) => self.type_implements_trait(inner, "Hash", &[]),
+                Ty::Map(key, value) => {
+                    self.type_implements_trait(key, "Hash", &[])
+                        && self.type_implements_trait(value, "Hash", &[])
+                }
+                Ty::Tuple(items) => items
+                    .iter()
+                    .all(|item| self.type_implements_trait(item, "Hash", &[])),
+                Ty::Array(inner, _) | Ty::Slice(inner) => {
+                    self.type_implements_trait(inner, "Hash", &[])
+                }
+                Ty::Record(fields) => fields
+                    .iter()
+                    .all(|(_, field)| self.type_implements_trait(field, "Hash", &[])),
+                _ => false,
+            },
+            "Clone" => !matches!(
+                ty,
+                Ty::Capability(_) | Ty::Function(_, _, _) | Ty::Unknown | Ty::Never
+            ),
+            "Default" => self.has_default_value(ty),
+            "Iterable" => {
+                let element = self.builtin_iterable_element(ty);
+                element.is_some_and(|element| Self::args_match(&[element], trait_args))
+            }
+            "Iterator" => match ty {
+                Ty::Iterator(inner) => Self::args_match(&[(**inner).clone()], trait_args),
+                _ => false,
+            },
+            "Reader" => matches!(ty, Ty::File | Ty::BufferedReader),
+            "Writer" => matches!(ty, Ty::File | Ty::BufferedWriter),
+            "Serializable" => matches!(ty, Ty::Json),
+            _ => false,
+        }
+    }
+
+    fn builtin_iterable_element(&self, ty: &Ty) -> Option<Ty> {
+        match ty {
+            Ty::Range => Some(Ty::Int),
+            Ty::List(inner)
+            | Ty::Set(inner)
+            | Ty::Queue(inner)
+            | Ty::Stack(inner)
+            | Ty::Deque(inner)
+            | Ty::Iterator(inner)
+            | Ty::Array(inner, _)
+            | Ty::Slice(inner) => Some((**inner).clone()),
+            Ty::Text => Some(Ty::Char),
+            Ty::Map(key, value) => Some(Ty::Tuple(vec![(**key).clone(), (**value).clone()])),
+            _ => None,
+        }
+    }
+
+    /// Element type of an iterable or iterator value, including user types
+    /// that implement `Iterable<T>` or `Iterator<T>`.
+    fn iterable_element_type(&self, ty: &Ty) -> Option<Ty> {
+        if let Some(element) = self.builtin_iterable_element(ty) {
+            return Some(element);
+        }
+        if let Ty::TypeParam(param) = ty {
+            let bounds = self.generic_bounds.get(param)?;
+            for bound in bounds {
+                if bound.trait_name == "Iterable" || bound.trait_name == "Iterator" {
+                    return bound.args.first().cloned();
+                }
+            }
+            return None;
+        }
+        let base = ty.base_name();
+        for trait_name in ["Iterable", "Iterator"] {
+            if let Some(info) = self.impls.get(&(base.clone(), trait_name.to_string())) {
+                let mut mapping = HashMap::new();
+                let mut conflicts = Vec::new();
+                bind_type_params(
+                    &info.target,
+                    ty,
+                    &info.generics,
+                    &mut mapping,
+                    &mut conflicts,
+                    Span::new(0, 0),
+                );
+                if conflicts.is_empty() {
+                    if let Some(arg) = info.trait_args.first() {
+                        return Some(substitute_type_params(arg, &info.generics, &mapping));
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn register_signatures(&mut self) {
@@ -837,8 +1667,26 @@ impl<'a> Checker<'a> {
                     if !matches!(decl.kind, StructKind::Product) {
                         continue;
                     }
+                    let prev_names = self.generic_names.clone();
+                    let prev_bounds = self.generic_bounds.clone();
+                    self.generic_names = decl.generics.iter().cloned().collect();
+                    self.generic_bounds = HashMap::new();
+                    for param in &decl.generics {
+                        self.generic_bounds.entry(param.clone()).or_default();
+                    }
+                    self.add_generic_bounds(&decl.generics, &decl.bounds);
                     let target = decl.name.clone();
-                    let receiver = Ty::Named(target.clone());
+                    let receiver = if decl.generics.is_empty() {
+                        Ty::Named(target.clone())
+                    } else {
+                        Ty::Generic(
+                            target.clone(),
+                            decl.generics
+                                .iter()
+                                .map(|param| Ty::TypeParam(param.clone()))
+                                .collect(),
+                        )
+                    };
                     let mut ctors = Vec::new();
                     for ctor in &decl.constructors {
                         let sig = self.signature(ctor, Some(&receiver));
@@ -849,6 +1697,8 @@ impl<'a> Checker<'a> {
                             errors: sig.errors,
                             pure: sig.pure,
                             unsafe_fn: sig.unsafe_fn,
+                            generics: decl.generics.clone(),
+                            bounds: sig.bounds,
                         };
                         ctors.push(ctor_sig);
                     }
@@ -867,6 +1717,8 @@ impl<'a> Checker<'a> {
                                 errors: BTreeSet::new(),
                                 pure: false,
                                 unsafe_fn: false,
+                                generics: decl.generics.clone(),
+                                bounds: Vec::new(),
                             },
                         );
                     }
@@ -905,17 +1757,62 @@ impl<'a> Checker<'a> {
                         self.methods.insert(key.clone(), sig);
                         self.method_decls.insert(key, method);
                     }
+                    self.generic_names = prev_names;
+                    self.generic_bounds = prev_bounds;
                 }
                 ItemKind::Extend(decl) => {
-                    let target = match &decl.target.kind {
-                        TypeKind::Path { path, .. } => path.last().cloned().unwrap_or_default(),
-                        _ => {
-                            self.error("T091", "`extend` requires a named type", decl.target.span);
-                            continue;
-                        }
-                    };
+                    let prev_names = self.generic_names.clone();
+                    let prev_bounds = self.generic_bounds.clone();
+                    self.generic_names = decl.generics.iter().cloned().collect();
+                    self.generic_bounds = HashMap::new();
+                    for param in &decl.generics {
+                        self.generic_bounds.entry(param.clone()).or_default();
+                    }
+                    self.add_generic_bounds(&decl.generics, &decl.bounds);
+                    let receiver = self.resolve_type(&decl.target);
+                    let target = receiver.base_name();
+                    let is_known_target = self.structs.contains_key(&target)
+                        || self.enums.contains_key(&target)
+                        || matches!(
+                            receiver,
+                            Ty::Int
+                                | Ty::Float
+                                | Ty::Number
+                                | Ty::Bool
+                                | Ty::Char
+                                | Ty::Text
+                                | Ty::Bytes
+                                | Ty::Json
+                                | Ty::Record(_)
+                                | Ty::List(_)
+                                | Ty::Set(_)
+                                | Ty::Map(_, _)
+                                | Ty::Option(_)
+                                | Ty::Result(_, _)
+                                | Ty::Range
+                                | Ty::File
+                                | Ty::Duration
+                                | Ty::DateTime
+                        );
+                    if !is_known_target {
+                        self.error(
+                            "T091",
+                            format!(
+                                "`extend` requires a named or built-in type, found `{receiver}`"
+                            ),
+                            decl.target.span,
+                        );
+                    } else if decl.traits.is_empty()
+                        && !self.structs.contains_key(&target)
+                        && !self.enums.contains_key(&target)
+                    {
+                        self.error(
+                            "T091",
+                            "`extend` on a built-in type must implement at least one trait",
+                            decl.target.span,
+                        );
+                    }
                     for method in &decl.methods {
-                        let receiver = self.resolve_type(&decl.target);
                         let sig = self.signature(method, Some(&receiver));
                         if let Some(first) = method.params.first() {
                             if first.name != "self" {
@@ -943,6 +1840,57 @@ impl<'a> Checker<'a> {
                         self.methods.insert(key.clone(), sig);
                         self.method_decls.insert(key, method);
                     }
+                    for trait_ty in &decl.traits {
+                        let Some(bound) = self.resolve_trait_ref(trait_ty) else {
+                            continue;
+                        };
+                        let trait_name = bound.trait_name;
+                        if let Some(trait_info) = self.traits.get(&trait_name).cloned() {
+                            for (method_name, method_info) in &trait_info.methods {
+                                if !method_info.has_default
+                                    && !decl
+                                        .methods
+                                        .iter()
+                                        .any(|method| method.name == *method_name)
+                                {
+                                    self.error(
+                                        "T096",
+                                        format!(
+                                            "`{target}` does not implement required method `{method_name}` of trait `{trait_name}`"
+                                        ),
+                                        decl.target.span,
+                                    );
+                                }
+                            }
+                        }
+                        let key = (target.clone(), trait_name.clone());
+                        if self.impls.contains_key(&key) {
+                            self.error(
+                                "T098",
+                                format!(
+                                    "conflicting implementation of trait `{trait_name}` for `{target}`"
+                                ),
+                                trait_ty.span,
+                            );
+                            continue;
+                        }
+                        self.impls.insert(
+                            key,
+                            ImplInfo {
+                                generics: decl.generics.clone(),
+                                target: receiver.clone(),
+                                trait_name: trait_name.clone(),
+                                trait_args: bound.args.clone(),
+                                methods: decl
+                                    .methods
+                                    .iter()
+                                    .map(|method| method.name.clone())
+                                    .collect(),
+                            },
+                        );
+                    }
+                    self.generic_names = prev_names;
+                    self.generic_bounds = prev_bounds;
                 }
                 _ => {}
             }
@@ -959,6 +1907,13 @@ impl<'a> Checker<'a> {
                 self.error(
                     "T005",
                     format!("parameter `{}` appears twice", param.name),
+                    param.name_span,
+                );
+            }
+            if param.variadic {
+                self.error(
+                    "T092",
+                    "variadic parameters are not supported in class header parameters; declare a field of type `T[]` explicitly",
                     param.name_span,
                 );
             }
@@ -979,14 +1934,26 @@ impl<'a> Checker<'a> {
         resolved
     }
 
+    fn param_binding_type(&self, param: &ParamInfo) -> Ty {
+        if param.variadic {
+            Ty::list(param.ty.clone())
+        } else {
+            param.ty.clone()
+        }
+    }
+
     fn signature(&mut self, function: &FnDecl, receiver: Option<&Ty>) -> FnSig {
-        self.generic_names.clear();
+        let previous_generic_names = self.generic_names.clone();
+        let previous_generic_bounds = self.generic_bounds.clone();
         for name in &function.generics {
             self.generic_names.insert(name.clone());
+            self.generic_bounds.entry(name.clone()).or_default();
         }
+        self.add_generic_bounds(&function.generics, &function.bounds);
         let mut params = Vec::new();
         let mut names = HashSet::new();
-        for param in &function.params {
+        let parameter_count = function.params.len();
+        for (index, param) in function.params.iter().enumerate() {
             if !names.insert(param.name.clone()) {
                 self.error(
                     "T005",
@@ -1001,11 +1968,40 @@ impl<'a> Checker<'a> {
                 }
             }
             if param.variadic {
-                self.error(
-                    "T092",
-                    "variadic parameters are parsed but not implemented yet",
-                    param.name_span,
-                );
+                if index + 1 != parameter_count {
+                    self.error(
+                        "T092",
+                        format!(
+                            "variadic parameter `{}` must be the last parameter",
+                            param.name
+                        ),
+                        param.name_span,
+                    );
+                }
+                if param.default.is_some() {
+                    self.error(
+                        "T092",
+                        "a variadic parameter cannot have a default value",
+                        param.name_span,
+                    );
+                }
+                if param.mode != ParamMode::Value {
+                    self.error(
+                        "T092",
+                        "a variadic parameter cannot be a view; use a value element type",
+                        param.name_span,
+                    );
+                }
+                if param.name == "self" {
+                    self.error("T092", "the receiver cannot be variadic", param.name_span);
+                }
+                if receiver.is_some() && function.name == "constructor" {
+                    self.error(
+                        "T092",
+                        "variadic parameters are not supported in constructors yet",
+                        param.name_span,
+                    );
+                }
             }
             let mode = match param.mode {
                 ParamMode::Value => Mode::Value,
@@ -1038,24 +2034,25 @@ impl<'a> Checker<'a> {
                 ),
             }
         }
-        if function.generics.len() > 0 {
-            self.error(
-                "T090",
-                format!(
-                    "generic function `{}` is parsed but monomorphisation is not implemented yet",
-                    function.name
-                ),
-                function.name_span,
-            );
+        let mut trait_bounds = Vec::new();
+        for name in &function.generics {
+            if let Some(bounds) = self.generic_bounds.get(name) {
+                trait_bounds.extend(bounds.iter().cloned());
+            }
         }
-        FnSig {
+        let sig = FnSig {
             name: function.name.clone(),
             params,
             ret,
             errors,
             pure: function.is_pure,
             unsafe_fn: function.is_unsafe,
-        }
+            generics: function.generics.clone(),
+            bounds: trait_bounds,
+        };
+        self.generic_names = previous_generic_names;
+        self.generic_bounds = previous_generic_bounds;
+        sig
     }
 
     fn check_consts(&mut self) {
@@ -1638,9 +2635,15 @@ impl<'a> Checker<'a> {
                 self.remember_module_type_depth(index, &target, depth + 1);
                 self.merge_module_methods(index, Some(&target));
             }
-            Ty::List(inner) | Ty::Option(inner) | Ty::Slice(inner) | Ty::Array(inner, _) => {
-                self.remember_types_in_module_depth(index, inner, depth + 1)
-            }
+            Ty::List(inner)
+            | Ty::Option(inner)
+            | Ty::Slice(inner)
+            | Ty::Array(inner, _)
+            | Ty::Set(inner)
+            | Ty::Queue(inner)
+            | Ty::Stack(inner)
+            | Ty::Deque(inner) => self.remember_types_in_module_depth(index, inner, depth + 1),
+            Ty::TypeParam(_) | Ty::TextBuilder => {}
             Ty::Result(inner, _) => self.remember_types_in_module_depth(index, inner, depth + 1),
             Ty::Map(key, value) => {
                 self.remember_types_in_module_depth(index, key, depth + 1);
@@ -2031,13 +3034,173 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn resolve_generic_alias(&mut self, name: &str, args: &[Ty], span: Span) -> Ty {
+        let Some((params, body)) = self.alias_generics.get(name).cloned() else {
+            return Ty::Unknown;
+        };
+        if args.len() != params.len() {
+            self.error(
+                "T008",
+                format!(
+                    "`{name}` takes {} type argument(s), found {}",
+                    params.len(),
+                    args.len()
+                ),
+                span,
+            );
+            return Ty::Unknown;
+        }
+        if self.alias_stack.iter().any(|entry| entry == name) {
+            let mut chain = self.alias_stack.clone();
+            chain.push(name.to_string());
+            self.error(
+                "T015",
+                format!("circular type alias: {}", chain.join(" -> ")),
+                span,
+            );
+            return Ty::Unknown;
+        }
+        if let Some(bounds) = self.alias_bounds.get(name).cloned() {
+            self.check_resolved_type_bounds(name, &params, bounds, args, span);
+        }
+        self.alias_stack.push(name.to_string());
+        let prev_names = self.generic_names.clone();
+        let prev_bounds = self.generic_bounds.clone();
+        self.generic_names = params.iter().cloned().collect();
+        self.generic_bounds = HashMap::new();
+        for param in &params {
+            self.generic_bounds.entry(param.clone()).or_default();
+        }
+        if let Some(bounds) = self.alias_bounds.get(name).cloned() {
+            self.add_generic_bounds(&params, &bounds);
+        }
+        let resolved = self.resolve_type(&body);
+        self.generic_names = prev_names;
+        self.generic_bounds = prev_bounds;
+        self.alias_stack.pop();
+        let mut mapping = HashMap::new();
+        for (param, arg) in params.iter().zip(args.iter()) {
+            mapping.insert(param.clone(), arg.clone());
+        }
+        substitute_type_params(&resolved, &params, &mapping)
+    }
+
+    fn check_type_bounds(&mut self, name: &str, args: &[Ty], span: Span) {
+        let Some(bounds) = self.type_bounds.get(name).cloned() else {
+            return;
+        };
+        let params = self
+            .structs
+            .get(name)
+            .map(|info| info.generics.clone())
+            .or_else(|| self.enums.get(name).map(|info| info.generics.clone()))
+            .unwrap_or_default();
+        self.check_resolved_type_bounds(name, &params, bounds, args, span);
+    }
+
+    /// Resolve declared bounds of a generic type into trait references with
+    /// its parameters still symbolic. Used when building constructor and
+    /// variant call signatures.
+    fn resolved_type_bounds(&mut self, name: &str, params: &[String]) -> Vec<TraitBound> {
+        let Some(bounds) = self.type_bounds.get(name).cloned() else {
+            return Vec::new();
+        };
+        let prev_names = self.generic_names.clone();
+        let prev_bounds = self.generic_bounds.clone();
+        self.generic_names = params.iter().cloned().collect();
+        self.generic_bounds = HashMap::new();
+        for param in params {
+            self.generic_bounds.entry(param.clone()).or_default();
+        }
+        let mut resolved = Vec::new();
+        for bound in &bounds {
+            for trait_ty in &bound.traits {
+                if let Some(tref) = self.resolve_trait_ref(trait_ty) {
+                    resolved.push(TraitBound {
+                        param: bound.param.clone(),
+                        trait_name: tref.trait_name,
+                        args: tref.args,
+                    });
+                }
+            }
+        }
+        self.generic_names = prev_names;
+        self.generic_bounds = prev_bounds;
+        resolved
+    }
+
+    fn check_resolved_type_bounds(
+        &mut self,
+        name: &str,
+        params: &[String],
+        bounds: Vec<GenericBound>,
+        args: &[Ty],
+        span: Span,
+    ) {
+        let prev_names = self.generic_names.clone();
+        let prev_bounds = self.generic_bounds.clone();
+        self.generic_names = params.iter().cloned().collect();
+        self.generic_bounds = HashMap::new();
+        for param in params {
+            self.generic_bounds.entry(param.clone()).or_default();
+        }
+        let mut resolved = Vec::new();
+        for bound in &bounds {
+            for trait_ty in &bound.traits {
+                if let Some(tref) = self.resolve_trait_ref(trait_ty) {
+                    resolved.push(TraitBound {
+                        param: bound.param.clone(),
+                        trait_name: tref.trait_name,
+                        args: tref.args,
+                    });
+                }
+            }
+        }
+        self.generic_names = prev_names;
+        self.generic_bounds = prev_bounds;
+        let mut mapping = HashMap::new();
+        for (param, arg) in params.iter().zip(args.iter()) {
+            mapping.insert(param.clone(), arg.clone());
+        }
+        for bound in resolved {
+            let Some(index) = params.iter().position(|param| *param == bound.param) else {
+                continue;
+            };
+            let Some(actual) = args.get(index) else {
+                continue;
+            };
+            if *actual == Ty::Unknown {
+                continue;
+            }
+            let trait_args: Vec<Ty> = bound
+                .args
+                .iter()
+                .map(|arg| substitute_type_params(arg, params, &mapping))
+                .collect();
+            if !self.type_implements_trait(actual, &bound.trait_name, &trait_args) {
+                self.error(
+                    "T095",
+                    format!(
+                        "`{actual}` does not implement trait `{}` required by type argument `{}` of `{name}`",
+                        bound.trait_name, bound.param
+                    ),
+                    span,
+                );
+            }
+        }
+    }
+
     fn resolve_path_type(&mut self, path: &[String], args: &[TypeExpr], span: Span) -> Ty {
         let name = path.last().cloned().unwrap_or_default();
+        if path.len() == 1 && self.alias_generics.contains_key(&name) {
+            let resolved: Vec<Ty> = args.iter().map(|arg| self.resolve_type(arg)).collect();
+            return self.resolve_generic_alias(&name, &resolved, span);
+        }
         if path.len() == 1 && self.alias_decls.contains_key(&name) {
             if !args.is_empty() {
                 self.error(
                     "T008",
-                    "generic type arguments on an alias are not implemented yet",
+                    format!("`{name}` takes no type arguments, found {}", args.len()),
                     span,
                 );
             }
@@ -2074,17 +3237,47 @@ impl<'a> Checker<'a> {
                     if !args.is_empty() {
                         self.error(
                             "T008",
-                            "generic type arguments on an alias are not implemented yet",
+                            format!("`{item}` takes no type arguments, found {}", args.len()),
                             span,
                         );
                     }
                     self.remember_alias_target(index, &ty);
                     return ty;
                 }
-                if !args.is_empty() {
+                let module_generics = self.modules[index]
+                    .structs
+                    .get(&item)
+                    .map(|info| info.generics.clone())
+                    .or_else(|| {
+                        self.modules[index]
+                            .enums
+                            .get(&item)
+                            .map(|info| info.generics.clone())
+                    })
+                    .unwrap_or_default();
+                let resolved_args: Vec<Ty> =
+                    args.iter().map(|arg| self.resolve_type(arg)).collect();
+                if !module_generics.is_empty() {
+                    if resolved_args.len() != module_generics.len() {
+                        self.error(
+                            "T008",
+                            format!(
+                                "`{item}` takes {} type argument(s), found {}",
+                                module_generics.len(),
+                                resolved_args.len()
+                            ),
+                            span,
+                        );
+                        return Ty::Unknown;
+                    }
+                    self.remember_module_type(index, &item);
+                    self.merge_module_methods(index, Some(&item));
+                    return Ty::Generic(item, resolved_args);
+                }
+                if !resolved_args.is_empty() {
                     self.error(
-                        "T090",
-                        "generic type arguments are not implemented yet",
+                        "T008",
+                        format!("`{item}` takes no type arguments, found {}", args.len()),
                         span,
                     );
                 }
@@ -2094,9 +3287,23 @@ impl<'a> Checker<'a> {
             }
         }
         if self.generic_names.contains(&name) {
-            return Ty::Unknown;
+            if !args.is_empty() {
+                self.error(
+                    "T008",
+                    format!("type parameter `{name}` does not take type arguments"),
+                    span,
+                );
+            }
+            return Ty::TypeParam(name);
         }
-        match name.as_str() {
+        // A user declaration with the same name as an optional standard type
+        // (`Image`, `File`, `Regex`, ...) keeps its own fields and methods.
+        let builtin_name = if self.structs.contains_key(&name) || self.enums.contains_key(&name) {
+            ""
+        } else {
+            name.as_str()
+        };
+        match builtin_name {
             "Unit" => Ty::Unit,
             "Int" | "Integer" => Ty::Int,
             "Float" | "Double" => Ty::Float,
@@ -2177,12 +3384,119 @@ impl<'a> Checker<'a> {
                 )
             }
             "Set" => {
-                self.error(
-                    "T091",
-                    "`Set` is not implemented yet; use `Map<K, Bool>`",
-                    span,
-                );
-                Ty::Unknown
+                if args.len() != 1 {
+                    self.error(
+                        "T008",
+                        format!("`Set` takes one type argument, found {}", args.len()),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+                Ty::set(self.resolve_type(&args[0]))
+            }
+            "Queue" => {
+                if args.len() != 1 {
+                    self.error(
+                        "T008",
+                        format!("`Queue` takes one type argument, found {}", args.len()),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+                Ty::queue(self.resolve_type(&args[0]))
+            }
+            "Stack" => {
+                if args.len() != 1 {
+                    self.error(
+                        "T008",
+                        format!("`Stack` takes one type argument, found {}", args.len()),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+                Ty::stack(self.resolve_type(&args[0]))
+            }
+            "Deque" => {
+                if args.len() != 1 {
+                    self.error(
+                        "T008",
+                        format!("`Deque` takes one type argument, found {}", args.len()),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+                Ty::deque(self.resolve_type(&args[0]))
+            }
+            "TextBuilder" => {
+                if !args.is_empty() {
+                    self.error(
+                        "T008",
+                        format!(
+                            "`TextBuilder` takes no type arguments, found {}",
+                            args.len()
+                        ),
+                        span,
+                    );
+                }
+                Ty::TextBuilder
+            }
+            "Regex" | "File" | "ArgParser" | "ParsedArgs" | "ProcessOutput" | "Duration"
+            | "DateTime" | "TcpStream" | "TcpListener" | "UdpSocket" | "Child"
+            | "BufferedReader" | "BufferedWriter" | "Database" | "Image" | "AtomicInt"
+            | "TaskQueue" => {
+                if !args.is_empty() {
+                    self.error(
+                        "T008",
+                        format!("`{name}` takes no type arguments, found {}", args.len()),
+                        span,
+                    );
+                }
+                match name.as_str() {
+                    "Regex" => Ty::Regex,
+                    "File" => Ty::File,
+                    "ArgParser" => Ty::ArgParser,
+                    "ParsedArgs" => Ty::ParsedArgs,
+                    "ProcessOutput" => Ty::ProcessOutput,
+                    "Duration" => Ty::Duration,
+                    "DateTime" => Ty::DateTime,
+                    "TcpStream" => Ty::TcpStream,
+                    "TcpListener" => Ty::TcpListener,
+                    "UdpSocket" => Ty::UdpSocket,
+                    "Child" => Ty::ChildProcess,
+                    "BufferedReader" => Ty::BufferedReader,
+                    "BufferedWriter" => Ty::BufferedWriter,
+                    "Database" => Ty::Database,
+                    "Image" => Ty::Image,
+                    "AtomicInt" => Ty::AtomicInt,
+                    _ => Ty::TaskQueue,
+                }
+            }
+            "Channel" | "Mutex" => {
+                if args.len() != 1 {
+                    self.error(
+                        "T008",
+                        format!("`{name}` takes one type argument, found {}", args.len()),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+                let inner = self.resolve_type(&args[0]);
+                if name == "Channel" {
+                    Ty::Channel(Box::new(inner))
+                } else {
+                    Ty::Mutex(Box::new(inner))
+                }
+            }
+            "Iterator" => {
+                if args.len() != 1 {
+                    self.error(
+                        "T008",
+                        format!("`Iterator` takes one type argument, found {}", args.len()),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+                Ty::Iterator(Box::new(self.resolve_type(&args[0])))
             }
             "Range" => Ty::Range,
             "Json" => Ty::Json,
@@ -2192,34 +3506,77 @@ impl<'a> Checker<'a> {
                     if !args.is_empty() {
                         self.error(
                             "T008",
-                            "generic type arguments on an alias are not implemented yet",
+                            format!("`{name}` takes no type arguments, found {}", args.len()),
                             span,
                         );
                     }
                     return alias;
                 }
                 if let Some(cap) = capability(&name) {
+                    if !args.is_empty() {
+                        self.error(
+                            "T008",
+                            format!("`{name}` takes no type arguments, found {}", args.len()),
+                            span,
+                        );
+                    }
                     return cap;
                 }
-                if self.structs.contains_key(&name) {
-                    if !args.is_empty() {
+                if let Some(info) = self.structs.get(&name).cloned() {
+                    if info.generics.is_empty() {
+                        if !args.is_empty() {
+                            self.error(
+                                "T008",
+                                format!("`{name}` takes no type arguments, found {}", args.len()),
+                                span,
+                            );
+                        }
+                        return Ty::Named(name);
+                    }
+                    if args.len() != info.generics.len() {
                         self.error(
-                            "T090",
-                            "generic type arguments are not implemented yet",
+                            "T008",
+                            format!(
+                                "`{name}` takes {} type argument(s), found {}",
+                                info.generics.len(),
+                                args.len()
+                            ),
                             span,
                         );
+                        return Ty::Unknown;
                     }
-                    return Ty::Named(name);
+                    let resolved_args: Vec<Ty> =
+                        args.iter().map(|arg| self.resolve_type(arg)).collect();
+                    self.check_type_bounds(&name, &resolved_args, span);
+                    return Ty::Generic(name, resolved_args);
                 }
-                if self.enums.contains_key(&name) {
-                    if !args.is_empty() {
+                if let Some(info) = self.enums.get(&name).cloned() {
+                    if info.generics.is_empty() {
+                        if !args.is_empty() {
+                            self.error(
+                                "T008",
+                                format!("`{name}` takes no type arguments, found {}", args.len()),
+                                span,
+                            );
+                        }
+                        return Ty::Named(name);
+                    }
+                    if args.len() != info.generics.len() {
                         self.error(
-                            "T090",
-                            "generic type arguments are not implemented yet",
+                            "T008",
+                            format!(
+                                "`{name}` takes {} type argument(s), found {}",
+                                info.generics.len(),
+                                args.len()
+                            ),
                             span,
                         );
+                        return Ty::Unknown;
                     }
-                    return Ty::Named(name);
+                    let resolved_args: Vec<Ty> =
+                        args.iter().map(|arg| self.resolve_type(arg)).collect();
+                    self.check_type_bounds(&name, &resolved_args, span);
+                    return Ty::Generic(name, resolved_args);
                 }
                 if let Some(origins) = self.project_ambiguous_types.get(&name).cloned() {
                     self.error(
@@ -2243,6 +3600,7 @@ impl<'a> Checker<'a> {
             || *actual == Ty::Unknown
             || *expected == Ty::Unknown
             || *actual == Ty::Never
+            || matches_unknown(actual, expected)
         {
             return;
         }
@@ -2317,6 +3675,35 @@ impl<'a> Checker<'a> {
     // Function bodies
     // ------------------------------------------------------------------
 
+    fn enter_generic_scope(
+        &mut self,
+        generics: &[String],
+        bounds: &[GenericBound],
+    ) -> (HashSet<String>, HashMap<String, Vec<TraitBound>>) {
+        let prev_names = self.generic_names.clone();
+        let prev_bounds = self.generic_bounds.clone();
+        for name in generics {
+            self.generic_names.insert(name.clone());
+            self.generic_bounds.entry(name.clone()).or_default();
+        }
+        self.add_generic_bounds(generics, bounds);
+        (prev_names, prev_bounds)
+    }
+
+    fn generic_receiver(generics: &[String], name: &str) -> Ty {
+        if generics.is_empty() {
+            Ty::Named(name.to_string())
+        } else {
+            Ty::Generic(
+                name.to_string(),
+                generics
+                    .iter()
+                    .map(|param| Ty::TypeParam(param.clone()))
+                    .collect(),
+            )
+        }
+    }
+
     fn check_bodies(&mut self) {
         let program: &'a Program = self.program;
         for item in &program.items {
@@ -2338,14 +3725,63 @@ impl<'a> Checker<'a> {
         for item in &program.items {
             if let ItemKind::Extend(decl) = &item.kind {
                 let saved = self.enter_attributes(&item.attributes);
+                let (prev_names, prev_bounds) =
+                    self.enter_generic_scope(&decl.generics, &decl.bounds);
                 let receiver = self.resolve_type(&decl.target);
                 for method in &decl.methods {
                     let method_saved = self.enter_attributes(&method.attributes);
                     self.check_function(method, Some(&receiver));
                     self.leave_attributes(method_saved);
                 }
+                self.generic_names = prev_names;
+                self.generic_bounds = prev_bounds;
                 self.leave_attributes(saved);
             }
+        }
+        for item in &program.items {
+            let ItemKind::Trait(decl) = &item.kind else {
+                continue;
+            };
+            if decl.methods.iter().all(|method| method.is_abstract) {
+                continue;
+            }
+            let saved = self.enter_attributes(&item.attributes);
+            let (prev_names, prev_bounds) = self.enter_generic_scope(&decl.generics, &decl.bounds);
+            self.generic_names.insert("Self".into());
+            let entry = self.generic_bounds.entry("Self".into()).or_default();
+            entry.push(TraitBound {
+                param: "Self".into(),
+                trait_name: decl.name.clone(),
+                args: decl
+                    .generics
+                    .iter()
+                    .map(|param| Ty::TypeParam(param.clone()))
+                    .collect(),
+            });
+            for supertrait in &decl.supertraits {
+                if let Some(bound) = self.resolve_trait_ref(supertrait) {
+                    self.generic_bounds
+                        .entry("Self".into())
+                        .or_default()
+                        .push(TraitBound {
+                            param: "Self".into(),
+                            trait_name: bound.trait_name,
+                            args: bound.args,
+                        });
+                }
+            }
+            let receiver = Ty::TypeParam("Self".into());
+            for method in &decl.methods {
+                if method.is_abstract {
+                    continue;
+                }
+                let method_saved = self.enter_attributes(&method.attributes);
+                self.check_function(method, Some(&receiver));
+                self.leave_attributes(method_saved);
+            }
+            self.generic_names = prev_names;
+            self.generic_bounds = prev_bounds;
+            self.leave_attributes(saved);
         }
         for item in &program.items {
             let ItemKind::Struct(decl) = &item.kind else {
@@ -2355,7 +3791,8 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let saved = self.enter_attributes(&item.attributes);
-            let receiver = Ty::Named(decl.name.clone());
+            let receiver = Self::generic_receiver(&decl.generics, &decl.name);
+            let (prev_names, prev_bounds) = self.enter_generic_scope(&decl.generics, &decl.bounds);
             for method in &decl.methods {
                 let method_saved = self.enter_attributes(&method.attributes);
                 self.check_function(method, Some(&receiver));
@@ -2381,6 +3818,8 @@ impl<'a> Checker<'a> {
             for ctor in &decl.constructors {
                 self.check_constructor(decl, ctor);
             }
+            self.generic_names = prev_names;
+            self.generic_bounds = prev_bounds;
             self.leave_attributes(saved);
         }
     }
@@ -2397,10 +3836,16 @@ impl<'a> Checker<'a> {
         self.caught = 0;
         self.iter_roots.clear();
         for param in &ctor.params {
-            let ty = self.resolve_type(&param.ty);
+            let element = self.resolve_type(&param.ty);
+            let ty = if param.variadic {
+                Ty::list(element)
+            } else {
+                element
+            };
             self.declare(&param.name, ty, param.mode == ParamMode::Write);
         }
-        self.declare("self", Ty::Named(decl.name.clone()), true);
+        let self_ty = Self::generic_receiver(&decl.generics, &decl.name);
+        self.declare("self", self_ty, true);
         for param in &ctor.params {
             if let Some(default) = &param.default {
                 let ty = self.resolve_type(&param.ty);
@@ -2437,6 +3882,13 @@ impl<'a> Checker<'a> {
     }
 
     fn check_function(&mut self, function: &FnDecl, receiver: Option<&Ty>) {
+        let previous_generic_names = self.generic_names.clone();
+        let previous_generic_bounds = self.generic_bounds.clone();
+        for name in &function.generics {
+            self.generic_names.insert(name.clone());
+            self.generic_bounds.entry(name.clone()).or_default();
+        }
+        self.add_generic_bounds(&function.generics, &function.bounds);
         let sig = if let Some(receiver) = receiver {
             let target = receiver.base_name();
             self.methods
@@ -2459,7 +3911,8 @@ impl<'a> Checker<'a> {
         self.caught = 0;
         self.iter_roots.clear();
         for param in &sig.params {
-            self.declare(&param.name, param.ty.clone(), param.mode == Mode::Write);
+            let binding_ty = self.param_binding_type(param);
+            self.declare(&param.name, binding_ty, param.mode == Mode::Write);
         }
         // Default arguments are checked in the function's own scope.
         for (index, param) in function.params.iter().enumerate() {
@@ -2502,6 +3955,8 @@ impl<'a> Checker<'a> {
             self.expect(&body_ty, &ret, function.span);
         }
         self.pop_scope();
+        self.generic_names = previous_generic_names;
+        self.generic_bounds = previous_generic_bounds;
     }
 
     fn check_block(&mut self, block: &Block, expected: Option<&Ty>) -> Ty {
@@ -2969,6 +4424,25 @@ impl<'a> Checker<'a> {
                 );
                 Ty::Unknown
             }
+            Ty::Generic(type_name, args) => {
+                if let Some(info) = self
+                    .structs
+                    .get(type_name)
+                    .or_else(|| self.module_structs.get(type_name))
+                    .cloned()
+                {
+                    let params = info.generics.clone();
+                    let mut mapping = HashMap::new();
+                    for (param, arg) in params.iter().zip(args.iter()) {
+                        mapping.insert(param.clone(), arg.clone());
+                    }
+                    if let Some(field) = info.fields.iter().find(|f| f.name == name) {
+                        return substitute_type_params(&field.ty, &params, &mapping);
+                    }
+                }
+                self.error("T021", format!("`{base_ty}` has no field `{name}`"), span);
+                Ty::Unknown
+            }
             Ty::Named(type_name) => {
                 if let Some(info) = self
                     .structs
@@ -3024,10 +4498,53 @@ impl<'a> Checker<'a> {
             | Ty::ErrorSet(_)
             | Ty::Slice(_)
             | Ty::Json
+            | Ty::TypeParam(_)
+            | Ty::TextBuilder
+            | Ty::Regex
+            | Ty::File
+            | Ty::ArgParser
+            | Ty::ParsedArgs
+            | Ty::ProcessOutput
+            | Ty::Duration
+            | Ty::DateTime
+            | Ty::TcpStream
+            | Ty::TcpListener
+            | Ty::UdpSocket
+            | Ty::ChildProcess
+            | Ty::BufferedReader
+            | Ty::BufferedWriter
+            | Ty::Database
+            | Ty::Image
+            | Ty::AtomicInt
+            | Ty::TaskQueue
             | Ty::Unknown => true,
+            Ty::Iterator(inner) => self.is_copy_ty(inner),
+            Ty::Channel(inner) | Ty::Mutex(inner) => self.is_copy_ty(inner),
+            Ty::Generic(name, args) => {
+                if let Some(info) = self
+                    .structs
+                    .get(name)
+                    .or_else(|| self.module_structs.get(name))
+                    .cloned()
+                {
+                    let params = info.generics.clone();
+                    let mut mapping = HashMap::new();
+                    for (param, arg) in params.iter().zip(args.iter()) {
+                        mapping.insert(param.clone(), arg.clone());
+                    }
+                    info.fields.iter().all(|field| {
+                        let ty = substitute_type_params(&field.ty, &params, &mapping);
+                        self.is_copy_ty(&ty)
+                    })
+                } else {
+                    true
+                }
+            }
             Ty::Record(fields) => fields.iter().all(|(_, ty)| self.is_copy_ty(ty)),
             Ty::List(inner) => self.is_copy_ty(inner),
             Ty::Map(key, value) => self.is_copy_ty(key) && self.is_copy_ty(value),
+            Ty::Set(inner) => self.is_copy_ty(inner),
+            Ty::Queue(inner) | Ty::Stack(inner) | Ty::Deque(inner) => self.is_copy_ty(inner),
             Ty::Option(inner) => self.is_copy_ty(inner),
             Ty::Result(inner, _) => self.is_copy_ty(inner),
             Ty::Tuple(items) => items.iter().all(|item| self.is_copy_ty(item)),
@@ -3067,8 +4584,31 @@ impl<'a> Checker<'a> {
             | Ty::Range
             | Ty::List(_)
             | Ty::Map(_, _)
-            | Ty::Option(_) => true,
+            | Ty::Set(_)
+            | Ty::Queue(_)
+            | Ty::Stack(_)
+            | Ty::Deque(_)
+            | Ty::TextBuilder
+            | Ty::Option(_)
+            | Ty::Duration
+            | Ty::DateTime => true,
             Ty::Tuple(items) => items.iter().all(|item| self.has_default_value(item)),
+            Ty::Generic(name, args) => self
+                .structs
+                .get(name)
+                .or_else(|| self.module_structs.get(name))
+                .cloned()
+                .is_some_and(|info| {
+                    let params = info.generics.clone();
+                    let mut mapping = HashMap::new();
+                    for (param, arg) in params.iter().zip(args.iter()) {
+                        mapping.insert(param.clone(), arg.clone());
+                    }
+                    info.fields.iter().all(|field| {
+                        let ty = substitute_type_params(&field.ty, &params, &mapping);
+                        field.has_default || self.has_default_value(&ty)
+                    })
+                }),
             Ty::Array(inner, _) => self.has_default_value(inner),
             Ty::Named(name) => self
                 .structs
@@ -3335,6 +4875,7 @@ impl<'a> Checker<'a> {
             Ty::Option(_) => Some("Option".into()),
             Ty::Result(_, _) => Some("Result".into()),
             Ty::Named(name) if self.enums.contains_key(name) => Some(name.clone()),
+            Ty::Generic(name, _) if self.enums.contains_key(name) => Some(name.clone()),
             _ => None,
         }
     }
@@ -3356,6 +4897,27 @@ impl<'a> Checker<'a> {
                 .get(name)
                 .and_then(|info| info.variants.iter().find(|v| v.name == variant))
                 .map(|variant| variant.fields.iter().map(|f| f.ty.clone()).collect())
+                .unwrap_or_default(),
+            (Ty::Generic(name, args), _) => self
+                .enums
+                .get(name)
+                .cloned()
+                .and_then(|info| {
+                    let mut mapping = HashMap::new();
+                    for (param, arg) in info.generics.iter().zip(args.iter()) {
+                        mapping.insert(param.clone(), arg.clone());
+                    }
+                    info.variants
+                        .iter()
+                        .find(|v| v.name == variant)
+                        .map(|variant| {
+                            variant
+                                .fields
+                                .iter()
+                                .map(|f| substitute_type_params(&f.ty, &info.generics, &mapping))
+                                .collect()
+                        })
+                })
                 .unwrap_or_default(),
             _ => Vec::new(),
         }
@@ -3457,8 +5019,16 @@ impl<'a> Checker<'a> {
             }
         }
         for (name, pattern) in named {
-            if let Some(field) = variant_info.fields.iter().find(|f| f.name == *name) {
-                self.check_pattern(pattern, &field.ty, false);
+            if let Some(index) = variant_info
+                .fields
+                .iter()
+                .position(|field| field.name == *name)
+            {
+                let field_ty = all_types
+                    .get(index)
+                    .cloned()
+                    .unwrap_or_else(|| variant_info.fields[index].ty.clone());
+                self.check_pattern(pattern, &field_ty, false);
             } else {
                 self.error(
                     "T030",
@@ -3504,9 +5074,14 @@ impl<'a> Checker<'a> {
             let Some(info) = self.enum_variant(&type_name, &variant, span) else {
                 return;
             };
+            let variant_types = self.variant_field_types(ty, &variant);
             for (name, pattern) in fields {
-                if let Some(field) = info.fields.iter().find(|f| f.name == *name) {
-                    self.check_pattern(pattern, &field.ty, false);
+                if let Some(index) = info.fields.iter().position(|field| field.name == *name) {
+                    let field_ty = variant_types
+                        .get(index)
+                        .cloned()
+                        .unwrap_or_else(|| info.fields[index].ty.clone());
+                    self.check_pattern(pattern, &field_ty, false);
                 } else {
                     self.error(
                         "T030",
@@ -3518,13 +5093,22 @@ impl<'a> Checker<'a> {
             return;
         }
         let type_name = path.first().cloned().unwrap_or_default();
-        let info = if let Ty::Named(name) = ty {
-            self.structs
-                .get(name)
-                .or_else(|| self.module_structs.get(name))
-                .cloned()
-        } else {
-            None
+        let (info, type_args) = match ty {
+            Ty::Named(name) => (
+                self.structs
+                    .get(name)
+                    .or_else(|| self.module_structs.get(name))
+                    .cloned(),
+                Vec::new(),
+            ),
+            Ty::Generic(name, args) => (
+                self.structs
+                    .get(name)
+                    .or_else(|| self.module_structs.get(name))
+                    .cloned(),
+                args.clone(),
+            ),
+            _ => (None, Vec::new()),
         };
         let Some(info) = info else {
             self.error(
@@ -3534,11 +5118,16 @@ impl<'a> Checker<'a> {
             );
             return;
         };
+        let mut mapping = HashMap::new();
+        for (param, arg) in info.generics.iter().zip(type_args.iter()) {
+            mapping.insert(param.clone(), arg.clone());
+        }
         let mut seen = HashSet::new();
         for (name, pattern) in fields {
             seen.insert(name.clone());
             if let Some(field) = info.fields.iter().find(|f| f.name == *name) {
-                self.check_pattern(pattern, &field.ty, false);
+                let field_ty = substitute_type_params(&field.ty, &info.generics, &mapping);
+                self.check_pattern(pattern, &field_ty, false);
             } else {
                 self.error(
                     "T030",
@@ -3779,14 +5368,15 @@ impl<'a> Checker<'a> {
                 path,
                 type_args,
                 args,
-            } => self.check_generic_call(path, type_args, args, expr.span),
+            } => self.check_generic_call(path, type_args, args, expr.span, expected),
             ExprKind::MethodCall {
                 receiver,
                 name,
+                type_args,
                 args,
-            } => self.check_method_call(receiver, name, args, expr.span),
+            } => self.check_method_call(receiver, name, type_args, args, expr.span, expected),
             ExprKind::StructLit { path, fields } => {
-                self.check_struct_literal(path, fields, expr.span)
+                self.check_struct_literal(path, fields, expr.span, expected)
             }
             ExprKind::Unary { op, expr: inner } => {
                 let ty = self.check_expr(inner, None);
@@ -3994,7 +5584,11 @@ impl<'a> Checker<'a> {
                     body_ty
                 } else {
                     self.expect(&body_ty, &ret_ty, body.span);
-                    ret_ty
+                    if contains_unknown(&ret_ty) && !contains_unknown(&body_ty) {
+                        body_ty
+                    } else {
+                        ret_ty
+                    }
                 };
                 self.pop_scope();
                 self.closure_boundaries.pop();
@@ -4113,6 +5707,15 @@ impl<'a> Checker<'a> {
                 to
             }
             ExprKind::Unsafe(block) => self.check_block(block, expected),
+            ExprKind::Spread(inner) => {
+                self.check_expr(inner, None);
+                self.error(
+                    "T094",
+                    "a spread argument (`...expr`) is only allowed as an argument to a variadic parameter",
+                    expr.span,
+                );
+                Ty::Unknown
+            }
         }
     }
 
@@ -4145,6 +5748,26 @@ impl<'a> Checker<'a> {
                     if let Some(sig) = self.modules[index].functions.get(name) {
                         if !self.module_visible(index, name) {
                             self.report_hidden(index, name, "function", span);
+                            return Ty::Unknown;
+                        }
+                        if sig.params.iter().any(|param| param.variadic) {
+                            self.error(
+                                "T092",
+                                format!(
+                                    "variadic function `{name}` cannot be used as a function value yet; call it directly"
+                                ),
+                                span,
+                            );
+                            return Ty::Unknown;
+                        }
+                        if !sig.generics.is_empty() {
+                            self.error(
+                                "T092",
+                                format!(
+                                    "generic function `{name}` cannot be used as a function value yet; call it directly"
+                                ),
+                                span,
+                            );
                             return Ty::Unknown;
                         }
                         return Ty::Function(
@@ -4242,6 +5865,26 @@ impl<'a> Checker<'a> {
             // A function is a first-class value. Its error set is part of the
             // function type, so a later call cannot lose it.
             if let Some(sig) = self.fns.get(name) {
+                if sig.params.iter().any(|param| param.variadic) {
+                    self.error(
+                        "T092",
+                        format!(
+                            "variadic function `{name}` cannot be used as a function value yet; call it directly"
+                        ),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+                if !sig.generics.is_empty() {
+                    self.error(
+                        "T092",
+                        format!(
+                            "generic function `{name}` cannot be used as a function value yet; call it directly"
+                        ),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
                 return Ty::Function(
                     sig.params.iter().map(|param| param.ty.clone()).collect(),
                     Box::new(sig.ret.clone()),
@@ -4360,6 +6003,12 @@ impl<'a> Checker<'a> {
                     variant.fields.iter().map(|f| f.ty.clone()).collect(),
                 )
             }
+            Ty::Generic(type_name, _) if self.enums.contains_key(type_name) => {
+                if self.enum_variant(type_name, name, span).is_none() {
+                    return Ty::Unknown;
+                }
+                (type_name.clone(), self.variant_field_types(expected, name))
+            }
             other => {
                 self.error(
                     "T030",
@@ -4380,12 +6029,28 @@ impl<'a> Checker<'a> {
                 span,
             );
         }
+        let mut checked_fields = Vec::new();
         for (arg, field_ty) in args.iter().zip(field_types.iter()) {
-            let ty = self.check_expr(arg, Some(field_ty));
+            let ty = if *field_ty == Ty::Unknown {
+                self.check_expr(arg, None)
+            } else {
+                self.check_expr(arg, Some(field_ty))
+            };
             self.expect(&ty, field_ty, arg.span);
+            checked_fields.push(ty);
         }
         // Option and Result keep their arguments; a user enum is nominal.
+        // When the payload type is an inference placeholder, keep the type
+        // from the argument instead of discarding it.
         match expected {
+            Ty::Option(inner) if **inner == Ty::Unknown && name == "Some" => checked_fields
+                .first()
+                .map(|ty| Ty::option(ty.clone()))
+                .unwrap_or_else(|| expected.clone()),
+            Ty::Result(inner, errors) if **inner == Ty::Unknown && name == "Ok" => checked_fields
+                .first()
+                .map(|ty| Ty::result(ty.clone(), errors.clone()))
+                .unwrap_or_else(|| expected.clone()),
             Ty::Option(_) | Ty::Result(_, _) => expected.clone(),
             _ => Ty::Named(type_name),
         }
@@ -4445,7 +6110,9 @@ impl<'a> Checker<'a> {
                         self.expect(&right_ty, &left_ty, right.span);
                         left_ty.clone()
                     });
-                if !ordered_ty.is_ordered() {
+                if !ordered_ty.is_ordered()
+                    && !self.type_implements_trait(&ordered_ty, "Comparable", &[])
+                {
                     self.error("T030", format!("`{ordered_ty}` cannot be ordered"), span);
                 }
                 Ty::Bool
@@ -4453,6 +6120,26 @@ impl<'a> Checker<'a> {
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                 let left_ty = self.check_expr(left, None);
                 let right_ty = self.check_expr(right, None);
+                if matches!(op, BinOp::Add | BinOp::Sub)
+                    && left_ty == Ty::Duration
+                    && right_ty == Ty::Duration
+                {
+                    return Ty::Duration;
+                }
+                if matches!(op, BinOp::Add | BinOp::Sub)
+                    && ((left_ty == Ty::DateTime && right_ty == Ty::Duration)
+                        || (left_ty == Ty::Duration && right_ty == Ty::DateTime))
+                {
+                    return Ty::DateTime;
+                }
+                if matches!(op, BinOp::Sub) && left_ty == Ty::DateTime && right_ty == Ty::DateTime {
+                    return Ty::Duration;
+                }
+                if matches!(op, BinOp::Mul | BinOp::Div) && left_ty == Ty::Duration {
+                    if right_ty == Ty::Int || right_ty == Ty::Float || right_ty == Ty::Number {
+                        return Ty::Duration;
+                    }
+                }
                 let result_ty = self
                     .numeric_operand_types(&left_ty, &right_ty, left.span, right.span)
                     .unwrap_or_else(|| {
@@ -4520,9 +6207,17 @@ impl<'a> Checker<'a> {
             Ty::Array(inner, _) => (**inner).clone(),
             Ty::Text => Ty::Char,
             Ty::Map(key, value) => Ty::Tuple(vec![(**key).clone(), (**value).clone()]),
+            Ty::Set(inner) | Ty::Queue(inner) | Ty::Stack(inner) | Ty::Deque(inner) => {
+                (**inner).clone()
+            }
+            Ty::Iterator(inner) => (**inner).clone(),
             other => {
-                self.error("T030", format!("`{other}` cannot be iterated"), span);
-                Ty::Unknown
+                if let Some(element) = self.iterable_element_type(other) {
+                    element
+                } else {
+                    self.error("T030", format!("`{other}` cannot be iterated"), span);
+                    Ty::Unknown
+                }
             }
         }
     }
@@ -4560,7 +6255,7 @@ impl<'a> Checker<'a> {
                             for param in &sig.params {
                                 self.remember_types_in_module(index, &param.ty);
                             }
-                            return self.check_signature_call(&sig, args, span, false);
+                            return self.check_signature_call(&sig, args, span, false, expected);
                         }
                         if let Some(ty) = module.constants.get(&member).cloned() {
                             if !self.module_visible(index, &member) {
@@ -4594,7 +6289,19 @@ impl<'a> Checker<'a> {
                                 self.remember_module_type(index, &member);
                                 return self.check_struct_constructor(&member, &info, args, span);
                             }
-                            if info.fields.len() == args.len() && !info.fields.is_empty() {
+                            if !info.generics.is_empty() {
+                                if info.fields.len() == args.len() {
+                                    self.remember_module_type(index, &member);
+                                    return self.check_generic_aggregate_call(
+                                        &member,
+                                        &info.generics,
+                                        Self::field_params(&info),
+                                        args,
+                                        span,
+                                        expected,
+                                    );
+                                }
+                            } else if info.fields.len() == args.len() && !info.fields.is_empty() {
                                 for (field, arg) in info.fields.iter().zip(args.iter()) {
                                     let ty = self.check_expr(&arg.value, Some(&field.ty));
                                     self.expect(&ty, &field.ty, arg.value.span);
@@ -4632,6 +6339,28 @@ impl<'a> Checker<'a> {
                                 .find(|variant| variant.name == rest[1])
                                 .cloned()
                             {
+                                if !info.generics.is_empty() {
+                                    self.remember_module_type(index, &enum_name);
+                                    let params: Vec<ParamInfo> = variant
+                                        .fields
+                                        .iter()
+                                        .map(|field| ParamInfo {
+                                            name: field.name.clone(),
+                                            ty: field.ty.clone(),
+                                            mode: Mode::Value,
+                                            has_default: false,
+                                            variadic: false,
+                                        })
+                                        .collect();
+                                    return self.check_generic_aggregate_call(
+                                        &enum_name,
+                                        &info.generics,
+                                        params,
+                                        args,
+                                        span,
+                                        expected,
+                                    );
+                                }
                                 if args.len() != variant.fields.len() {
                                     self.error(
                                         "T031",
@@ -4666,7 +6395,7 @@ impl<'a> Checker<'a> {
                 // A user-declared function shadows a free builtin with the same
                 // name, matching value resolution (`let f = input`).
                 if let Some(sig) = self.fns.get(name).cloned() {
-                    return self.check_signature_call(&sig, args, span, false);
+                    return self.check_signature_call(&sig, args, span, false, expected);
                 }
                 if let Some(ty) = self.check_free_builtin(name, args, span) {
                     return ty;
@@ -4707,8 +6436,19 @@ impl<'a> Checker<'a> {
                     if info.has_constructors {
                         return self.check_struct_constructor(name, &info, args, span);
                     }
-                    // Product constructor with all fields in order.
-                    if info.fields.len() == args.len() && !info.fields.is_empty() {
+                    if !info.generics.is_empty() {
+                        if args.len() == info.fields.len() {
+                            return self.check_generic_aggregate_call(
+                                name,
+                                &info.generics,
+                                Self::field_params(&info),
+                                args,
+                                span,
+                                expected,
+                            );
+                        }
+                    } else if info.fields.len() == args.len() && !info.fields.is_empty() {
+                        // Product constructor with all fields in order.
                         for (field, arg) in info.fields.iter().zip(args.iter()) {
                             let ty = self.check_expr(&arg.value, Some(&field.ty));
                             self.expect(&ty, &field.ty, arg.value.span);
@@ -4732,7 +6472,33 @@ impl<'a> Checker<'a> {
             let enum_name = segments[..segments.len() - 1].join(".");
             let variant_name = segments.last().cloned().unwrap_or_default();
             if self.enums.contains_key(&enum_name) {
+                let enum_generics = self
+                    .enums
+                    .get(&enum_name)
+                    .map(|info| info.generics.clone())
+                    .unwrap_or_default();
                 if let Some(variant) = self.enum_variant(&enum_name, &variant_name, span) {
+                    if !enum_generics.is_empty() {
+                        let params: Vec<ParamInfo> = variant
+                            .fields
+                            .iter()
+                            .map(|field| ParamInfo {
+                                name: field.name.clone(),
+                                ty: field.ty.clone(),
+                                mode: Mode::Value,
+                                has_default: false,
+                                variadic: false,
+                            })
+                            .collect();
+                        return self.check_generic_aggregate_call(
+                            &enum_name,
+                            &enum_generics,
+                            params,
+                            args,
+                            span,
+                            expected,
+                        );
+                    }
                     let field_types: Vec<Ty> =
                         variant.fields.iter().map(|f| f.ty.clone()).collect();
                     if args.len() != field_types.len() {
@@ -4770,6 +6536,8 @@ impl<'a> Checker<'a> {
                         | "input"
                         | "readLine"
                         | "readAll"
+                        | "ask"
+                        | "readInt"
                 )
             {
                 if let Some(ty) = self.check_free_builtin(&segments[2], args, span) {
@@ -4778,6 +6546,46 @@ impl<'a> Checker<'a> {
             }
             if segments.len() == 3 && segments[0] == "std" && segments[1] == "math" {
                 if let Some(ty) = self.check_math_builtin(&segments[2], args, span) {
+                    return ty;
+                }
+            }
+            if segments.len() == 3 && segments[0] == "std" && segments[1] == "text" {
+                if let Some(ty) = self.check_text_builtin(&segments[2], args, span) {
+                    return ty;
+                }
+            }
+            if segments.len() == 3
+                && segments[0] == "std"
+                && matches!(
+                    segments[1].as_str(),
+                    "core"
+                        | "collections"
+                        | "data"
+                        | "fs"
+                        | "time"
+                        | "sys"
+                        | "cli"
+                        | "io"
+                        | "crypto"
+                        | "concurrent"
+                        | "net"
+                        | "reflect"
+                        | "debug"
+                        | "test"
+                        | "bench"
+                        | "db"
+                        | "media"
+                        | "gui"
+                )
+            {
+                if let Some(ty) =
+                    self.check_namespace_builtin(&segments[1], &segments[2], args, span)
+                {
+                    return ty;
+                }
+            }
+            if segments.len() == 2 {
+                if let Some(ty) = self.check_ext_static(&segments[0], &segments[1], args, span) {
                     return ty;
                 }
             }
@@ -4850,6 +6658,8 @@ impl<'a> Checker<'a> {
             "randomBool",
             "randomNormal",
             "randomGaussian",
+            "shuffle",
+            "randomChoice",
         ];
         let known = matches!(
             name,
@@ -4877,6 +6687,14 @@ impl<'a> Checker<'a> {
                 | "perlin2"
                 | "fbm"
                 | "fbm1"
+                | "log"
+                | "fract"
+                | "wrap"
+                | "roundTo"
+                | "approxEqual"
+                | "moveTowards"
+                | "shuffle"
+                | "randomChoice"
         ) || FLOAT_UNARY.contains(&name)
             || FLOAT_BINARY.contains(&name)
             || FLOAT_TERNARY.contains(&name);
@@ -5052,6 +6870,60 @@ impl<'a> Checker<'a> {
                 }
                 Some(Ty::Float)
             }
+            "log" => {
+                arity(self, 2, 2);
+                float_args(self, 2);
+                Some(Ty::Float)
+            }
+            "fract" => {
+                arity(self, 1, 1);
+                float_args(self, 1);
+                Some(Ty::Float)
+            }
+            "wrap" | "moveTowards" => {
+                arity(self, 3, 3);
+                float_args(self, 3);
+                Some(Ty::Float)
+            }
+            "roundTo" => {
+                arity(self, 2, 2);
+                float_args(self, 1);
+                if let Some(arg) = args.get(1) {
+                    let ty = self.check_expr(&arg.value, Some(&Ty::Int));
+                    self.expect(&ty, &Ty::Int, arg.value.span);
+                }
+                Some(Ty::Float)
+            }
+            "approxEqual" => {
+                arity(self, 3, 3);
+                float_args(self, 3);
+                Some(Ty::Bool)
+            }
+            "shuffle" | "randomChoice" => {
+                arity(self, 1, 1);
+                let element = if let Some(arg) = args.first() {
+                    let ty = self.check_expr(&arg.value, None);
+                    match ty {
+                        Ty::List(inner) | Ty::Array(inner, _) => *inner,
+                        Ty::Unknown => Ty::Unknown,
+                        other => {
+                            self.error(
+                                "T030",
+                                format!("`std.math.{name}` needs a List, found `{other}`"),
+                                arg.value.span,
+                            );
+                            Ty::Unknown
+                        }
+                    }
+                } else {
+                    Ty::Unknown
+                };
+                Some(if name == "shuffle" {
+                    Ty::list(element)
+                } else {
+                    Ty::option(element)
+                })
+            }
             other if FLOAT_UNARY.contains(&other) => {
                 arity(self, 1, 1);
                 float_args(self, 1);
@@ -5066,6 +6938,282 @@ impl<'a> Checker<'a> {
                 arity(self, 3, 3);
                 float_args(self, 3);
                 Some(Ty::Float)
+            }
+            _ => None,
+        }
+    }
+
+    fn check_text_builtin(&mut self, name: &str, args: &[Arg], span: Span) -> Option<Ty> {
+        if let Some(ty) = self.check_ext_namespace("text", name, args, span) {
+            return Some(ty);
+        }
+        let expected_arity = match name {
+            "trim" | "toLower" | "toUpper" | "splitWhitespace" | "chars" | "lines" | "bytes"
+            | "encodeUtf8" | "decodeUtf8" | "encodeHex" | "decodeHex" | "encodeBase64"
+            | "decodeBase64" | "codePoints" | "fromCodePoints" | "encodeUrl" | "decodeUrl"
+            | "encodeUtf16" | "decodeUtf16" | "encodeHexBytes" | "decodeHexBytes"
+            | "encodeBase64Bytes" | "decodeBase64Bytes" | "regexIsValid" => 1,
+            "split" | "contains" | "startsWith" | "endsWith" | "join" | "repeat" | "charAt"
+            | "regexMatch" | "regexFind" | "regexFindIndex" | "regexFindAll" | "regexSplit" => 2,
+            "replace" | "regexReplace" => 3,
+            _ => return None,
+        };
+        if args.len() != expected_arity {
+            self.error(
+                "T031",
+                format!(
+                    "`std.text.{name}` takes {expected_arity} argument(s), found {}",
+                    args.len()
+                ),
+                span,
+            );
+        }
+        let text_args = |checker: &mut Self, count: usize| {
+            for index in 0..count.min(args.len()) {
+                let arg = &args[index];
+                let ty = checker.check_expr(&arg.value, Some(&Ty::Text));
+                checker.expect(&ty, &Ty::Text, arg.value.span);
+            }
+            for arg in args.iter().skip(count) {
+                checker.check_expr(&arg.value, None);
+            }
+        };
+        match name {
+            "trim" | "toLower" | "toUpper" => {
+                text_args(self, 1);
+                Some(Ty::Text)
+            }
+            "splitWhitespace" | "chars" | "lines" | "bytes" | "encodeUtf8" => {
+                text_args(self, 1);
+                Some(match name {
+                    "chars" => Ty::list(Ty::Char),
+                    "bytes" | "encodeUtf8" => Ty::list(Ty::Int),
+                    _ => Ty::list(Ty::Text),
+                })
+            }
+            "decodeUtf8" => {
+                if let Some(arg) = args.first() {
+                    let expected = Ty::list(Ty::Int);
+                    let ty = self.check_expr(&arg.value, Some(&expected));
+                    let accepted = match &ty {
+                        Ty::Unknown => true,
+                        Ty::List(item) | Ty::Array(item, _) => {
+                            **item == Ty::Int || **item == Ty::Unknown
+                        }
+                        _ => false,
+                    };
+                    if !accepted {
+                        self.error(
+                            "T030",
+                            format!(
+                                "`std.text.decodeUtf8` expects an `Int[]` for its first argument, found `{ty}`"
+                            ),
+                            arg.value.span,
+                        );
+                    }
+                }
+                for arg in args.iter().skip(1) {
+                    self.check_expr(&arg.value, None);
+                }
+                let mut errors = BTreeSet::new();
+                errors.insert("ParseError".into());
+                Some(Ty::result(Ty::Text, errors))
+            }
+            "split" | "contains" | "startsWith" | "endsWith" => {
+                text_args(self, 2);
+                Some(if name == "split" {
+                    Ty::list(Ty::Text)
+                } else {
+                    Ty::Bool
+                })
+            }
+            "replace" => {
+                text_args(self, 3);
+                Some(Ty::Text)
+            }
+            "join" => {
+                if let Some(arg) = args.first() {
+                    let expected = Ty::list(Ty::Text);
+                    let ty = self.check_expr(&arg.value, Some(&expected));
+                    let accepted = match &ty {
+                        Ty::Unknown => true,
+                        Ty::List(item) | Ty::Array(item, _) => **item == Ty::Text,
+                        _ => false,
+                    };
+                    if !accepted {
+                        self.error(
+                            "T030",
+                            format!(
+                                "`std.text.join` expects a `Text[]` for its first argument, found `{ty}`"
+                            ),
+                            arg.value.span,
+                        );
+                    }
+                }
+                if let Some(arg) = args.get(1) {
+                    let ty = self.check_expr(&arg.value, Some(&Ty::Text));
+                    self.expect(&ty, &Ty::Text, arg.value.span);
+                }
+                for arg in args.iter().skip(2) {
+                    self.check_expr(&arg.value, None);
+                }
+                Some(Ty::Text)
+            }
+            "repeat" => {
+                if let Some(arg) = args.first() {
+                    let ty = self.check_expr(&arg.value, Some(&Ty::Text));
+                    self.expect(&ty, &Ty::Text, arg.value.span);
+                }
+                if let Some(arg) = args.get(1) {
+                    let ty = self.check_expr(&arg.value, Some(&Ty::Int));
+                    self.expect(&ty, &Ty::Int, arg.value.span);
+                }
+                for arg in args.iter().skip(2) {
+                    self.check_expr(&arg.value, None);
+                }
+                Some(Ty::Text)
+            }
+            "encodeHex" | "encodeBase64" => {
+                text_args(self, 1);
+                Some(Ty::Text)
+            }
+            "decodeHex" | "decodeBase64" | "fromCodePoints" => {
+                if name == "fromCodePoints" {
+                    if let Some(arg) = args.first() {
+                        let expected = Ty::list(Ty::Int);
+                        let ty = self.check_expr(&arg.value, Some(&expected));
+                        let accepted = match &ty {
+                            Ty::Unknown => true,
+                            Ty::List(item) | Ty::Array(item, _) => {
+                                **item == Ty::Int || **item == Ty::Unknown
+                            }
+                            _ => false,
+                        };
+                        if !accepted {
+                            self.error(
+                                "T030",
+                                format!(
+                                    "`std.text.fromCodePoints` expects an `Int[]` for its first argument, found `{ty}`"
+                                ),
+                                arg.value.span,
+                            );
+                        }
+                    }
+                    for arg in args.iter().skip(1) {
+                        self.check_expr(&arg.value, None);
+                    }
+                } else {
+                    text_args(self, 1);
+                }
+                let mut errors = BTreeSet::new();
+                errors.insert("ParseError".into());
+                Some(Ty::result(Ty::Text, errors))
+            }
+            "codePoints" => {
+                text_args(self, 1);
+                Some(Ty::list(Ty::Int))
+            }
+            "charAt" => {
+                text_args(self, 1);
+                if let Some(arg) = args.get(1) {
+                    let ty = self.check_expr(&arg.value, Some(&Ty::Int));
+                    self.expect(&ty, &Ty::Int, arg.value.span);
+                }
+                Some(Ty::option(Ty::Char))
+            }
+            "encodeUrl" => {
+                text_args(self, 1);
+                Some(Ty::Text)
+            }
+            "decodeUrl" => {
+                text_args(self, 1);
+                let mut errors = BTreeSet::new();
+                errors.insert("ParseError".into());
+                Some(Ty::result(Ty::Text, errors))
+            }
+            "encodeUtf16" => {
+                text_args(self, 1);
+                Some(Ty::list(Ty::Int))
+            }
+            "decodeUtf16" => {
+                if let Some(arg) = args.first() {
+                    let expected = Ty::list(Ty::Int);
+                    let ty = self.check_expr(&arg.value, Some(&expected));
+                    let accepted = match &ty {
+                        Ty::Unknown => true,
+                        Ty::List(item) | Ty::Array(item, _) => {
+                            **item == Ty::Int || **item == Ty::Unknown
+                        }
+                        _ => false,
+                    };
+                    if !accepted {
+                        self.error(
+                            "T030",
+                            format!(
+                                "`std.text.decodeUtf16` expects an `Int[]` for its first argument, found `{ty}`"
+                            ),
+                            arg.value.span,
+                        );
+                    }
+                }
+                for arg in args.iter().skip(1) {
+                    self.check_expr(&arg.value, None);
+                }
+                let mut errors = BTreeSet::new();
+                errors.insert("ParseError".into());
+                Some(Ty::result(Ty::Text, errors))
+            }
+            "encodeHexBytes" | "encodeBase64Bytes" => {
+                if let Some(arg) = args.first() {
+                    let expected = Ty::list(Ty::Int);
+                    let ty = self.check_expr(&arg.value, Some(&expected));
+                    let accepted = match &ty {
+                        Ty::Unknown => true,
+                        Ty::List(item) | Ty::Array(item, _) => {
+                            **item == Ty::Int || **item == Ty::Unknown
+                        }
+                        _ => false,
+                    };
+                    if !accepted {
+                        self.error(
+                            "T030",
+                            format!(
+                                "`std.text.{name}` expects an `Int[]` for its first argument, found `{ty}`"
+                            ),
+                            arg.value.span,
+                        );
+                    }
+                }
+                for arg in args.iter().skip(1) {
+                    self.check_expr(&arg.value, None);
+                }
+                let mut errors = BTreeSet::new();
+                errors.insert("ParseError".into());
+                Some(Ty::result(Ty::Text, errors))
+            }
+            "decodeHexBytes" | "decodeBase64Bytes" => {
+                text_args(self, 1);
+                let mut errors = BTreeSet::new();
+                errors.insert("ParseError".into());
+                Some(Ty::result(Ty::list(Ty::Int), errors))
+            }
+            "regexIsValid" => {
+                text_args(self, 1);
+                Some(Ty::Bool)
+            }
+            "regexMatch" | "regexFind" | "regexFindIndex" | "regexFindAll" | "regexSplit"
+            | "regexReplace" => {
+                text_args(self, expected_arity);
+                let mut errors = BTreeSet::new();
+                errors.insert("ParseError".into());
+                let inner = match name {
+                    "regexMatch" => Ty::Bool,
+                    "regexFind" => Ty::option(Ty::Text),
+                    "regexFindIndex" => Ty::option(Ty::Int),
+                    "regexFindAll" | "regexSplit" => Ty::list(Ty::Text),
+                    _ => Ty::Text,
+                };
+                Some(Ty::result(inner, errors))
             }
             _ => None,
         }
@@ -5139,6 +7287,54 @@ impl<'a> Checker<'a> {
                 }
                 self.no_args(args, name, span);
                 Some(Ty::Text)
+            }
+            "ask" => {
+                if self.pure {
+                    self.error("E010", "a `pure` function cannot call `ask`", span);
+                }
+                if args.len() > 1 {
+                    self.error(
+                        "T031",
+                        format!(
+                            "`ask` takes at most one prompt argument, found {}",
+                            args.len()
+                        ),
+                        span,
+                    );
+                }
+                if let Some(arg) = args.first() {
+                    let ty = self.check_expr(&arg.value, Some(&Ty::Text));
+                    self.expect(&ty, &Ty::Text, arg.value.span);
+                }
+                for arg in args.iter().skip(1) {
+                    self.check_expr(&arg.value, None);
+                }
+                Some(Ty::Text)
+            }
+            "readInt" => {
+                if self.pure {
+                    self.error("E010", "a `pure` function cannot call `readInt`", span);
+                }
+                if args.len() > 1 {
+                    self.error(
+                        "T031",
+                        format!(
+                            "`readInt` takes at most one prompt argument, found {}",
+                            args.len()
+                        ),
+                        span,
+                    );
+                }
+                if let Some(arg) = args.first() {
+                    let ty = self.check_expr(&arg.value, Some(&Ty::Text));
+                    self.expect(&ty, &Ty::Text, arg.value.span);
+                }
+                for arg in args.iter().skip(1) {
+                    self.check_expr(&arg.value, None);
+                }
+                let mut errors = BTreeSet::new();
+                errors.insert("ParseError".into());
+                Some(Ty::result(Ty::Int, errors))
             }
             "panic" => {
                 if self.pure {
@@ -5312,6 +7508,52 @@ impl<'a> Checker<'a> {
             .all(|(index, param)| assigned[index] || param.has_default)
     }
 
+    /// Check a call to the implicit constructor or variant of a generic
+    /// aggregate. Type parameters are inferred exactly like generic function
+    /// parameters (or taken from the expected return type).
+    fn check_generic_aggregate_call(
+        &mut self,
+        name: &str,
+        generics: &[String],
+        params: Vec<ParamInfo>,
+        args: &[Arg],
+        span: Span,
+        expected: Option<&Ty>,
+    ) -> Ty {
+        let receiver = Ty::Generic(
+            name.to_string(),
+            generics
+                .iter()
+                .map(|param| Ty::TypeParam(param.clone()))
+                .collect(),
+        );
+        let bounds = self.resolved_type_bounds(name, generics);
+        let sig = FnSig {
+            name: name.to_string(),
+            params,
+            ret: receiver,
+            errors: BTreeSet::new(),
+            pure: false,
+            unsafe_fn: false,
+            generics: generics.to_vec(),
+            bounds,
+        };
+        self.check_signature_call(&sig, args, span, false, expected)
+    }
+
+    fn field_params(info: &StructInfo) -> Vec<ParamInfo> {
+        info.fields
+            .iter()
+            .map(|field| ParamInfo {
+                name: field.name.clone(),
+                ty: field.ty.clone(),
+                mode: Mode::Value,
+                has_default: field.has_default,
+                variadic: false,
+            })
+            .collect()
+    }
+
     fn check_struct_constructor(
         &mut self,
         name: &str,
@@ -5351,6 +7593,16 @@ impl<'a> Checker<'a> {
             );
             return Ty::Named(name.to_string());
         };
+        if !info.generics.is_empty() {
+            return self.check_generic_aggregate_call(
+                name,
+                &info.generics,
+                params.clone(),
+                args,
+                span,
+                None,
+            );
+        }
         let sig = FnSig {
             name: name.to_string(),
             params: params.clone(),
@@ -5358,17 +7610,13 @@ impl<'a> Checker<'a> {
             errors: BTreeSet::new(),
             pure: false,
             unsafe_fn: false,
+            generics: Vec::new(),
+            bounds: Vec::new(),
         };
-        self.check_signature_call(&sig, args, span, false)
+        self.check_signature_call(&sig, args, span, false, None)
     }
 
-    fn check_signature_call(
-        &mut self,
-        sig: &FnSig,
-        args: &[Arg],
-        span: Span,
-        skip_self: bool,
-    ) -> Ty {
+    fn check_call_contract(&mut self, sig: &FnSig, span: Span) {
         if self.pure && !sig.pure {
             self.error(
                 "E010",
@@ -5389,6 +7637,17 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+    }
+
+    fn check_signature_call(
+        &mut self,
+        sig: &FnSig,
+        args: &[Arg],
+        span: Span,
+        skip_self: bool,
+        expected: Option<&Ty>,
+    ) -> Ty {
+        self.check_call_contract(sig, span);
         let offset = if skip_self { 1 } else { 0 };
         if sig.params.len() < offset {
             self.error(
@@ -5398,6 +7657,9 @@ impl<'a> Checker<'a> {
             );
             return sig.call_type();
         }
+        if !sig.generics.is_empty() {
+            return self.check_generic_signature_call(sig, args, span, skip_self, expected, None);
+        }
         let params = &sig.params[offset..];
         let variadic = params.last().is_some_and(|param| param.variadic);
         let fixed_len = if variadic {
@@ -5405,16 +7667,36 @@ impl<'a> Checker<'a> {
         } else {
             params.len()
         };
-        // Map each argument to a parameter index. Extra positional arguments
-        // go to a trailing variadic parameter (for example `TextFormat`).
+        // Map each fixed argument to a parameter index. Extra positional
+        // arguments go to the trailing variadic parameter; a trailing spread
+        // expands a collection into those arguments.
         let mut assigned: Vec<Option<usize>> = vec![None; params.len()];
-        let mut extra_args: Vec<&Arg> = Vec::new();
+        let mut variadic_args: Vec<&Arg> = Vec::new();
         let mut next_positional = 0usize;
         let mut seen_named = false;
+        let mut seen_spread = false;
         for (arg_index, arg) in args.iter().enumerate() {
+            let is_spread = matches!(arg.value.kind, ExprKind::Spread(_));
             let index = if let Some(name) = &arg.name {
+                if seen_spread {
+                    self.error(
+                        "T031",
+                        "a named argument cannot follow a spread argument; put fixed named arguments before the spread",
+                        arg.value.span,
+                    );
+                }
                 seen_named = true;
                 match params.iter().position(|p| p.name == *name) {
+                    Some(index) if params[index].variadic => {
+                        self.error(
+                            "T094",
+                            format!(
+                                "variadic parameter `{name}` is passed positionally or with `...list`, not by name"
+                            ),
+                            arg.value.span,
+                        );
+                        None
+                    }
                     Some(index) => Some(index),
                     None => {
                         self.error(
@@ -5425,6 +7707,34 @@ impl<'a> Checker<'a> {
                         None
                     }
                 }
+            } else if is_spread {
+                seen_spread = true;
+                while next_positional < fixed_len && assigned[next_positional].is_some() {
+                    next_positional += 1;
+                }
+                if !variadic {
+                    self.error(
+                        "T094",
+                        format!(
+                            "`{}` has no variadic parameter to spread arguments into",
+                            sig.name
+                        ),
+                        arg.value.span,
+                    );
+                } else if next_positional < fixed_len {
+                    let missing = &params[next_positional].name;
+                    self.error(
+                        "T094",
+                        format!(
+                            "a spread cannot fill the fixed parameter `{missing}`; pass fixed arguments before the spread"
+                        ),
+                        arg.value.span,
+                    );
+                }
+                if variadic {
+                    variadic_args.push(arg);
+                }
+                None
             } else {
                 if seen_named {
                     self.error(
@@ -5441,7 +7751,7 @@ impl<'a> Checker<'a> {
                     next_positional += 1;
                     index
                 } else if variadic {
-                    extra_args.push(arg);
+                    variadic_args.push(arg);
                     None
                 } else {
                     next_positional += 1;
@@ -5457,7 +7767,7 @@ impl<'a> Checker<'a> {
             }
         }
         self.check_alias_conflict(params, &assigned, args);
-        for (index, param) in params.iter().enumerate() {
+        for (index, param) in params.iter().enumerate().take(fixed_len) {
             let arg = assigned[index].and_then(|arg_index| args.get(arg_index));
             if let Some(arg) = arg {
                 if param.ty == Ty::Unknown {
@@ -5482,7 +7792,7 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-            } else if !param.has_default && !param.variadic {
+            } else if !param.has_default {
                 self.error(
                     "T031",
                     format!("missing argument for parameter `{}`", param.name),
@@ -5490,8 +7800,61 @@ impl<'a> Checker<'a> {
                 );
             }
         }
-        for arg in extra_args {
-            self.check_expr(&arg.value, None);
+        if variadic {
+            let element = &params[fixed_len].ty;
+            for arg in variadic_args {
+                if let ExprKind::Spread(inner) = &arg.value.kind {
+                    let inner_ty = self.check_expr(inner, None);
+                    let accepted = if *element == Ty::Unknown || inner_ty == Ty::Unknown {
+                        true
+                    } else {
+                        match &inner_ty {
+                            Ty::List(item) | Ty::Array(item, _) => {
+                                **item == *element
+                                    || **item == Ty::Unknown
+                                    || (*element == Ty::Number
+                                        && matches!(**item, Ty::Int | Ty::Float))
+                            }
+                            _ => false,
+                        }
+                    };
+                    if !accepted {
+                        let expected = Ty::list(element.clone());
+                        self.error(
+                            "T030",
+                            format!(
+                                "cannot spread `{inner_ty}` into variadic `{}` of type `{element}`; expected `{expected}` or a fixed array",
+                                params[fixed_len].name
+                            ),
+                            inner.span,
+                        );
+                    }
+                    self.consume(inner);
+                } else {
+                    let ty = self.check_expr(&arg.value, Some(element));
+                    let accepted = ty == *element
+                        || ty == Ty::Unknown
+                        || *element == Ty::Unknown
+                        || (*element == Ty::Number && matches!(ty, Ty::Int | Ty::Float));
+                    if accepted {
+                        // Number stores the original Int/Float representation,
+                        // so this widening needs no per-element runtime step.
+                    } else if matches!(&ty, Ty::List(item) | Ty::Array(item, _) if **item == *element)
+                    {
+                        self.error(
+                            "T094",
+                            format!(
+                                "`{}` expects individual `{element}` arguments; write `...` to spread a list",
+                                sig.name
+                            ),
+                            arg.value.span,
+                        );
+                    } else {
+                        self.expect(&ty, element, arg.value.span);
+                    }
+                    self.consume(&arg.value);
+                }
+            }
         }
         if !variadic && args.len() > params.len() {
             self.error(
@@ -5506,6 +7869,462 @@ impl<'a> Checker<'a> {
             );
         }
         sig.call_type()
+    }
+
+    fn check_explicit_generic_call(
+        &mut self,
+        sig: &FnSig,
+        resolved: Vec<Ty>,
+        args: &[Arg],
+        span: Span,
+        expected: Option<&Ty>,
+    ) -> Ty {
+        self.check_call_contract(sig, span);
+        self.check_generic_signature_call(sig, args, span, false, expected, Some(resolved))
+    }
+
+    fn check_user_method_sig(
+        &mut self,
+        sig: &FnSig,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        expected: Option<&Ty>,
+        type_args: &[TypeExpr],
+    ) -> Ty {
+        if type_args.is_empty() {
+            return self.check_signature_call(sig, args, span, true, expected);
+        }
+        if sig.generics.is_empty() {
+            self.error(
+                "T011",
+                format!("method `{name}` does not take type arguments"),
+                span,
+            );
+            return Ty::Unknown;
+        }
+        self.check_call_contract(sig, span);
+        if type_args.len() != sig.generics.len() {
+            self.error(
+                "T008",
+                format!(
+                    "`{name}` takes {} type argument(s), found {}",
+                    sig.generics.len(),
+                    type_args.len()
+                ),
+                span,
+            );
+            let resolved = vec![Ty::Unknown; sig.generics.len()];
+            return self.check_generic_signature_call(
+                sig,
+                args,
+                span,
+                true,
+                expected,
+                Some(resolved),
+            );
+        }
+        let resolved: Vec<Ty> = type_args.iter().map(|ty| self.resolve_type(ty)).collect();
+        self.check_generic_signature_call(sig, args, span, true, expected, Some(resolved))
+    }
+
+    fn check_generic_argument(
+        &mut self,
+        arg: &Arg,
+        formal: &Ty,
+        names: &[String],
+        inferred: &HashMap<String, Ty>,
+    ) -> Ty {
+        let substituted = substitute_type_params(formal, names, inferred);
+        if matches!(arg.value.kind, ExprKind::Closure { .. }) {
+            let relaxed = relax_type_params(&substituted, names);
+            self.check_expr(&arg.value, Some(&relaxed))
+        } else if type_params_contained(&substituted, names) || substituted == Ty::Unknown {
+            self.check_expr(&arg.value, None)
+        } else {
+            self.check_expr(&arg.value, Some(&substituted))
+        }
+    }
+
+    fn check_generic_variadic_argument(
+        &mut self,
+        arg: &Arg,
+        element: &Ty,
+        names: &[String],
+        inferred: &HashMap<String, Ty>,
+        conflicts: &mut Vec<(String, Ty, Ty, Span)>,
+    ) -> (usize, Ty, Option<Ty>) {
+        let _ = conflicts;
+        if let ExprKind::Spread(inner) = &arg.value.kind {
+            let inner_ty = self.check_expr(inner, None);
+            let item = match &inner_ty {
+                Ty::List(item) | Ty::Array(item, _) => (**item).clone(),
+                _ => Ty::Unknown,
+            };
+            (0, item, Some(inner_ty))
+        } else {
+            let ty = self.check_generic_argument(arg, element, names, inferred);
+            (0, ty, None)
+        }
+    }
+
+    /// Check a call to a generic function or method. Type parameters are
+    /// inferred from non-closure arguments first, then from closures with the
+    /// now-known input types, and from the expected return type. Explicit type
+    /// arguments, when supplied, are bound before inference.
+    #[allow(clippy::too_many_arguments)]
+    fn check_generic_signature_call(
+        &mut self,
+        sig: &FnSig,
+        args: &[Arg],
+        span: Span,
+        skip_self: bool,
+        expected: Option<&Ty>,
+        explicit: Option<Vec<Ty>>,
+    ) -> Ty {
+        let offset = if skip_self { 1 } else { 0 };
+        if sig.params.len() < offset {
+            self.error(
+                "T031",
+                format!("method `{}` has no receiver", sig.name),
+                span,
+            );
+            return sig.call_type();
+        }
+        let params = &sig.params[offset..];
+        let variadic = params.last().is_some_and(|param| param.variadic);
+        let fixed_len = if variadic {
+            params.len() - 1
+        } else {
+            params.len()
+        };
+        // Argument-to-parameter mapping follows the non-generic call rules.
+        let mut assigned: Vec<Option<usize>> = vec![None; params.len()];
+        let mut variadic_args: Vec<usize> = Vec::new();
+        let mut next_positional = 0usize;
+        let mut seen_named = false;
+        let mut seen_spread = false;
+        for (arg_index, arg) in args.iter().enumerate() {
+            let is_spread = matches!(arg.value.kind, ExprKind::Spread(_));
+            let index = if let Some(name) = &arg.name {
+                if seen_spread {
+                    self.error(
+                        "T031",
+                        "a named argument cannot follow a spread argument; put fixed named arguments before the spread",
+                        arg.value.span,
+                    );
+                }
+                seen_named = true;
+                match params.iter().position(|p| p.name == *name) {
+                    Some(index) if params[index].variadic => {
+                        self.error(
+                            "T094",
+                            format!(
+                                "variadic parameter `{name}` is passed positionally or with `...list`, not by name"
+                            ),
+                            arg.value.span,
+                        );
+                        None
+                    }
+                    Some(index) => Some(index),
+                    None => {
+                        self.error(
+                            "T031",
+                            format!("`{}` has no parameter named `{name}`", sig.name),
+                            arg.value.span,
+                        );
+                        None
+                    }
+                }
+            } else if is_spread {
+                seen_spread = true;
+                while next_positional < fixed_len && assigned[next_positional].is_some() {
+                    next_positional += 1;
+                }
+                if !variadic {
+                    self.error(
+                        "T094",
+                        format!(
+                            "`{}` has no variadic parameter to spread arguments into",
+                            sig.name
+                        ),
+                        arg.value.span,
+                    );
+                } else if next_positional < fixed_len {
+                    let missing = &params[next_positional].name;
+                    self.error(
+                        "T094",
+                        format!(
+                            "a spread cannot fill the fixed parameter `{missing}`; pass fixed arguments before the spread"
+                        ),
+                        arg.value.span,
+                    );
+                }
+                if variadic {
+                    variadic_args.push(arg_index);
+                }
+                None
+            } else {
+                if seen_named {
+                    self.error(
+                        "T031",
+                        "a positional argument cannot follow a named argument; name it or move it before",
+                        arg.value.span,
+                    );
+                }
+                while next_positional < fixed_len && assigned[next_positional].is_some() {
+                    next_positional += 1;
+                }
+                if next_positional < fixed_len {
+                    let index = Some(next_positional);
+                    next_positional += 1;
+                    index
+                } else if variadic {
+                    variadic_args.push(arg_index);
+                    None
+                } else {
+                    next_positional += 1;
+                    None
+                }
+            };
+            if let Some(index) = index {
+                if assigned[index].is_some() {
+                    self.error("T031", "argument is supplied twice", arg.value.span);
+                } else {
+                    assigned[index] = Some(arg_index);
+                }
+            }
+        }
+        self.check_alias_conflict(params, &assigned, args);
+        let names = &sig.generics;
+        let mut inferred: HashMap<String, Ty> = HashMap::new();
+        if let Some(explicit) = explicit {
+            for (name, ty) in names.iter().zip(explicit) {
+                inferred.insert(name.clone(), ty);
+            }
+        }
+        let mut conflicts: Vec<(String, Ty, Ty, Span)> = Vec::new();
+        if let Some(expected) = expected {
+            bind_type_params(
+                &sig.ret,
+                expected,
+                names,
+                &mut inferred,
+                &mut conflicts,
+                span,
+            );
+        }
+        let mut fixed_actuals: Vec<Option<Ty>> = vec![None; params.len()];
+        let mut variadic_actuals: Vec<(usize, Ty, Option<Ty>)> = Vec::new();
+        let mut fixed_deferred: Vec<usize> = Vec::new();
+        let mut variadic_deferred: Vec<usize> = Vec::new();
+        for index in 0..fixed_len {
+            let Some(arg_index) = assigned[index] else {
+                continue;
+            };
+            let arg = &args[arg_index];
+            if matches!(arg.value.kind, ExprKind::Closure { .. }) {
+                fixed_deferred.push(index);
+                continue;
+            }
+            let ty = self.check_generic_argument(arg, &params[index].ty, names, &inferred);
+            bind_type_params(
+                &params[index].ty,
+                &ty,
+                names,
+                &mut inferred,
+                &mut conflicts,
+                arg.value.span,
+            );
+            fixed_actuals[index] = Some(ty);
+        }
+        if variadic {
+            let element = &params[fixed_len].ty;
+            for &arg_index in &variadic_args {
+                let arg = &args[arg_index];
+                if !matches!(arg.value.kind, ExprKind::Spread(_))
+                    && matches!(arg.value.kind, ExprKind::Closure { .. })
+                {
+                    variadic_deferred.push(arg_index);
+                    continue;
+                }
+                let (_, item, original) = self.check_generic_variadic_argument(
+                    arg,
+                    element,
+                    names,
+                    &inferred,
+                    &mut conflicts,
+                );
+                bind_type_params(
+                    element,
+                    &item,
+                    names,
+                    &mut inferred,
+                    &mut conflicts,
+                    arg.value.span,
+                );
+                variadic_actuals.push((arg_index, item, original));
+            }
+        }
+        for index in fixed_deferred {
+            let Some(arg_index) = assigned[index] else {
+                continue;
+            };
+            let arg = &args[arg_index];
+            let ty = self.check_generic_argument(arg, &params[index].ty, names, &inferred);
+            bind_type_params(
+                &params[index].ty,
+                &ty,
+                names,
+                &mut inferred,
+                &mut conflicts,
+                arg.value.span,
+            );
+            fixed_actuals[index] = Some(ty);
+        }
+        if variadic {
+            let element = &params[fixed_len].ty;
+            for arg_index in variadic_deferred {
+                let arg = &args[arg_index];
+                let ty = self.check_generic_argument(arg, element, names, &inferred);
+                bind_type_params(
+                    element,
+                    &ty,
+                    names,
+                    &mut inferred,
+                    &mut conflicts,
+                    arg.value.span,
+                );
+                variadic_actuals.push((arg_index, ty, None));
+            }
+        }
+        for (name, first, second, at) in &conflicts {
+            self.error(
+                "T030",
+                format!("type parameter `{name}` is inferred as both `{first}` and `{second}`"),
+                *at,
+            );
+        }
+        for name in names {
+            if !inferred.contains_key(name) {
+                self.error(
+                    "T033",
+                    format!(
+                        "cannot infer type parameter `{name}` for `{}`; add a type annotation or explicit type arguments",
+                        sig.name
+                    ),
+                    span,
+                );
+                inferred.insert(name.clone(), Ty::Unknown);
+            }
+        }
+        for bound in sig.bounds.clone() {
+            let actual = inferred.get(&bound.param).cloned().unwrap_or(Ty::Unknown);
+            if actual == Ty::Unknown {
+                continue;
+            }
+            let trait_args: Vec<Ty> = bound
+                .args
+                .iter()
+                .map(|arg| substitute_type_params(arg, names, &inferred))
+                .collect();
+            if !self.type_implements_trait(&actual, &bound.trait_name, &trait_args) {
+                self.error(
+                    "T095",
+                    format!(
+                        "`{actual}` does not implement trait `{}` required by type parameter `{}` of `{}`",
+                        bound.trait_name, bound.param, sig.name
+                    ),
+                    span,
+                );
+            }
+        }
+        for (index, param) in params.iter().enumerate().take(fixed_len) {
+            let formal = substitute_type_params(&param.ty, names, &inferred);
+            let arg = assigned[index].and_then(|arg_index| args.get(arg_index));
+            if let Some(arg) = arg {
+                let ty = fixed_actuals[index].clone().unwrap_or(Ty::Unknown);
+                self.expect(&ty, &formal, arg.value.span);
+                match param.mode {
+                    Mode::Value => self.consume(&arg.value),
+                    Mode::Read => {}
+                    Mode::Write => {
+                        if !self.is_mutable_place(&arg.value) {
+                            self.error(
+                                "M020",
+                                format!(
+                                    "parameter `{}` is a write view; the argument must be a mutable place",
+                                    param.name
+                                ),
+                                arg.value.span,
+                            );
+                        }
+                    }
+                }
+            } else if !param.has_default {
+                self.error(
+                    "T031",
+                    format!("missing argument for parameter `{}`", param.name),
+                    span,
+                );
+            }
+        }
+        if variadic {
+            let raw_element = &params[fixed_len].ty;
+            let element = substitute_type_params(raw_element, names, &inferred);
+            for (arg_index, actual, original) in variadic_actuals {
+                let arg = &args[arg_index];
+                let accepted = element == Ty::Unknown
+                    || actual == Ty::Unknown
+                    || actual == element
+                    || (element == Ty::Number && matches!(actual, Ty::Int | Ty::Float));
+                if let Some(inner_ty) = original {
+                    if !accepted {
+                        let expected_ty = Ty::list(element.clone());
+                        self.error(
+                            "T030",
+                            format!(
+                                "cannot spread `{inner_ty}` into variadic `{}` of type `{element}`; expected `{expected_ty}` or a fixed array",
+                                params[fixed_len].name
+                            ),
+                            arg.value.span,
+                        );
+                    }
+                    if let ExprKind::Spread(inner) = &arg.value.kind {
+                        self.consume(inner);
+                    }
+                } else if !accepted {
+                    if matches!(&actual, Ty::List(item) | Ty::Array(item, _) if **item == element) {
+                        self.error(
+                            "T094",
+                            format!(
+                                "`{}` expects individual `{element}` arguments; write `...` to spread a list",
+                                sig.name
+                            ),
+                            arg.value.span,
+                        );
+                    } else {
+                        self.expect(&actual, &element, arg.value.span);
+                    }
+                    self.consume(&arg.value);
+                } else {
+                    self.consume(&arg.value);
+                }
+            }
+        }
+        if !variadic && args.len() > params.len() {
+            self.error(
+                "T031",
+                format!(
+                    "`{}` takes {} argument(s), found {}",
+                    sig.name,
+                    params.len(),
+                    args.len()
+                ),
+                span,
+            );
+        }
+        substitute_type_params(&sig.ret, names, &inferred)
     }
 
     fn check_static_builtin(
@@ -5567,6 +8386,108 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            (Some("Set"), Some("new")) => {
+                if !args.is_empty() {
+                    self.error("T031", "`Set.new()` takes no arguments", span);
+                }
+                match expected {
+                    Some(Ty::Set(inner)) => Some(Ty::set((**inner).clone())),
+                    _ => {
+                        self.error(
+                            "T033",
+                            "cannot infer the element type of `Set.new()`; add a type annotation",
+                            span,
+                        );
+                        Some(Ty::set(Ty::Unknown))
+                    }
+                }
+            }
+            (Some("Set"), Some("of")) => {
+                let expected_element = match expected {
+                    Some(Ty::Set(inner)) => Some((**inner).clone()),
+                    _ => None,
+                };
+                let mut element = expected_element.unwrap_or(Ty::Unknown);
+                for arg in args {
+                    let ty = self.check_expr(&arg.value, Some(&element));
+                    if element == Ty::Unknown {
+                        element = ty;
+                    } else {
+                        self.expect(&ty, &element, arg.value.span);
+                    }
+                }
+                Some(Ty::set(element))
+            }
+            (Some("Queue"), Some("new"))
+            | (Some("Stack"), Some("new"))
+            | (Some("Deque"), Some("new")) => {
+                let type_name = path[0].clone();
+                if !args.is_empty() {
+                    self.error(
+                        "T031",
+                        format!("`{type_name}.new()` takes no arguments"),
+                        span,
+                    );
+                }
+                let expected_inner = match (type_name.as_str(), expected) {
+                    ("Queue", Some(Ty::Queue(inner)))
+                    | ("Stack", Some(Ty::Stack(inner)))
+                    | ("Deque", Some(Ty::Deque(inner))) => Some((**inner).clone()),
+                    _ => None,
+                };
+                match expected_inner {
+                    Some(inner) => Some(match type_name.as_str() {
+                        "Queue" => Ty::queue(inner),
+                        "Stack" => Ty::stack(inner),
+                        _ => Ty::deque(inner),
+                    }),
+                    None => {
+                        self.error(
+                            "T033",
+                            format!(
+                                "cannot infer the element type of `{type_name}.new()`; add a type annotation"
+                            ),
+                            span,
+                        );
+                        Some(match type_name.as_str() {
+                            "Queue" => Ty::queue(Ty::Unknown),
+                            "Stack" => Ty::stack(Ty::Unknown),
+                            _ => Ty::deque(Ty::Unknown),
+                        })
+                    }
+                }
+            }
+            (Some("Queue"), Some("of"))
+            | (Some("Stack"), Some("of"))
+            | (Some("Deque"), Some("of")) => {
+                let type_name = path[0].clone();
+                let expected_element = match (type_name.as_str(), expected) {
+                    ("Queue", Some(Ty::Queue(inner)))
+                    | ("Stack", Some(Ty::Stack(inner)))
+                    | ("Deque", Some(Ty::Deque(inner))) => Some((**inner).clone()),
+                    _ => None,
+                };
+                let mut element = expected_element.unwrap_or(Ty::Unknown);
+                for arg in args {
+                    let ty = self.check_expr(&arg.value, Some(&element));
+                    if element == Ty::Unknown {
+                        element = ty;
+                    } else {
+                        self.expect(&ty, &element, arg.value.span);
+                    }
+                }
+                Some(match type_name.as_str() {
+                    "Queue" => Ty::queue(element),
+                    "Stack" => Ty::stack(element),
+                    _ => Ty::deque(element),
+                })
+            }
+            (Some("TextBuilder"), Some("new")) => {
+                if !args.is_empty() {
+                    self.error("T031", "`TextBuilder.new()` takes no arguments", span);
+                }
+                Some(Ty::TextBuilder)
+            }
             (Some("Json"), Some("parse")) => {
                 if args.len() != 1 {
                     self.error("T031", "`Json.parse` takes one text argument", span);
@@ -5625,6 +8546,102 @@ impl<'a> Checker<'a> {
                 errors.insert("ParseError".into());
                 Some(Ty::result(Ty::Int, errors))
             }
+            (Some("Regex"), Some("new")) => {
+                if args.len() != 1 {
+                    self.error("T031", "`Regex.new` takes one pattern argument", span);
+                }
+                if let Some(arg) = args.first() {
+                    let ty = self.check_expr(&arg.value, Some(&Ty::Text));
+                    self.expect(&ty, &Ty::Text, arg.value.span);
+                }
+                let mut errors = BTreeSet::new();
+                errors.insert("ParseError".into());
+                Some(Ty::result(Ty::Regex, errors))
+            }
+            (Some("ArgParser"), Some("new")) => {
+                if args.len() != 2 {
+                    self.error(
+                        "T031",
+                        "`ArgParser.new` takes a name and a description",
+                        span,
+                    );
+                }
+                for index in 0..args.len().min(2) {
+                    let arg = &args[index];
+                    let ty = self.check_expr(&arg.value, Some(&Ty::Text));
+                    self.expect(&ty, &Ty::Text, arg.value.span);
+                }
+                for arg in args.iter().skip(2) {
+                    self.check_expr(&arg.value, None);
+                }
+                Some(Ty::ArgParser)
+            }
+            (Some("Float"), Some("parse")) => {
+                if args.len() != 1 {
+                    self.error("T031", "`Float.parse` takes one text argument", span);
+                }
+                if let Some(arg) = args.first() {
+                    let ty = self.check_expr(&arg.value, Some(&Ty::Text));
+                    self.expect(&ty, &Ty::Text, arg.value.span);
+                }
+                let mut errors = BTreeSet::new();
+                errors.insert("ParseError".into());
+                Some(Ty::result(Ty::Float, errors))
+            }
+            (Some("Bool"), Some("parse")) => {
+                if args.len() != 1 {
+                    self.error("T031", "`Bool.parse` takes one text argument", span);
+                }
+                if let Some(arg) = args.first() {
+                    let ty = self.check_expr(&arg.value, Some(&Ty::Text));
+                    self.expect(&ty, &Ty::Text, arg.value.span);
+                }
+                let mut errors = BTreeSet::new();
+                errors.insert("ParseError".into());
+                Some(Ty::result(Ty::Bool, errors))
+            }
+            (Some("Json"), Some("isValid")) => {
+                if args.len() != 1 {
+                    self.error("T031", "`Json.isValid` takes one text argument", span);
+                }
+                if let Some(arg) = args.first() {
+                    let ty = self.check_expr(&arg.value, Some(&Ty::Text));
+                    self.expect(&ty, &Ty::Text, arg.value.span);
+                }
+                Some(Ty::Bool)
+            }
+            (Some("Iterator"), Some("new")) | (Some("Iterator"), Some("empty")) => {
+                if !args.is_empty() {
+                    self.error("T031", "`Iterator.new()` takes no arguments", span);
+                }
+                match expected {
+                    Some(Ty::Iterator(inner)) => Some(Ty::Iterator(inner.clone())),
+                    _ => {
+                        self.error(
+                            "T033",
+                            "cannot infer the element type of `Iterator.new()`; add a type annotation",
+                            span,
+                        );
+                        Some(Ty::Iterator(Box::new(Ty::Unknown)))
+                    }
+                }
+            }
+            (Some("Iterator"), Some("of")) => {
+                let expected_element = match expected {
+                    Some(Ty::Iterator(inner)) => Some((**inner).clone()),
+                    _ => None,
+                };
+                let mut element = expected_element.unwrap_or(Ty::Unknown);
+                for arg in args {
+                    let ty = self.check_expr(&arg.value, Some(&element));
+                    if element == Ty::Unknown {
+                        element = ty;
+                    } else {
+                        self.expect(&ty, &element, arg.value.span);
+                    }
+                }
+                Some(Ty::Iterator(Box::new(element)))
+            }
             _ => None,
         }
     }
@@ -5657,6 +8674,26 @@ impl<'a> Checker<'a> {
             if let Some(sig) = module.functions.get(name).cloned() {
                 if !self.module_visible(index, name) {
                     self.report_hidden(index, name, "function", span);
+                    return Ty::Unknown;
+                }
+                if sig.params.iter().any(|param| param.variadic) {
+                    self.error(
+                        "T092",
+                        format!(
+                            "variadic function `{name}` cannot be used as a function value yet; call it directly"
+                        ),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+                if !sig.generics.is_empty() {
+                    self.error(
+                        "T092",
+                        format!(
+                            "generic function `{name}` cannot be used as a function value yet; call it directly"
+                        ),
+                        span,
+                    );
                     return Ty::Unknown;
                 }
                 let ret = sig.ret.clone();
@@ -5799,7 +8836,15 @@ impl<'a> Checker<'a> {
         current
     }
 
-    fn check_method_call(&mut self, receiver: &Expr, name: &str, args: &[Arg], span: Span) -> Ty {
+    fn check_method_call(
+        &mut self,
+        receiver: &Expr,
+        name: &str,
+        type_args: &[TypeExpr],
+        args: &[Arg],
+        span: Span,
+        expected: Option<&Ty>,
+    ) -> Ty {
         if let Some((index, mut rest)) = self.module_qualified_path(receiver) {
             rest.push(name.to_string());
             let module = self.modules[index].clone();
@@ -5812,7 +8857,48 @@ impl<'a> Checker<'a> {
                     }
                     let ret = sig.ret.clone();
                     self.remember_types_in_module(index, &ret);
-                    return self.check_signature_call(&sig, args, span, false);
+                    if type_args.is_empty() {
+                        return self.check_signature_call(&sig, args, span, false, expected);
+                    }
+                    if sig.generics.is_empty() {
+                        self.error(
+                            "T011",
+                            format!("function `{function_name}` does not take type arguments"),
+                            span,
+                        );
+                        return Ty::Unknown;
+                    }
+                    self.check_call_contract(&sig, span);
+                    if type_args.len() != sig.generics.len() {
+                        self.error(
+                            "T008",
+                            format!(
+                                "`{function_name}` takes {} type argument(s), found {}",
+                                sig.generics.len(),
+                                type_args.len()
+                            ),
+                            span,
+                        );
+                        let resolved = vec![Ty::Unknown; sig.generics.len()];
+                        return self.check_generic_signature_call(
+                            &sig,
+                            args,
+                            span,
+                            false,
+                            expected,
+                            Some(resolved),
+                        );
+                    }
+                    let resolved: Vec<Ty> =
+                        type_args.iter().map(|ty| self.resolve_type(ty)).collect();
+                    return self.check_generic_signature_call(
+                        &sig,
+                        args,
+                        span,
+                        false,
+                        expected,
+                        Some(resolved),
+                    );
                 }
                 if let Some(ty) = module.constants.get(function_name).cloned() {
                     if !self.module_visible(index, function_name) {
@@ -5888,11 +8974,60 @@ impl<'a> Checker<'a> {
         }
         let receiver_ty = self.check_expr(receiver, None);
         if let Some(ty) = self.check_builtin_method(receiver, &receiver_ty, name, args, span) {
+            if !type_args.is_empty() {
+                self.error(
+                    "T011",
+                    format!("method `{name}` does not take type arguments"),
+                    span,
+                );
+            }
+            return ty;
+        }
+        if let Some(ty) = self.check_ext_method(&receiver_ty, name, args, span) {
+            if !type_args.is_empty() {
+                self.error(
+                    "T011",
+                    format!("method `{name}` does not take type arguments"),
+                    span,
+                );
+            }
             return ty;
         }
         let base = receiver_ty.base_name();
         let key = (base.clone(), name.to_string());
-        if let Some(sig) = self.methods.get(&key).cloned() {
+        if let Some(mut sig) = self.methods.get(&key).cloned() {
+            // Substitute the generic arguments of the receiver type into the
+            // declared signature of a generic class method.
+            if let Ty::Generic(type_name, args) = &receiver_ty {
+                let params = self
+                    .structs
+                    .get(type_name)
+                    .or_else(|| self.module_structs.get(type_name))
+                    .map(|info| info.generics.clone())
+                    .unwrap_or_default();
+                if !params.is_empty() {
+                    let mut mapping = HashMap::new();
+                    for (param, arg) in params.iter().zip(args.iter()) {
+                        mapping.insert(param.clone(), arg.clone());
+                    }
+                    sig.params = sig
+                        .params
+                        .iter()
+                        .map(|param| ParamInfo {
+                            ty: substitute_type_params(&param.ty, &params, &mapping),
+                            ..param.clone()
+                        })
+                        .collect();
+                    sig.ret = substitute_type_params(&sig.ret, &params, &mapping);
+                    for bound in &mut sig.bounds {
+                        bound.args = bound
+                            .args
+                            .iter()
+                            .map(|arg| substitute_type_params(arg, &params, &mapping))
+                            .collect();
+                    }
+                }
+            }
             if self.pure && !sig.pure {
                 self.error(
                     "E010",
@@ -5930,7 +9065,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            return self.check_signature_call(&sig, args, span, true);
+            return self.check_user_method_sig(&sig, name, args, span, expected, type_args);
         }
         // A structural record may use the methods of a declared type when the
         // field sets match exactly. This is the method form of the record
@@ -5959,9 +9094,55 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
-                    return self.check_signature_call(&sig, args, span, true);
+                    return self.check_user_method_sig(&sig, name, args, span, expected, type_args);
                 }
             }
+        }
+        // Trait methods supplied through a generic bound on the receiver's
+        // type parameter (for example `T: Comparable` given `a.compare(b)`).
+        if let Ty::TypeParam(param) = &receiver_ty {
+            if let Some(sig) = self.trait_bound_method_sig(param, name, &receiver_ty) {
+                if let Some(first) = sig.params.first() {
+                    if first.mode == Mode::Write && !self.is_mutable_place(receiver) {
+                        self.error(
+                            "M020",
+                            format!(
+                                "`{receiver_ty}.{name}` needs a write view; the receiver must be a mutable place"
+                            ),
+                            receiver.span,
+                        );
+                    }
+                }
+                return self.check_user_method_sig(&sig, name, args, span, expected, type_args);
+            }
+        }
+        // Default methods of an explicitly implemented trait are available on
+        // the implementing type even when the type does not override them.
+        if let Some(sig) = self.impl_default_method_sig(&receiver_ty, name) {
+            if let Some(first) = sig.params.first() {
+                if first.mode == Mode::Write && !self.is_mutable_place(receiver) {
+                    self.error(
+                        "M020",
+                        format!(
+                            "`{receiver_ty}.{name}` needs a write view; the receiver must be a mutable place"
+                        ),
+                        receiver.span,
+                    );
+                }
+            }
+            return self.check_user_method_sig(&sig, name, args, span, expected, type_args);
+        }
+        // Structurally cloneable class, record and enum values expose `clone`
+        // even without an explicit `extend ... : Clone` declaration.
+        if name == "clone"
+            && matches!(
+                receiver_ty,
+                Ty::Named(_) | Ty::Generic(_, _) | Ty::Record(_) | Ty::Tuple(_)
+            )
+            && self.type_implements_trait(&receiver_ty, "Clone", &[])
+        {
+            self.no_args(args, name, span);
+            return receiver_ty.clone();
         }
         self.error(
             "T032",
@@ -5993,9 +9174,62 @@ impl<'a> Checker<'a> {
         args: &[Arg],
         span: Span,
     ) -> Option<Ty> {
+        // Methods of the predeclared traits are structural for built-in
+        // value types. User-defined types use their explicit implementation or
+        // separated trait bound path instead.
+        let is_user_value = matches!(
+            receiver_ty,
+            Ty::Named(_) | Ty::Generic(_, _) | Ty::TypeParam(_) | Ty::Record(_)
+        );
+        if !is_user_value {
+            match name {
+                "toText" => {
+                    if self.type_implements_trait(receiver_ty, "ToText", &[]) {
+                        self.no_args(args, name, span);
+                        return Some(Ty::Text);
+                    }
+                }
+                "clone" => {
+                    if self.type_implements_trait(receiver_ty, "Clone", &[]) {
+                        self.no_args(args, name, span);
+                        return Some(receiver_ty.clone());
+                    }
+                }
+                "equals" => {
+                    if self.type_implements_trait(receiver_ty, "Equatable", &[]) {
+                        self.one_arg(args, receiver_ty, name, span);
+                        return Some(Ty::Bool);
+                    }
+                }
+                "compare" => {
+                    if self.type_implements_trait(receiver_ty, "Comparable", &[]) {
+                        self.one_arg(args, receiver_ty, name, span);
+                        return Some(Ty::Int);
+                    }
+                }
+                "lessThan" | "lessThanOrEqual" | "greaterThan" | "greaterThanOrEqual" => {
+                    if self.type_implements_trait(receiver_ty, "Comparable", &[]) {
+                        self.one_arg(args, receiver_ty, name, span);
+                        return Some(Ty::Bool);
+                    }
+                }
+                "hash" => {
+                    if self.type_implements_trait(receiver_ty, "Hash", &[]) {
+                        self.no_args(args, name, span);
+                        return Some(Ty::Int);
+                    }
+                }
+                "iter" => {
+                    if let Some(element) = self.iterable_element_type(receiver_ty) {
+                        self.no_args(args, name, span);
+                        return Some(Ty::Iterator(Box::new(element)));
+                    }
+                }
+                _ => {}
+            }
+        }
         let mut is_mut = false;
         let mut consumes_args = false;
-        let mut allow_iter_change = false;
         let result = match (receiver_ty, name) {
             (Ty::Text, "len") => {
                 self.no_args(args, name, span);
@@ -6045,6 +9279,22 @@ impl<'a> Checker<'a> {
                 self.no_args(args, name, span);
                 Ty::list(Ty::Int)
             }
+            (Ty::Text, "charAt") => {
+                self.one_arg(args, &Ty::Int, name, span);
+                Ty::option(Ty::Char)
+            }
+            (Ty::Text, "codePointAt") => {
+                self.one_arg(args, &Ty::Int, name, span);
+                Ty::option(Ty::Int)
+            }
+            (Ty::Text, "slice") => {
+                self.two_args(args, &Ty::Int, &Ty::Int, name, span);
+                Ty::option(Ty::Text)
+            }
+            (Ty::Text, "indexOf") | (Ty::Text, "lastIndexOf") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::option(Ty::Int)
+            }
             (Ty::Float, "sqrt") | (Ty::Float, "abs") => {
                 self.no_args(args, name, span);
                 Ty::Float
@@ -6079,7 +9329,17 @@ impl<'a> Checker<'a> {
             (Ty::List(element), "remove") => {
                 self.one_arg(args, element, name, span);
                 is_mut = true;
-                allow_iter_change = true;
+                Ty::Bool
+            }
+            (Ty::List(element), "removeAt") => {
+                self.one_arg(args, &Ty::Int, name, span);
+                is_mut = true;
+                Ty::option((**element).clone())
+            }
+            (Ty::List(element), "insert") => {
+                self.two_args(args, &Ty::Int, element, name, span);
+                is_mut = true;
+                consumes_args = true;
                 Ty::Unit
             }
             (Ty::List(element), "pop") => {
@@ -6095,21 +9355,12 @@ impl<'a> Checker<'a> {
                 self.no_args(args, name, span);
                 Ty::option((**element).clone())
             }
+            (Ty::List(element), "indexOf") | (Ty::List(element), "lastIndexOf") => {
+                self.one_arg(args, element, name, span);
+                Ty::option(Ty::Int)
+            }
             (Ty::List(element), "retain") => {
-                if args.len() != 1 {
-                    self.error("T031", "`retain` takes one predicate", span);
-                }
-                let expected = Ty::Function(
-                    vec![(**element).clone()],
-                    Box::new(Ty::Bool),
-                    BTreeSet::new(),
-                );
-                if let Some(arg) = args.first() {
-                    let f_ty = self.check_expr(&arg.value, Some(&expected));
-                    if let Ty::Function(_, ret, _) = &f_ty {
-                        self.expect(ret, &Ty::Bool, arg.value.span);
-                    }
-                }
+                self.check_one_callback("List.retain", args, &(**element).clone(), &Ty::Bool, span);
                 is_mut = true;
                 Ty::Unit
             }
@@ -6134,27 +9385,19 @@ impl<'a> Checker<'a> {
                 Ty::Unit
             }
             (Ty::List(element), "sortBy") => {
-                if args.len() != 1 {
-                    self.error("T031", "`sortBy` takes one key function", span);
-                }
-                let key_ty = if let Some(arg) = args.first() {
-                    let expected = Ty::Function(
-                        vec![(**element).clone()],
-                        Box::new(Ty::Unknown),
-                        BTreeSet::new(),
+                let key_ty = self.check_one_callback(
+                    "List.sortBy",
+                    args,
+                    &(**element).clone(),
+                    &Ty::Unknown,
+                    span,
+                );
+                if !key_ty.is_ordered() && key_ty != Ty::Unknown {
+                    self.error(
+                        "T030",
+                        format!("`sortBy` key must be ordered, found `{key_ty}`"),
+                        span,
                     );
-                    self.check_expr(&arg.value, Some(&expected))
-                } else {
-                    Ty::Unknown
-                };
-                if let Ty::Function(_, ret, _) = &key_ty {
-                    if !ret.is_ordered() && **ret != Ty::Unknown {
-                        self.error(
-                            "T030",
-                            format!("`sortBy` key must be ordered, found `{ret}`"),
-                            span,
-                        );
-                    }
                 }
                 is_mut = true;
                 Ty::Unit
@@ -6168,63 +9411,170 @@ impl<'a> Checker<'a> {
                 is_mut = true;
                 Ty::Unit
             }
+            (Ty::List(element), "reversed") => {
+                self.no_args(args, name, span);
+                Ty::list((**element).clone())
+            }
             (Ty::List(element), "sortedBy") => {
-                if args.len() != 1 {
-                    self.error("T031", "`sortedBy` takes one key function", span);
-                }
-                let expected = Ty::Function(
-                    vec![(**element).clone()],
-                    Box::new(Ty::Unknown),
-                    BTreeSet::new(),
+                let key_ty = self.check_one_callback(
+                    "List.sortedBy",
+                    args,
+                    &(**element).clone(),
+                    &Ty::Unknown,
+                    span,
                 );
-                if let Some(arg) = args.first() {
-                    let key_ty = self.check_expr(&arg.value, Some(&expected));
-                    if let Ty::Function(_, ret, _) = &key_ty {
-                        if !ret.is_ordered() && **ret != Ty::Unknown {
-                            self.error(
-                                "T030",
-                                format!("`sortedBy` key must be ordered, found `{ret}`"),
-                                span,
-                            );
-                        }
-                    }
+                if !key_ty.is_ordered() && key_ty != Ty::Unknown {
+                    self.error(
+                        "T030",
+                        format!("`sortedBy` key must be ordered, found `{key_ty}`"),
+                        span,
+                    );
                 }
                 Ty::list((**element).clone())
             }
             (Ty::List(element), "map") => {
-                if args.len() != 1 {
-                    self.error("T031", "`map` takes one function", span);
-                }
-                let expected = Ty::Function(
-                    vec![(**element).clone()],
-                    Box::new(Ty::Unknown),
-                    BTreeSet::new(),
+                let ret = self.check_one_callback(
+                    "List.map",
+                    args,
+                    &(**element).clone(),
+                    &Ty::Unknown,
+                    span,
                 );
-                let f_ty = args
-                    .first()
-                    .map(|arg| self.check_expr(&arg.value, Some(&expected)))
-                    .unwrap_or(Ty::Unknown);
-                match f_ty {
-                    Ty::Function(_, ret, _) => Ty::list(*ret),
-                    _ => Ty::list(Ty::Unknown),
+                Ty::list(ret)
+            }
+            (Ty::List(element), "any") => {
+                self.check_one_callback("List.any", args, &(**element).clone(), &Ty::Bool, span);
+                Ty::Bool
+            }
+            (Ty::List(element), "all") => {
+                self.check_one_callback("List.all", args, &(**element).clone(), &Ty::Bool, span);
+                Ty::Bool
+            }
+            (Ty::List(element), "find") => {
+                self.check_one_callback("List.find", args, &(**element).clone(), &Ty::Bool, span);
+                Ty::option((**element).clone())
+            }
+            (Ty::List(element), "findIndex") => {
+                self.check_one_callback(
+                    "List.findIndex",
+                    args,
+                    &(**element).clone(),
+                    &Ty::Bool,
+                    span,
+                );
+                Ty::option(Ty::Int)
+            }
+            (Ty::List(element), "count") => {
+                self.check_one_callback("List.count", args, &(**element).clone(), &Ty::Bool, span);
+                Ty::Int
+            }
+            (Ty::List(element), "forEach") => {
+                self.check_one_callback(
+                    "List.forEach",
+                    args,
+                    &(**element).clone(),
+                    &Ty::Unit,
+                    span,
+                );
+                Ty::Unit
+            }
+            (Ty::List(element), "fold") => {
+                if args.len() != 2 {
+                    self.error(
+                        "T031",
+                        format!(
+                            "`List.fold` takes an initial value and a function, found {}",
+                            args.len()
+                        ),
+                        span,
+                    );
+                }
+                let initial_ty = match args.first() {
+                    Some(arg) => self.check_expr(&arg.value, None),
+                    None => Ty::Unknown,
+                };
+                let callback_ret = match args.get(1) {
+                    Some(arg) => self.check_callback(
+                        "List.fold",
+                        arg,
+                        &[initial_ty.clone(), (**element).clone()],
+                        &initial_ty,
+                    ),
+                    None => Ty::Unknown,
+                };
+                consumes_args = true;
+                if initial_ty == Ty::Unknown {
+                    callback_ret
+                } else {
+                    initial_ty
                 }
             }
-            (Ty::List(element), "filter") => {
+            (Ty::List(element), "reduce") => {
                 if args.len() != 1 {
-                    self.error("T031", "`filter` takes one predicate", span);
+                    self.error(
+                        "T031",
+                        format!("`List.reduce` takes one function, found {}", args.len()),
+                        span,
+                    );
                 }
-                let expected = Ty::Function(
-                    vec![(**element).clone()],
-                    Box::new(Ty::Bool),
-                    BTreeSet::new(),
-                );
                 if let Some(arg) = args.first() {
-                    let f_ty = self.check_expr(&arg.value, Some(&expected));
-                    if let Ty::Function(_, ret, _) = &f_ty {
-                        self.expect(ret, &Ty::Bool, arg.value.span);
+                    self.check_callback(
+                        "List.reduce",
+                        arg,
+                        &[(**element).clone(), (**element).clone()],
+                        &(**element).clone(),
+                    );
+                }
+                Ty::option((**element).clone())
+            }
+            (Ty::List(element), "filter") => {
+                self.check_one_callback("List.filter", args, &(**element).clone(), &Ty::Bool, span);
+                Ty::list((**element).clone())
+            }
+            (Ty::List(element), "flatMap") => {
+                let mapped = self.check_one_callback(
+                    "List.flatMap",
+                    args,
+                    &(**element).clone(),
+                    &Ty::Unknown,
+                    span,
+                );
+                match mapped {
+                    Ty::List(inner) => Ty::list(*inner),
+                    Ty::Unknown => Ty::list(Ty::Unknown),
+                    other => {
+                        self.error(
+                            "T030",
+                            format!("`List.flatMap` function must return List, found `{other}`"),
+                            span,
+                        );
+                        Ty::list(Ty::Unknown)
                     }
                 }
+            }
+            (Ty::List(element), "chunked") => {
+                self.one_arg(args, &Ty::Int, name, span);
+                Ty::list(Ty::list((**element).clone()))
+            }
+            (Ty::List(element), "take") | (Ty::List(element), "drop") => {
+                self.one_arg(args, &Ty::Int, name, span);
                 Ty::list((**element).clone())
+            }
+            (Ty::List(element), "toSet") => {
+                self.no_args(args, name, span);
+                Ty::set((**element).clone())
+            }
+            (Ty::List(element), "toQueue") => {
+                self.no_args(args, name, span);
+                Ty::queue((**element).clone())
+            }
+            (Ty::List(element), "toStack") => {
+                self.no_args(args, name, span);
+                Ty::stack((**element).clone())
+            }
+            (Ty::List(element), "toDeque") => {
+                self.no_args(args, name, span);
+                Ty::deque((**element).clone())
             }
             (Ty::Map(key, value), "len") => {
                 let _ = (key, value);
@@ -6234,6 +9584,15 @@ impl<'a> Checker<'a> {
             (Ty::Map(key, value), "isEmpty") => {
                 let _ = (key, value);
                 self.no_args(args, name, span);
+                Ty::Bool
+            }
+            (Ty::Map(_, _), "clear") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                Ty::Unit
+            }
+            (Ty::Map(_, value), "containsValue") => {
+                self.one_arg(args, value, name, span);
                 Ty::Bool
             }
             (Ty::Map(key, value), "insert") => {
@@ -6271,6 +9630,220 @@ impl<'a> Checker<'a> {
                 self.no_args(args, name, span);
                 Ty::list(Ty::Tuple(vec![(**key).clone(), (**value).clone()]))
             }
+            (Ty::Map(key, value), "getOrElse") => {
+                self.two_args(args, key, value, name, span);
+                (**value).clone()
+            }
+            (Ty::Map(key, value), "merge") => {
+                let other = Ty::Map(key.clone(), value.clone());
+                self.one_arg(args, &other, name, span);
+                other
+            }
+            (Ty::Map(key, value), "mapValues") => {
+                let mapped = self.check_one_callback(
+                    "Map.mapValues",
+                    args,
+                    &(**value).clone(),
+                    &Ty::Unknown,
+                    span,
+                );
+                Ty::Map(key.clone(), Box::new(mapped))
+            }
+            (Ty::Queue(_), "len") => {
+                self.no_args(args, name, span);
+                Ty::Int
+            }
+            (Ty::Queue(_), "isEmpty") => {
+                self.no_args(args, name, span);
+                Ty::Bool
+            }
+            (Ty::Queue(_), "clear") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                Ty::Unit
+            }
+            (Ty::Queue(element), "contains") => {
+                self.one_arg(args, element, name, span);
+                Ty::Bool
+            }
+            (Ty::Queue(element), "values") => {
+                self.no_args(args, name, span);
+                Ty::list((**element).clone())
+            }
+            (Ty::Queue(element), "enqueue") => {
+                self.one_arg(args, element, name, span);
+                is_mut = true;
+                consumes_args = true;
+                Ty::Unit
+            }
+            (Ty::Queue(element), "dequeue") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                Ty::option((**element).clone())
+            }
+            (Ty::Queue(element), "front") | (Ty::Queue(element), "back") => {
+                self.no_args(args, name, span);
+                Ty::option((**element).clone())
+            }
+            (Ty::Stack(_), "len") => {
+                self.no_args(args, name, span);
+                Ty::Int
+            }
+            (Ty::Stack(_), "isEmpty") => {
+                self.no_args(args, name, span);
+                Ty::Bool
+            }
+            (Ty::Stack(_), "clear") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                Ty::Unit
+            }
+            (Ty::Stack(element), "contains") => {
+                self.one_arg(args, element, name, span);
+                Ty::Bool
+            }
+            (Ty::Stack(element), "values") => {
+                self.no_args(args, name, span);
+                Ty::list((**element).clone())
+            }
+            (Ty::Stack(element), "push") => {
+                self.one_arg(args, element, name, span);
+                is_mut = true;
+                consumes_args = true;
+                Ty::Unit
+            }
+            (Ty::Stack(element), "pop") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                Ty::option((**element).clone())
+            }
+            (Ty::Stack(element), "peek") => {
+                self.no_args(args, name, span);
+                Ty::option((**element).clone())
+            }
+            (Ty::Deque(_), "len") => {
+                self.no_args(args, name, span);
+                Ty::Int
+            }
+            (Ty::Deque(_), "isEmpty") => {
+                self.no_args(args, name, span);
+                Ty::Bool
+            }
+            (Ty::Deque(_), "clear") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                Ty::Unit
+            }
+            (Ty::Deque(element), "contains") => {
+                self.one_arg(args, element, name, span);
+                Ty::Bool
+            }
+            (Ty::Deque(element), "values") => {
+                self.no_args(args, name, span);
+                Ty::list((**element).clone())
+            }
+            (Ty::Deque(element), "pushFront") | (Ty::Deque(element), "pushBack") => {
+                self.one_arg(args, element, name, span);
+                is_mut = true;
+                consumes_args = true;
+                Ty::Unit
+            }
+            (Ty::Deque(element), "popFront") | (Ty::Deque(element), "popBack") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                Ty::option((**element).clone())
+            }
+            (Ty::Deque(element), "front") | (Ty::Deque(element), "back") => {
+                self.no_args(args, name, span);
+                Ty::option((**element).clone())
+            }
+            (Ty::TextBuilder, "append") | (Ty::TextBuilder, "appendLine") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                is_mut = true;
+                consumes_args = true;
+                Ty::Unit
+            }
+            (Ty::TextBuilder, "appendChar") => {
+                self.one_arg(args, &Ty::Char, name, span);
+                is_mut = true;
+                consumes_args = true;
+                Ty::Unit
+            }
+            (Ty::TextBuilder, "clear") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                Ty::Unit
+            }
+            (Ty::TextBuilder, "len") => {
+                self.no_args(args, name, span);
+                Ty::Int
+            }
+            (Ty::TextBuilder, "isEmpty") => {
+                self.no_args(args, name, span);
+                Ty::Bool
+            }
+            (Ty::TextBuilder, "build") => {
+                self.no_args(args, name, span);
+                Ty::Text
+            }
+            (Ty::Set(_), "len") => {
+                self.no_args(args, name, span);
+                Ty::Int
+            }
+            (Ty::Set(_), "isEmpty") => {
+                self.no_args(args, name, span);
+                Ty::Bool
+            }
+            (Ty::Set(element), "contains") => {
+                self.one_arg(args, element, name, span);
+                Ty::Bool
+            }
+            (Ty::Set(element), "insert") => {
+                self.one_arg(args, element, name, span);
+                is_mut = true;
+                consumes_args = true;
+                Ty::Bool
+            }
+            (Ty::Set(element), "remove") => {
+                self.one_arg(args, element, name, span);
+                is_mut = true;
+                Ty::Bool
+            }
+            (Ty::Set(_), "clear") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                Ty::Unit
+            }
+            (Ty::Set(element), "values") => {
+                self.no_args(args, name, span);
+                Ty::list((**element).clone())
+            }
+            (Ty::Set(element), "sorted") => {
+                self.no_args(args, name, span);
+                if !element.is_ordered() {
+                    self.error(
+                        "T030",
+                        format!("`sorted` needs ordered elements, found `{element}`"),
+                        span,
+                    );
+                }
+                Ty::list((**element).clone())
+            }
+            (Ty::Set(element), "union" | "intersection" | "difference") => {
+                let other = Ty::set((**element).clone());
+                self.one_arg(args, &other, name, span);
+                other
+            }
+            (Ty::Set(element), "symmetricDifference") => {
+                let other = Ty::set((**element).clone());
+                self.one_arg(args, &other, name, span);
+                other
+            }
+            (Ty::Set(element), "isSubsetOf") | (Ty::Set(element), "isSupersetOf") => {
+                let other = Ty::set((**element).clone());
+                self.one_arg(args, &other, name, span);
+                Ty::Bool
+            }
             (Ty::Option(inner), "isSome") | (Ty::Option(inner), "isNone") => {
                 let _ = inner;
                 self.no_args(args, name, span);
@@ -6280,18 +9853,162 @@ impl<'a> Checker<'a> {
                 self.one_arg(args, inner, name, span);
                 (**inner).clone()
             }
+            (Ty::Option(inner), "orElse") => {
+                let other = Ty::option((**inner).clone());
+                self.one_arg(args, &other, name, span);
+                other
+            }
+            (Ty::Option(inner), "unwrapOrElse") => {
+                self.check_nullary_callback("Option.unwrapOrElse", args, inner, span);
+                (**inner).clone()
+            }
             (Ty::Option(inner), "unwrap") => {
                 self.no_args(args, name, span);
                 (**inner).clone()
             }
-            (Ty::Result(inner, _), "isOk") | (Ty::Result(inner, _), "isErr") => {
-                let _ = inner;
+            (Ty::Option(inner), "map") => {
+                let input = (**inner).clone();
+                let mapped =
+                    self.check_core_callback("Option.map", args, &input, &Ty::Unknown, span);
+                Ty::option(mapped)
+            }
+            (Ty::Option(inner), "filter") => {
+                let input = (**inner).clone();
+                let predicate =
+                    self.check_core_callback("Option.filter", args, &input, &Ty::Bool, span);
+                if predicate != Ty::Unknown {
+                    self.expect(&predicate, &Ty::Bool, span);
+                }
+                Ty::option(input)
+            }
+            (Ty::Option(inner), "andThen") => {
+                let input = (**inner).clone();
+                let expected = Ty::option(Ty::Unknown);
+                let result =
+                    self.check_core_callback("Option.andThen", args, &input, &expected, span);
+                match result {
+                    Ty::Option(mapped) => Ty::option(*mapped),
+                    Ty::Unknown => Ty::option(Ty::Unknown),
+                    other => {
+                        self.error(
+                            "T030",
+                            format!(
+                                "`Option.andThen` function must return Option, found `{other}`"
+                            ),
+                            span,
+                        );
+                        Ty::option(Ty::Unknown)
+                    }
+                }
+            }
+            (Ty::Result(inner, errors), "isOk") | (Ty::Result(inner, errors), "isErr") => {
+                let _ = (inner, errors);
                 self.no_args(args, name, span);
                 Ty::Bool
             }
-            (Ty::Result(inner, _), "unwrapOr") => {
+            (Ty::Result(inner, errors), "unwrapOr") => {
+                let _ = errors;
                 self.one_arg(args, inner, name, span);
                 (**inner).clone()
+            }
+            (Ty::Result(inner, errors), "ok") => {
+                let _ = errors;
+                self.no_args(args, name, span);
+                Ty::option((**inner).clone())
+            }
+            (Ty::Result(_, errors), "err") => {
+                self.no_args(args, name, span);
+                let error_ty = error_binding_type(errors);
+                Ty::option(error_ty)
+            }
+            (Ty::Result(inner, errors), "unwrapOrElse") => {
+                let error_ty = error_binding_type(errors);
+                let ret =
+                    self.check_core_callback("Result.unwrapOrElse", args, &error_ty, inner, span);
+                if ret != Ty::Unknown {
+                    self.expect(&ret, inner, span);
+                }
+                (**inner).clone()
+            }
+            (Ty::Result(inner, errors), "mapErr") => {
+                let error_ty = error_binding_type(errors);
+                let mapped =
+                    self.check_core_callback("Result.mapErr", args, &error_ty, &Ty::Unknown, span);
+                let mapped_errors = match &mapped {
+                    Ty::Named(name) if self.enums.contains_key(name) => {
+                        BTreeSet::from([name.clone()])
+                    }
+                    Ty::Unknown => errors.clone(),
+                    other => {
+                        self.error(
+                            "T030",
+                            format!(
+                                "`Result.mapErr` function must return an enum error type, found `{other}`"
+                            ),
+                            span,
+                        );
+                        errors.clone()
+                    }
+                };
+                Ty::result((**inner).clone(), mapped_errors)
+            }
+            (Ty::Result(inner, errors), "map") => {
+                let input = (**inner).clone();
+                let errors = errors.clone();
+                let mapped =
+                    self.check_core_callback("Result.map", args, &input, &Ty::Unknown, span);
+                Ty::result(mapped, errors)
+            }
+            (Ty::Result(inner, errors), "andThen") => {
+                let input = (**inner).clone();
+                let errors = errors.clone();
+                let expected = Ty::result(Ty::Unknown, errors.clone());
+                let result =
+                    self.check_core_callback("Result.andThen", args, &input, &expected, span);
+                match result {
+                    Ty::Result(mapped, mapped_errors) if mapped_errors.is_subset(&errors) => {
+                        Ty::result(*mapped, errors)
+                    }
+                    Ty::Result(_, mapped_errors) => {
+                        self.error(
+                            "T030",
+                            format!(
+                                "`Result.andThen` function must use error type `{}`, found `{}`",
+                                errors_label(&errors),
+                                errors_label(&mapped_errors)
+                            ),
+                            span,
+                        );
+                        Ty::result(Ty::Unknown, errors)
+                    }
+                    Ty::Unknown => Ty::result(Ty::Unknown, errors),
+                    other => {
+                        self.error(
+                            "T030",
+                            format!(
+                                "`Result.andThen` function must return Result, found `{other}`"
+                            ),
+                            span,
+                        );
+                        Ty::result(Ty::Unknown, errors)
+                    }
+                }
+            }
+            (Ty::Range, "start") | (Ty::Range, "end") => {
+                self.no_args(args, name, span);
+                Ty::Int
+            }
+            (Ty::Range, "isInclusive") => {
+                self.no_args(args, name, span);
+                Ty::Bool
+            }
+            (Ty::Range, "contains") => {
+                self.one_arg(args, &Ty::Int, name, span);
+                Ty::Bool
+            }
+            (Ty::Range, "len") => {
+                self.no_args(args, name, span);
+                Ty::Int
             }
             (Ty::Capability(cap), "readText") if cap == "Fs" => {
                 self.one_arg(args, &Ty::Text, name, span);
@@ -6471,9 +10188,16 @@ impl<'a> Checker<'a> {
                 self.no_args(args, name, span);
                 receiver_ty.clone()
             }
-            _ => return None,
+            _ => match self.check_extended_builtin_method(receiver_ty, name, args, span) {
+                Some((ty, mutates, consumes)) => {
+                    is_mut = mutates;
+                    consumes_args = consumes;
+                    ty
+                }
+                None => return None,
+            },
         };
-        if is_mut && !allow_iter_change {
+        if is_mut {
             if let Some(root) = place_root(receiver) {
                 if self.iter_roots.iter().any(|active| active == &root) {
                     self.error(
@@ -6504,6 +10228,1590 @@ impl<'a> Checker<'a> {
                 self.consume(&arg.value);
             }
         }
+        Some(result)
+    }
+
+    fn require_arity(&mut self, label: &str, args: &[Arg], count: usize, span: Span) {
+        if args.len() != count {
+            self.error(
+                "T031",
+                format!("`{label}` takes {count} argument(s), found {}", args.len()),
+                span,
+            );
+        }
+    }
+
+    fn require_impure(&mut self, label: &str, span: Span) {
+        if self.pure {
+            self.error(
+                "E010",
+                format!("a `pure` function cannot call `{label}`"),
+                span,
+            );
+        }
+    }
+
+    fn check_typed_args(&mut self, label: &str, args: &[Arg], expected: &[Ty], span: Span) {
+        self.require_arity(label, args, expected.len(), span);
+        for (index, expected_ty) in expected.iter().enumerate() {
+            if let Some(arg) = args.get(index) {
+                let ty = self.check_expr(&arg.value, Some(expected_ty));
+                self.expect(&ty, expected_ty, arg.value.span);
+            }
+        }
+        for arg in args.iter().skip(expected.len()) {
+            self.check_expr(&arg.value, None);
+        }
+    }
+
+    fn check_list_argument(&mut self, label: &str, args: &[Arg], index: usize) -> Ty {
+        if let Some(arg) = args.get(index) {
+            let ty = self.check_expr(&arg.value, None);
+            match ty {
+                Ty::List(inner) | Ty::Array(inner, _) => *inner,
+                Ty::Unknown => Ty::Unknown,
+                other => {
+                    self.error(
+                        "T030",
+                        format!("`{label}` needs a List, found `{other}`"),
+                        arg.value.span,
+                    );
+                    Ty::Unknown
+                }
+            }
+        } else {
+            Ty::Unknown
+        }
+    }
+
+    fn check_int_list_argument(&mut self, label: &str, args: &[Arg], index: usize) {
+        if let Some(arg) = args.get(index) {
+            let ty = self.check_expr(&arg.value, None);
+            let accepted = match &ty {
+                Ty::Unknown => true,
+                Ty::List(item) | Ty::Array(item, _) => **item == Ty::Int || **item == Ty::Unknown,
+                _ => false,
+            };
+            if !accepted {
+                self.error(
+                    "T030",
+                    format!("`{label}` expects an `Int[]` argument, found `{ty}`"),
+                    arg.value.span,
+                );
+            }
+        }
+    }
+
+    fn check_text_list_argument(&mut self, label: &str, args: &[Arg], index: usize) {
+        if let Some(arg) = args.get(index) {
+            let ty = self.check_expr(&arg.value, None);
+            let accepted = match &ty {
+                Ty::Unknown => true,
+                Ty::List(item) | Ty::Array(item, _) => **item == Ty::Text || **item == Ty::Unknown,
+                _ => false,
+            };
+            if !accepted {
+                self.error(
+                    "T030",
+                    format!("`{label}` expects a `Text[]` argument, found `{ty}`"),
+                    arg.value.span,
+                );
+            }
+        }
+    }
+
+    /// Check methods added by the expanded standard library: core combinators,
+    /// numeric and text helpers, collection algorithms, lazy iterators and the
+    /// host-facing types and capabilities.
+    fn check_extended_builtin_method(
+        &mut self,
+        receiver_ty: &Ty,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> Option<(Ty, bool, bool)> {
+        let io_result = |inner: Ty| Ty::result(inner, BTreeSet::from(["IOError".to_string()]));
+        let parse_result =
+            |inner: Ty| Ty::result(inner, BTreeSet::from(["ParseError".to_string()]));
+        let mut is_mut = false;
+        let mut consumes = false;
+        let result: Ty = match (receiver_ty, name) {
+            // ----- Option combinators -----
+            (Ty::Option(inner), "okOr") => {
+                let inner = (**inner).clone();
+                self.require_arity("Option.okOr", args, 1, span);
+                let mut errors = BTreeSet::new();
+                if let Some(arg) = args.first() {
+                    let ty = self.check_expr(&arg.value, None);
+                    match &ty {
+                        Ty::Named(error) if self.enums.contains_key(error) => {
+                            errors.insert(error.clone());
+                        }
+                        Ty::Unknown => {}
+                        other => self.error(
+                            "T030",
+                            format!("`Option.okOr` needs an enum error value, found `{other}`"),
+                            arg.value.span,
+                        ),
+                    }
+                }
+                Ty::result(inner, errors)
+            }
+            (Ty::Option(inner), "contains") => {
+                self.one_arg(args, inner, name, span);
+                Ty::Bool
+            }
+            (Ty::Option(inner), "mapOr") => {
+                let inner = (**inner).clone();
+                self.require_arity("Option.mapOr", args, 2, span);
+                let fallback = match args.first() {
+                    Some(arg) => self.check_expr(&arg.value, None),
+                    None => Ty::Unknown,
+                };
+                let mapped = match args.get(1) {
+                    Some(arg) => self.check_callback("Option.mapOr", arg, &[inner], &fallback),
+                    None => Ty::Unknown,
+                };
+                if fallback == Ty::Unknown {
+                    mapped
+                } else {
+                    fallback
+                }
+            }
+            (Ty::Option(inner), "zip") => {
+                let inner = (**inner).clone();
+                self.require_arity("Option.zip", args, 1, span);
+                let expected_option = Ty::option(Ty::Unknown);
+                let other = match args.first() {
+                    Some(arg) => match self.check_expr(&arg.value, Some(&expected_option)) {
+                        Ty::Option(other) => *other,
+                        Ty::Unknown => Ty::Unknown,
+                        other => {
+                            self.error(
+                                "T030",
+                                format!("`Option.zip` needs an Option, found `{other}`"),
+                                arg.value.span,
+                            );
+                            Ty::Unknown
+                        }
+                    },
+                    None => Ty::Unknown,
+                };
+                Ty::option(Ty::Tuple(vec![inner, other]))
+            }
+            (Ty::Option(inner), "or") => {
+                let other = Ty::option((**inner).clone());
+                self.one_arg(args, &other, name, span);
+                other
+            }
+            (Ty::Option(inner), "expect") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                (**inner).clone()
+            }
+            (Ty::Option(inner), "inspect") => {
+                let inner = (**inner).clone();
+                self.require_arity("Option.inspect", args, 1, span);
+                if let Some(arg) = args.first() {
+                    self.check_callback("Option.inspect", arg, &[inner.clone()], &Ty::Unknown);
+                }
+                Ty::option(inner)
+            }
+            // ----- Result combinators -----
+            (Ty::Result(inner, _errors), "unwrap") => {
+                self.no_args(args, name, span);
+                (**inner).clone()
+            }
+            (Ty::Result(inner, _errors), "expect") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                (**inner).clone()
+            }
+            (Ty::Result(inner, _errors), "mapOr") => {
+                let inner = (**inner).clone();
+                self.require_arity("Result.mapOr", args, 2, span);
+                let fallback = match args.first() {
+                    Some(arg) => self.check_expr(&arg.value, None),
+                    None => Ty::Unknown,
+                };
+                let mapped = match args.get(1) {
+                    Some(arg) => self.check_callback("Result.mapOr", arg, &[inner], &fallback),
+                    None => Ty::Unknown,
+                };
+                if fallback == Ty::Unknown {
+                    mapped
+                } else {
+                    fallback
+                }
+            }
+            (Ty::Result(inner, errors), "or") => {
+                let other = Ty::result((**inner).clone(), errors.clone());
+                self.one_arg(args, &other, name, span);
+                other
+            }
+            (Ty::Result(inner, errors), "inspect") => {
+                let inner = (**inner).clone();
+                let errors = errors.clone();
+                self.require_arity("Result.inspect", args, 1, span);
+                if let Some(arg) = args.first() {
+                    self.check_callback("Result.inspect", arg, &[inner.clone()], &Ty::Unknown);
+                }
+                Ty::result(inner, errors)
+            }
+            // ----- Int -----
+            (Ty::Int, "toText") => {
+                self.no_args(args, name, span);
+                Ty::Text
+            }
+            (Ty::Int, "toFloat") => {
+                self.no_args(args, name, span);
+                Ty::Float
+            }
+            (Ty::Int, "abs") | (Ty::Int, "sign") => {
+                self.no_args(args, name, span);
+                Ty::Int
+            }
+            (Ty::Int, "isEven") | (Ty::Int, "isOdd") => {
+                self.no_args(args, name, span);
+                Ty::Bool
+            }
+            (Ty::Int, "pow") => {
+                self.one_arg(args, &Ty::Int, name, span);
+                Ty::Int
+            }
+            (Ty::Int, "clamp") => {
+                self.two_args(args, &Ty::Int, &Ty::Int, name, span);
+                Ty::Int
+            }
+            (Ty::Int, "min") | (Ty::Int, "max") => {
+                self.one_arg(args, &Ty::Int, name, span);
+                Ty::Int
+            }
+            // ----- Float -----
+            (Ty::Float, "toText") => {
+                self.no_args(args, name, span);
+                Ty::Text
+            }
+            (Ty::Float, "toInt") | (Ty::Float, "roundToInt") => {
+                self.no_args(args, name, span);
+                Ty::option(Ty::Int)
+            }
+            (Ty::Float, "isFinite") => {
+                self.no_args(args, name, span);
+                Ty::Bool
+            }
+            (Ty::Float, "min") | (Ty::Float, "max") => {
+                self.one_arg(args, &Ty::Float, name, span);
+                Ty::Float
+            }
+            (Ty::Float, "clamp") => {
+                self.two_args(args, &Ty::Float, &Ty::Float, name, span);
+                Ty::Float
+            }
+            // ----- Bool and Char -----
+            (Ty::Bool, "toText") => {
+                self.no_args(args, name, span);
+                Ty::Text
+            }
+            (Ty::Bool, "toInt") => {
+                self.no_args(args, name, span);
+                Ty::Int
+            }
+            (Ty::Char, "isDigit")
+            | (Ty::Char, "isAlphabetic")
+            | (Ty::Char, "isAlphanumeric")
+            | (Ty::Char, "isWhitespace")
+            | (Ty::Char, "isUpper")
+            | (Ty::Char, "isLower")
+            | (Ty::Char, "isAscii") => {
+                self.no_args(args, name, span);
+                Ty::Bool
+            }
+            (Ty::Char, "toUpper") | (Ty::Char, "toLower") | (Ty::Char, "toText") => {
+                self.no_args(args, name, span);
+                Ty::Text
+            }
+            (Ty::Char, "toInt") => {
+                self.no_args(args, name, span);
+                Ty::Int
+            }
+            // ----- Text additions -----
+            (Ty::Text, "byteLen") => {
+                self.no_args(args, name, span);
+                Ty::Int
+            }
+            (Ty::Text, "trimStart")
+            | (Ty::Text, "trimEnd")
+            | (Ty::Text, "reverse")
+            | (Ty::Text, "capitalize") => {
+                self.no_args(args, name, span);
+                Ty::Text
+            }
+            (Ty::Text, "repeat") => {
+                self.one_arg(args, &Ty::Int, name, span);
+                Ty::Text
+            }
+            (Ty::Text, "padStart") | (Ty::Text, "padEnd") => {
+                self.two_args(args, &Ty::Int, &Ty::Text, name, span);
+                Ty::Text
+            }
+            (Ty::Text, "replaceFirst") => {
+                self.two_args(args, &Ty::Text, &Ty::Text, name, span);
+                Ty::Text
+            }
+            (Ty::Text, "stripPrefix") | (Ty::Text, "stripSuffix") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::option(Ty::Text)
+            }
+            (Ty::Text, "count") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::Int
+            }
+            (Ty::Text, "words") => {
+                self.no_args(args, name, span);
+                Ty::list(Ty::Text)
+            }
+            (Ty::Text, "isBlank") => {
+                self.no_args(args, name, span);
+                Ty::Bool
+            }
+            (Ty::Text, "parseFloat") => {
+                self.no_args(args, name, span);
+                parse_result(Ty::Float)
+            }
+            (Ty::Text, "iter") => {
+                self.no_args(args, name, span);
+                Ty::Iterator(Box::new(Ty::Char))
+            }
+            // ----- Range additions -----
+            (Ty::Range, "isEmpty") => {
+                self.no_args(args, name, span);
+                Ty::Bool
+            }
+            (Ty::Range, "values") => {
+                self.no_args(args, name, span);
+                Ty::list(Ty::Int)
+            }
+            (Ty::Range, "iter") => {
+                self.no_args(args, name, span);
+                Ty::Iterator(Box::new(Ty::Int))
+            }
+            (Ty::Range, "first") | (Ty::Range, "last") => {
+                self.no_args(args, name, span);
+                Ty::option(Ty::Int)
+            }
+            // ----- List additions -----
+            (Ty::List(element), "iter") | (Ty::Array(element, _), "iter") => {
+                self.no_args(args, name, span);
+                Ty::Iterator(element.clone())
+            }
+            (Ty::List(element), "sum") | (Ty::List(element), "product") => {
+                self.no_args(args, name, span);
+                if **element != Ty::Int && **element != Ty::Unknown {
+                    self.error(
+                        "T030",
+                        format!("`{name}` needs Int elements, found `{element}`"),
+                        span,
+                    );
+                }
+                Ty::Int
+            }
+            (Ty::List(element), "min") | (Ty::List(element), "max") => {
+                self.no_args(args, name, span);
+                if **element != Ty::Unknown && !element.is_ordered() {
+                    self.error(
+                        "T030",
+                        format!("`{name}` needs ordered elements, found `{element}`"),
+                        span,
+                    );
+                }
+                Ty::option((**element).clone())
+            }
+            (Ty::List(element), "minBy") | (Ty::List(element), "maxBy") => {
+                let key = self.check_one_callback(
+                    &format!("List.{name}"),
+                    args,
+                    &(**element).clone(),
+                    &Ty::Unknown,
+                    span,
+                );
+                if key != Ty::Unknown && !key.is_ordered() {
+                    self.error(
+                        "T030",
+                        format!("`{name}` key must be ordered, found `{key}`"),
+                        span,
+                    );
+                }
+                Ty::option((**element).clone())
+            }
+            (Ty::List(element), "partition") => {
+                self.check_one_callback(
+                    "List.partition",
+                    args,
+                    &(**element).clone(),
+                    &Ty::Bool,
+                    span,
+                );
+                Ty::Tuple(vec![
+                    Ty::list((**element).clone()),
+                    Ty::list((**element).clone()),
+                ])
+            }
+            (Ty::List(element), "groupBy") => {
+                let key = self.check_one_callback(
+                    "List.groupBy",
+                    args,
+                    &(**element).clone(),
+                    &Ty::Unknown,
+                    span,
+                );
+                Ty::Map(Box::new(key), Box::new(Ty::list((**element).clone())))
+            }
+            (Ty::List(element), "distinct") => {
+                self.no_args(args, name, span);
+                Ty::list((**element).clone())
+            }
+            (Ty::List(element), "zip") => {
+                self.require_arity("List.zip", args, 1, span);
+                let other = self.check_list_argument("List.zip", args, 0);
+                Ty::list(Ty::Tuple(vec![(**element).clone(), other]))
+            }
+            (Ty::List(element), "enumerate") => {
+                self.no_args(args, name, span);
+                Ty::list(Ty::Tuple(vec![Ty::Int, (**element).clone()]))
+            }
+            (Ty::List(element), "windowed") => {
+                self.one_arg(args, &Ty::Int, name, span);
+                Ty::list(Ty::list((**element).clone()))
+            }
+            (Ty::List(element), "sortedDescending") => {
+                self.no_args(args, name, span);
+                if **element != Ty::Unknown && !element.is_ordered() {
+                    self.error(
+                        "T030",
+                        format!("`sortedDescending` needs ordered elements, found `{element}`"),
+                        span,
+                    );
+                }
+                Ty::list((**element).clone())
+            }
+            (Ty::List(element), "sortDescending") => {
+                self.no_args(args, name, span);
+                if **element != Ty::Unknown && !element.is_ordered() {
+                    self.error(
+                        "T030",
+                        format!("`sortDescending` needs ordered elements, found `{element}`"),
+                        span,
+                    );
+                }
+                is_mut = true;
+                Ty::Unit
+            }
+            (Ty::List(element), "binarySearch") => {
+                self.one_arg(args, element, name, span);
+                if **element != Ty::Unknown && !element.is_ordered() {
+                    self.error(
+                        "T030",
+                        format!("`binarySearch` needs ordered elements, found `{element}`"),
+                        span,
+                    );
+                }
+                Ty::option(Ty::Int)
+            }
+            (Ty::List(element), "intersperse") => {
+                self.one_arg(args, element, name, span);
+                Ty::list((**element).clone())
+            }
+            (Ty::List(element), "flatten") => {
+                self.no_args(args, name, span);
+                match &**element {
+                    Ty::List(inner) | Ty::Array(inner, _) => Ty::list((**inner).clone()),
+                    Ty::Unknown => Ty::list(Ty::Unknown),
+                    other => {
+                        self.error(
+                            "T030",
+                            format!("`List.flatten` needs List elements, found `{other}`"),
+                            span,
+                        );
+                        Ty::list(Ty::Unknown)
+                    }
+                }
+            }
+            // ----- Map additions -----
+            (Ty::Map(key, value), "iter") => {
+                self.no_args(args, name, span);
+                Ty::Iterator(Box::new(Ty::Tuple(vec![
+                    (**key).clone(),
+                    (**value).clone(),
+                ])))
+            }
+            (Ty::Map(key, value), "filter") => {
+                self.check_one_callback("Map.filter", args, &(**value).clone(), &Ty::Bool, span);
+                Ty::Map(key.clone(), value.clone())
+            }
+            (Ty::Map(key, value), "mapKeys") => {
+                let mapped = self.check_one_callback(
+                    "Map.mapKeys",
+                    args,
+                    &(**key).clone(),
+                    &Ty::Unknown,
+                    span,
+                );
+                Ty::Map(Box::new(mapped), value.clone())
+            }
+            (Ty::Map(key, value), "invert") => {
+                self.no_args(args, name, span);
+                Ty::Map(value.clone(), key.clone())
+            }
+            (Ty::Map(key, value), "getOrInsert") => {
+                self.two_args(args, key, value, name, span);
+                is_mut = true;
+                consumes = true;
+                (**value).clone()
+            }
+            // ----- Set additions -----
+            (Ty::Set(element), "iter") => {
+                self.no_args(args, name, span);
+                Ty::Iterator(element.clone())
+            }
+            (Ty::Set(element), "toList") => {
+                self.no_args(args, name, span);
+                Ty::list((**element).clone())
+            }
+            (Ty::Set(element), "first") => {
+                self.no_args(args, name, span);
+                Ty::option((**element).clone())
+            }
+            (Ty::Set(element), "map") => {
+                let mapped = self.check_one_callback(
+                    "Set.map",
+                    args,
+                    &(**element).clone(),
+                    &Ty::Unknown,
+                    span,
+                );
+                Ty::set(mapped)
+            }
+            (Ty::Set(element), "filter") => {
+                self.check_one_callback("Set.filter", args, &(**element).clone(), &Ty::Bool, span);
+                Ty::set((**element).clone())
+            }
+            (Ty::Set(element), "fold") => {
+                self.require_arity("Set.fold", args, 2, span);
+                let initial_ty = match args.first() {
+                    Some(arg) => self.check_expr(&arg.value, None),
+                    None => Ty::Unknown,
+                };
+                let callback_ret = match args.get(1) {
+                    Some(arg) => self.check_callback(
+                        "Set.fold",
+                        arg,
+                        &[initial_ty.clone(), (**element).clone()],
+                        &initial_ty,
+                    ),
+                    None => Ty::Unknown,
+                };
+                consumes = true;
+                if initial_ty == Ty::Unknown {
+                    callback_ret
+                } else {
+                    initial_ty
+                }
+            }
+            (Ty::Set(element), "any") | (Ty::Set(element), "all") => {
+                self.check_one_callback(
+                    &format!("Set.{name}"),
+                    args,
+                    &(**element).clone(),
+                    &Ty::Bool,
+                    span,
+                );
+                Ty::Bool
+            }
+            (Ty::Set(element), "count") => {
+                self.check_one_callback("Set.count", args, &(**element).clone(), &Ty::Bool, span);
+                Ty::Int
+            }
+            (Ty::Set(element), "isDisjointFrom") => {
+                let other = Ty::set((**element).clone());
+                self.one_arg(args, &other, name, span);
+                Ty::Bool
+            }
+            // ----- Queue / Stack / Deque additions -----
+            (Ty::Queue(element), "iter")
+            | (Ty::Stack(element), "iter")
+            | (Ty::Deque(element), "iter") => {
+                self.no_args(args, name, span);
+                Ty::Iterator(element.clone())
+            }
+            (Ty::Queue(element), "toList")
+            | (Ty::Stack(element), "toList")
+            | (Ty::Deque(element), "toList") => {
+                self.no_args(args, name, span);
+                Ty::list((**element).clone())
+            }
+            // ----- TextBuilder additions -----
+            (Ty::TextBuilder, "appendInt") => {
+                self.one_arg(args, &Ty::Int, name, span);
+                is_mut = true;
+                consumes = true;
+                Ty::Unit
+            }
+            (Ty::TextBuilder, "appendFloat") => {
+                self.one_arg(args, &Ty::Float, name, span);
+                is_mut = true;
+                consumes = true;
+                Ty::Unit
+            }
+            (Ty::TextBuilder, "appendBool") => {
+                self.one_arg(args, &Ty::Bool, name, span);
+                is_mut = true;
+                consumes = true;
+                Ty::Unit
+            }
+            // ----- Lazy Iterator<T> -----
+            (Ty::Iterator(inner), "next") | (Ty::Iterator(inner), "peek") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                Ty::option((**inner).clone())
+            }
+            (Ty::Iterator(inner), "map") => {
+                let mapped = self.check_one_callback(
+                    "Iterator.map",
+                    args,
+                    &(**inner).clone(),
+                    &Ty::Unknown,
+                    span,
+                );
+                Ty::Iterator(Box::new(mapped))
+            }
+            (Ty::Iterator(inner), "filter") => {
+                self.check_one_callback(
+                    "Iterator.filter",
+                    args,
+                    &(**inner).clone(),
+                    &Ty::Bool,
+                    span,
+                );
+                Ty::Iterator(inner.clone())
+            }
+            (Ty::Iterator(inner), "take") | (Ty::Iterator(inner), "skip") => {
+                self.one_arg(args, &Ty::Int, name, span);
+                Ty::Iterator(inner.clone())
+            }
+            (Ty::Iterator(inner), "takeWhile") | (Ty::Iterator(inner), "dropWhile") => {
+                self.check_one_callback(
+                    &format!("Iterator.{name}"),
+                    args,
+                    &(**inner).clone(),
+                    &Ty::Bool,
+                    span,
+                );
+                Ty::Iterator(inner.clone())
+            }
+            (Ty::Iterator(inner), "enumerate") => {
+                self.no_args(args, name, span);
+                Ty::Iterator(Box::new(Ty::Tuple(vec![Ty::Int, (**inner).clone()])))
+            }
+            (Ty::Iterator(inner), "chain") => {
+                let other = Ty::Iterator(inner.clone());
+                self.one_arg(args, &other, name, span);
+                other
+            }
+            (Ty::Iterator(inner), "zip") => {
+                self.require_arity("Iterator.zip", args, 1, span);
+                let other = match args.first() {
+                    Some(arg) => match self.check_expr(&arg.value, None) {
+                        Ty::Iterator(other) => *other,
+                        Ty::Unknown => Ty::Unknown,
+                        other => {
+                            self.error(
+                                "T030",
+                                format!("`Iterator.zip` needs an Iterator, found `{other}`"),
+                                arg.value.span,
+                            );
+                            Ty::Unknown
+                        }
+                    },
+                    None => Ty::Unknown,
+                };
+                Ty::Iterator(Box::new(Ty::Tuple(vec![(**inner).clone(), other])))
+            }
+            (Ty::Iterator(inner), "flatMap") => {
+                let mapped = self.check_one_callback(
+                    "Iterator.flatMap",
+                    args,
+                    &(**inner).clone(),
+                    &Ty::Unknown,
+                    span,
+                );
+                let item = match mapped {
+                    Ty::List(item) | Ty::Array(item, _) => *item,
+                    Ty::Unknown => Ty::Unknown,
+                    other => {
+                        self.error(
+                            "T030",
+                            format!(
+                                "`Iterator.flatMap` function must return List, found `{other}`"
+                            ),
+                            span,
+                        );
+                        Ty::Unknown
+                    }
+                };
+                Ty::Iterator(Box::new(item))
+            }
+            (Ty::Iterator(inner), "collect") | (Ty::Iterator(inner), "toList") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                Ty::list((**inner).clone())
+            }
+            (Ty::Iterator(_), "count") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                Ty::Int
+            }
+            (Ty::Iterator(inner), "forEach") => {
+                self.check_one_callback(
+                    "Iterator.forEach",
+                    args,
+                    &(**inner).clone(),
+                    &Ty::Unit,
+                    span,
+                );
+                is_mut = true;
+                Ty::Unit
+            }
+            (Ty::Iterator(inner), "fold") => {
+                self.require_arity("Iterator.fold", args, 2, span);
+                let initial_ty = match args.first() {
+                    Some(arg) => self.check_expr(&arg.value, None),
+                    None => Ty::Unknown,
+                };
+                let callback_ret = match args.get(1) {
+                    Some(arg) => self.check_callback(
+                        "Iterator.fold",
+                        arg,
+                        &[initial_ty.clone(), (**inner).clone()],
+                        &initial_ty,
+                    ),
+                    None => Ty::Unknown,
+                };
+                is_mut = true;
+                if initial_ty == Ty::Unknown {
+                    callback_ret
+                } else {
+                    initial_ty
+                }
+            }
+            (Ty::Iterator(inner), "reduce") => {
+                self.require_arity("Iterator.reduce", args, 1, span);
+                if let Some(arg) = args.first() {
+                    self.check_callback(
+                        "Iterator.reduce",
+                        arg,
+                        &[(**inner).clone(), (**inner).clone()],
+                        &(**inner).clone(),
+                    );
+                }
+                is_mut = true;
+                Ty::option((**inner).clone())
+            }
+            (Ty::Iterator(inner), "any") | (Ty::Iterator(inner), "all") => {
+                self.check_one_callback(
+                    &format!("Iterator.{name}"),
+                    args,
+                    &(**inner).clone(),
+                    &Ty::Bool,
+                    span,
+                );
+                is_mut = true;
+                Ty::Bool
+            }
+            (Ty::Iterator(inner), "find") => {
+                self.check_one_callback("Iterator.find", args, &(**inner).clone(), &Ty::Bool, span);
+                is_mut = true;
+                Ty::option((**inner).clone())
+            }
+            (Ty::Iterator(inner), "first") | (Ty::Iterator(inner), "last") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                Ty::option((**inner).clone())
+            }
+            (Ty::Iterator(inner), "toSet") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                Ty::set((**inner).clone())
+            }
+            (Ty::Iterator(inner), "toQueue") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                Ty::queue((**inner).clone())
+            }
+            (Ty::Iterator(inner), "toStack") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                Ty::stack((**inner).clone())
+            }
+            (Ty::Iterator(inner), "toDeque") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                Ty::deque((**inner).clone())
+            }
+            (Ty::Iterator(_), "join") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                is_mut = true;
+                Ty::Text
+            }
+            (Ty::Iterator(inner), "sum") | (Ty::Iterator(inner), "product") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                if **inner != Ty::Int && **inner != Ty::Unknown {
+                    self.error(
+                        "T030",
+                        format!("`Iterator.{name}` needs Int elements, found `{inner}`"),
+                        span,
+                    );
+                }
+                Ty::Int
+            }
+            (Ty::Iterator(inner), "min") | (Ty::Iterator(inner), "max") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                if **inner != Ty::Unknown && !inner.is_ordered() {
+                    self.error(
+                        "T030",
+                        format!("`Iterator.{name}` needs ordered elements, found `{inner}`"),
+                        span,
+                    );
+                }
+                Ty::option((**inner).clone())
+            }
+            // ----- Regex -----
+            (Ty::Regex, "pattern") => {
+                self.no_args(args, name, span);
+                Ty::Text
+            }
+            (Ty::Regex, "groupCount") => {
+                self.no_args(args, name, span);
+                Ty::Int
+            }
+            (Ty::Regex, "isMatch") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::Bool
+            }
+            (Ty::Regex, "find") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::option(Ty::Text)
+            }
+            (Ty::Regex, "findIndex") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::option(Ty::Int)
+            }
+            (Ty::Regex, "findAll") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::list(Ty::Text)
+            }
+            (Ty::Regex, "replace") => {
+                self.two_args(args, &Ty::Text, &Ty::Text, name, span);
+                Ty::Text
+            }
+            (Ty::Regex, "split") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::list(Ty::Text)
+            }
+            // ----- File -----
+            (Ty::File, "readLine") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                io_result(Ty::option(Ty::Text))
+            }
+            (Ty::File, "readAll") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                io_result(Ty::Text)
+            }
+            (Ty::File, "readBytes") => {
+                self.one_arg(args, &Ty::Int, name, span);
+                is_mut = true;
+                io_result(Ty::list(Ty::Int))
+            }
+            (Ty::File, "write") | (Ty::File, "writeLine") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                is_mut = true;
+                io_result(Ty::Unit)
+            }
+            (Ty::File, "writeBytes") => {
+                self.check_int_list_argument("File.writeBytes", args, 0);
+                self.require_arity("File.writeBytes", args, 1, span);
+                is_mut = true;
+                io_result(Ty::Unit)
+            }
+            (Ty::File, "flush") | (Ty::File, "close") => {
+                self.no_args(args, name, span);
+                is_mut = true;
+                io_result(Ty::Unit)
+            }
+            (Ty::File, "isClosed") => {
+                self.no_args(args, name, span);
+                Ty::Bool
+            }
+            // ----- ArgParser -----
+            (Ty::ArgParser, "flag") | (Ty::ArgParser, "option") => {
+                self.check_typed_args(
+                    &format!("ArgParser.{name}"),
+                    args,
+                    &[Ty::Text, Ty::Text, Ty::Text],
+                    span,
+                );
+                is_mut = true;
+                Ty::Unit
+            }
+            (Ty::ArgParser, "positional") => {
+                self.check_typed_args(
+                    "ArgParser.positional",
+                    args,
+                    &[Ty::Text, Ty::Text, Ty::Bool],
+                    span,
+                );
+                is_mut = true;
+                Ty::Unit
+            }
+            (Ty::ArgParser, "command") => {
+                self.check_typed_args(
+                    "ArgParser.command",
+                    args,
+                    &[Ty::Text, Ty::Text, Ty::ArgParser],
+                    span,
+                );
+                is_mut = true;
+                Ty::Unit
+            }
+            (Ty::ArgParser, "help") => {
+                self.no_args(args, name, span);
+                Ty::Text
+            }
+            (Ty::ArgParser, "parse") => {
+                self.check_text_list_argument("ArgParser.parse", args, 0);
+                self.require_arity("ArgParser.parse", args, 1, span);
+                parse_result(Ty::ParsedArgs)
+            }
+            // ----- ParsedArgs -----
+            (Ty::ParsedArgs, "flag") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::Bool
+            }
+            (Ty::ParsedArgs, "option") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::option(Ty::Text)
+            }
+            (Ty::ParsedArgs, "optionOr") => {
+                self.two_args(args, &Ty::Text, &Ty::Text, name, span);
+                Ty::Text
+            }
+            (Ty::ParsedArgs, "optionAll") => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::list(Ty::Text)
+            }
+            (Ty::ParsedArgs, "positional") => {
+                self.one_arg(args, &Ty::Int, name, span);
+                Ty::option(Ty::Text)
+            }
+            (Ty::ParsedArgs, "positionals") => {
+                self.no_args(args, name, span);
+                Ty::list(Ty::Text)
+            }
+            (Ty::ParsedArgs, "command") => {
+                self.no_args(args, name, span);
+                Ty::option(Ty::Text)
+            }
+            (Ty::ParsedArgs, "commandArgs") => {
+                self.no_args(args, name, span);
+                Ty::option(Ty::ParsedArgs)
+            }
+            (Ty::ParsedArgs, "help") => {
+                self.no_args(args, name, span);
+                Ty::Bool
+            }
+            // ----- ProcessOutput -----
+            (Ty::ProcessOutput, "exitCode") => {
+                self.no_args(args, name, span);
+                Ty::Int
+            }
+            (Ty::ProcessOutput, "success") => {
+                self.no_args(args, name, span);
+                Ty::Bool
+            }
+            (Ty::ProcessOutput, "stdout") | (Ty::ProcessOutput, "stderr") => {
+                self.no_args(args, name, span);
+                Ty::Text
+            }
+            // ----- Fs capability -----
+            (Ty::Capability(cap), "readBytes") if cap == "Fs" => {
+                self.require_impure("fs.readBytes", span);
+                self.one_arg(args, &Ty::Text, name, span);
+                io_result(Ty::list(Ty::Int))
+            }
+            (Ty::Capability(cap), "writeBytes") if cap == "Fs" => {
+                self.require_impure("fs.writeBytes", span);
+                self.require_arity("fs.writeBytes", args, 2, span);
+                if let Some(arg) = args.first() {
+                    let ty = self.check_expr(&arg.value, Some(&Ty::Text));
+                    self.expect(&ty, &Ty::Text, arg.value.span);
+                }
+                self.check_int_list_argument("fs.writeBytes", args, 1);
+                io_result(Ty::Unit)
+            }
+            (Ty::Capability(cap), "appendText") if cap == "Fs" => {
+                self.require_impure("fs.appendText", span);
+                self.check_typed_args("fs.appendText", args, &[Ty::Text, Ty::Text], span);
+                io_result(Ty::Unit)
+            }
+            (Ty::Capability(cap), "copy") | (Ty::Capability(cap), "rename") if cap == "Fs" => {
+                self.require_impure(&format!("fs.{name}"), span);
+                self.check_typed_args(&format!("fs.{name}"), args, &[Ty::Text, Ty::Text], span);
+                io_result(Ty::Unit)
+            }
+            (Ty::Capability(cap), "removeFile")
+            | (Ty::Capability(cap), "removeDir")
+            | (Ty::Capability(cap), "removeDirAll")
+            | (Ty::Capability(cap), "createDir")
+            | (Ty::Capability(cap), "createDirAll")
+                if cap == "Fs" =>
+            {
+                self.require_impure(&format!("fs.{name}"), span);
+                self.one_arg(args, &Ty::Text, name, span);
+                io_result(Ty::Unit)
+            }
+            (Ty::Capability(cap), "listDir") | (Ty::Capability(cap), "walk") if cap == "Fs" => {
+                self.require_impure(&format!("fs.{name}"), span);
+                self.one_arg(args, &Ty::Text, name, span);
+                io_result(Ty::list(Ty::Text))
+            }
+            (Ty::Capability(cap), "isFile") | (Ty::Capability(cap), "isDir") if cap == "Fs" => {
+                self.require_impure(&format!("fs.{name}"), span);
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::Bool
+            }
+            (Ty::Capability(cap), "isReadOnly") if cap == "Fs" => {
+                self.require_impure("fs.isReadOnly", span);
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::Bool
+            }
+            (Ty::Capability(cap), "size") | (Ty::Capability(cap), "modifiedMillis")
+                if cap == "Fs" =>
+            {
+                self.require_impure(&format!("fs.{name}"), span);
+                self.one_arg(args, &Ty::Text, name, span);
+                io_result(Ty::Int)
+            }
+            (Ty::Capability(cap), "setReadOnly") if cap == "Fs" => {
+                self.require_impure("fs.setReadOnly", span);
+                self.check_typed_args("fs.setReadOnly", args, &[Ty::Text, Ty::Bool], span);
+                io_result(Ty::Unit)
+            }
+            (Ty::Capability(cap), "openRead")
+            | (Ty::Capability(cap), "openWrite")
+            | (Ty::Capability(cap), "openAppend")
+                if cap == "Fs" =>
+            {
+                self.require_impure(&format!("fs.{name}"), span);
+                self.one_arg(args, &Ty::Text, name, span);
+                io_result(Ty::File)
+            }
+            // ----- Args capability -----
+            (Ty::Capability(cap), "all") if cap == "Args" => {
+                self.no_args(args, name, span);
+                Ty::list(Ty::Text)
+            }
+            (Ty::Capability(cap), "isEmpty") if cap == "Args" => {
+                self.no_args(args, name, span);
+                Ty::Bool
+            }
+            (Ty::Capability(cap), "contains") if cap == "Args" => {
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::Bool
+            }
+            (Ty::Capability(cap), "first") if cap == "Args" => {
+                self.no_args(args, name, span);
+                Ty::option(Ty::Text)
+            }
+            // ----- Clock capability -----
+            (Ty::Capability(cap), "nowSeconds") if cap == "Clock" => {
+                self.require_impure("clock.nowSeconds", span);
+                self.no_args(args, name, span);
+                Ty::Int
+            }
+            (Ty::Capability(cap), "monotonicMillis") if cap == "Clock" => {
+                self.require_impure("clock.monotonicMillis", span);
+                self.no_args(args, name, span);
+                Ty::Int
+            }
+            (Ty::Capability(cap), "sleep") if cap == "Clock" => {
+                self.require_impure("clock.sleep", span);
+                self.one_arg(args, &Ty::Int, name, span);
+                Ty::Unit
+            }
+            // ----- Env capability -----
+            (Ty::Capability(cap), "get") if cap == "Env" => {
+                self.require_impure("env.get", span);
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::option(Ty::Text)
+            }
+            (Ty::Capability(cap), "getOrElse") if cap == "Env" => {
+                self.require_impure("env.getOrElse", span);
+                self.two_args(args, &Ty::Text, &Ty::Text, name, span);
+                Ty::Text
+            }
+            (Ty::Capability(cap), "contains") if cap == "Env" => {
+                self.require_impure("env.contains", span);
+                self.one_arg(args, &Ty::Text, name, span);
+                Ty::Bool
+            }
+            (Ty::Capability(cap), "entries") if cap == "Env" => {
+                self.require_impure("env.entries", span);
+                self.no_args(args, name, span);
+                Ty::list(Ty::Tuple(vec![Ty::Text, Ty::Text]))
+            }
+            // ----- Process capability -----
+            (Ty::Capability(cap), "run") if cap == "Process" => {
+                self.require_impure("process.run", span);
+                self.require_arity("process.run", args, 2, span);
+                if let Some(arg) = args.first() {
+                    let ty = self.check_expr(&arg.value, Some(&Ty::Text));
+                    self.expect(&ty, &Ty::Text, arg.value.span);
+                }
+                self.check_text_list_argument("process.run", args, 1);
+                io_result(Ty::ProcessOutput)
+            }
+            (Ty::Capability(cap), "exit") if cap == "Process" => {
+                self.require_impure("process.exit", span);
+                self.one_arg(args, &Ty::Int, name, span);
+                Ty::Never
+            }
+            (Ty::Capability(cap), "id") if cap == "Process" => {
+                self.require_impure("process.id", span);
+                self.no_args(args, name, span);
+                Ty::Int
+            }
+            // ----- System capability -----
+            (Ty::Capability(cap), "osName")
+            | (Ty::Capability(cap), "arch")
+            | (Ty::Capability(cap), "family")
+            | (Ty::Capability(cap), "pathSeparator")
+            | (Ty::Capability(cap), "lineSeparator")
+            | (Ty::Capability(cap), "tempDir")
+                if cap == "System" =>
+            {
+                if name == "tempDir" {
+                    self.require_impure("system.tempDir", span);
+                }
+                self.no_args(args, name, span);
+                Ty::Text
+            }
+            (Ty::Capability(cap), "executablePath") if cap == "System" => {
+                self.require_impure("system.executablePath", span);
+                self.no_args(args, name, span);
+                Ty::option(Ty::Text)
+            }
+            (Ty::Capability(cap), "currentDir") if cap == "System" => {
+                self.require_impure("system.currentDir", span);
+                self.no_args(args, name, span);
+                io_result(Ty::Text)
+            }
+            _ => return None,
+        };
+        Some((result, is_mut, consumes))
+    }
+
+    /// Check calls into the pure namespaces added by the expanded standard
+    /// library: `std.core`, `std.collections`, `std.data`, `std.fs`, `std.time`,
+    /// `std.sys` and `std.cli`.
+    fn check_namespace_builtin(
+        &mut self,
+        namespace: &str,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> Option<Ty> {
+        if let Some(ty) = self.check_ext_namespace(namespace, name, args, span) {
+            return Some(ty);
+        }
+        let label = format!("std.{namespace}.{name}");
+        let parse_result =
+            |inner: Ty| Ty::result(inner, BTreeSet::from(["ParseError".to_string()]));
+        let result: Ty = match namespace {
+            "core" => match name {
+                "toText" | "typeName" => {
+                    self.require_arity(&label, args, 1, span);
+                    for arg in args {
+                        self.check_expr(&arg.value, None);
+                    }
+                    Ty::Text
+                }
+                "identity" => {
+                    self.require_arity(&label, args, 1, span);
+                    let mut ty = Ty::Unknown;
+                    for (index, arg) in args.iter().enumerate() {
+                        let checked = self.check_expr(&arg.value, None);
+                        if index == 0 {
+                            ty = checked;
+                        }
+                    }
+                    ty
+                }
+                "compare" => {
+                    self.require_arity(&label, args, 2, span);
+                    for arg in args {
+                        self.check_expr(&arg.value, None);
+                    }
+                    Ty::Int
+                }
+                _ => return None,
+            },
+            "collections" => match name {
+                "zip" => {
+                    self.require_arity(&label, args, 2, span);
+                    let first = self.check_list_argument(&label, args, 0);
+                    let second = self.check_list_argument(&label, args, 1);
+                    for arg in args.iter().skip(2) {
+                        self.check_expr(&arg.value, None);
+                    }
+                    Ty::list(Ty::Tuple(vec![first, second]))
+                }
+                "enumerate" => {
+                    self.require_arity(&label, args, 1, span);
+                    let element = self.check_list_argument(&label, args, 0);
+                    for arg in args.iter().skip(1) {
+                        self.check_expr(&arg.value, None);
+                    }
+                    Ty::list(Ty::Tuple(vec![Ty::Int, element]))
+                }
+                "flatten" => {
+                    self.require_arity(&label, args, 1, span);
+                    let element = self.check_list_argument(&label, args, 0);
+                    for arg in args.iter().skip(1) {
+                        self.check_expr(&arg.value, None);
+                    }
+                    match element {
+                        Ty::List(inner) | Ty::Array(inner, _) => Ty::list((*inner).clone()),
+                        Ty::Unknown => Ty::list(Ty::Unknown),
+                        other => {
+                            self.error(
+                                "T030",
+                                format!(
+                                    "`{label}` needs a list of lists, found elements `{other}`"
+                                ),
+                                span,
+                            );
+                            Ty::list(Ty::Unknown)
+                        }
+                    }
+                }
+                "unique" | "reverse" => {
+                    self.require_arity(&label, args, 1, span);
+                    let element = self.check_list_argument(&label, args, 0);
+                    for arg in args.iter().skip(1) {
+                        self.check_expr(&arg.value, None);
+                    }
+                    Ty::list(element)
+                }
+                "groupBy" => {
+                    self.require_arity(&label, args, 2, span);
+                    let element = self.check_list_argument(&label, args, 0);
+                    let key = match args.get(1) {
+                        Some(arg) => {
+                            self.check_callback(&label, arg, &[element.clone()], &Ty::Unknown)
+                        }
+                        None => Ty::Unknown,
+                    };
+                    for arg in args.iter().skip(2) {
+                        self.check_expr(&arg.value, None);
+                    }
+                    Ty::Map(Box::new(key), Box::new(Ty::list(element)))
+                }
+                "partition" => {
+                    self.require_arity(&label, args, 2, span);
+                    let element = self.check_list_argument(&label, args, 0);
+                    if let Some(arg) = args.get(1) {
+                        self.check_callback(&label, arg, &[element.clone()], &Ty::Bool);
+                    }
+                    for arg in args.iter().skip(2) {
+                        self.check_expr(&arg.value, None);
+                    }
+                    Ty::Tuple(vec![Ty::list(element.clone()), Ty::list(element)])
+                }
+                "binarySearch" => {
+                    self.require_arity(&label, args, 2, span);
+                    let element = self.check_list_argument(&label, args, 0);
+                    if let Some(arg) = args.get(1) {
+                        let ty = self.check_expr(&arg.value, Some(&element));
+                        self.expect(&ty, &element, arg.value.span);
+                    }
+                    for arg in args.iter().skip(2) {
+                        self.check_expr(&arg.value, None);
+                    }
+                    if element != Ty::Unknown && !element.is_ordered() {
+                        self.error(
+                            "T030",
+                            format!("`{label}` needs ordered elements, found `{element}`"),
+                            span,
+                        );
+                    }
+                    Ty::option(Ty::Int)
+                }
+                "sort" => {
+                    self.require_arity(&label, args, 1, span);
+                    let element = self.check_list_argument(&label, args, 0);
+                    for arg in args.iter().skip(1) {
+                        self.check_expr(&arg.value, None);
+                    }
+                    if element != Ty::Unknown && !element.is_ordered() {
+                        self.error(
+                            "T030",
+                            format!("`{label}` needs ordered elements, found `{element}`"),
+                            span,
+                        );
+                    }
+                    Ty::list(element)
+                }
+                "sortBy" => {
+                    self.require_arity(&label, args, 2, span);
+                    let element = self.check_list_argument(&label, args, 0);
+                    let key = match args.get(1) {
+                        Some(arg) => {
+                            self.check_callback(&label, arg, &[element.clone()], &Ty::Unknown)
+                        }
+                        None => Ty::Unknown,
+                    };
+                    for arg in args.iter().skip(2) {
+                        self.check_expr(&arg.value, None);
+                    }
+                    if key != Ty::Unknown && !key.is_ordered() {
+                        self.error(
+                            "T030",
+                            format!("`{label}` key must be ordered, found `{key}`"),
+                            span,
+                        );
+                    }
+                    Ty::list(element)
+                }
+                "intersperse" => {
+                    self.require_arity(&label, args, 2, span);
+                    let element = self.check_list_argument(&label, args, 0);
+                    if let Some(arg) = args.get(1) {
+                        let ty = self.check_expr(&arg.value, Some(&element));
+                        self.expect(&ty, &element, arg.value.span);
+                    }
+                    for arg in args.iter().skip(2) {
+                        self.check_expr(&arg.value, None);
+                    }
+                    Ty::list(element)
+                }
+                _ => return None,
+            },
+            "data" => match name {
+                "parseCsv" | "parseToml" | "parseXml" => {
+                    self.check_typed_args(&label, args, &[Ty::Text], span);
+                    let inner = if name == "parseCsv" {
+                        Ty::list(Ty::list(Ty::Text))
+                    } else {
+                        Ty::Json
+                    };
+                    parse_result(inner)
+                }
+                "parseCsvWith" => {
+                    self.check_typed_args(&label, args, &[Ty::Text, Ty::Text], span);
+                    parse_result(Ty::list(Ty::list(Ty::Text)))
+                }
+                "formatCsv" | "formatCsvWith" => {
+                    let count = if name == "formatCsvWith" { 2 } else { 1 };
+                    self.require_arity(&label, args, count, span);
+                    let rows = self.check_list_argument(&label, args, 0);
+                    let accepted = match &rows {
+                        Ty::Unknown => true,
+                        Ty::List(cell) | Ty::Array(cell, _) => {
+                            **cell == Ty::Text || **cell == Ty::Unknown
+                        }
+                        _ => false,
+                    };
+                    if !accepted {
+                        self.error(
+                            "T030",
+                            format!("`{label}` expects a `Text[][]` row list, found `{rows}`"),
+                            span,
+                        );
+                    }
+                    if let Some(arg) = args.get(1) {
+                        let ty = self.check_expr(&arg.value, Some(&Ty::Text));
+                        self.expect(&ty, &Ty::Text, arg.value.span);
+                    }
+                    for arg in args.iter().skip(count) {
+                        self.check_expr(&arg.value, None);
+                    }
+                    Ty::Text
+                }
+                "formatToml" => {
+                    self.require_arity(&label, args, 1, span);
+                    for arg in args {
+                        self.check_expr(&arg.value, None);
+                    }
+                    parse_result(Ty::Text)
+                }
+                "formatXml" => {
+                    self.check_typed_args(&label, args, &[Ty::Json], span);
+                    parse_result(Ty::Text)
+                }
+                _ => return None,
+            },
+            "fs" => match name {
+                "join" | "resolve" => {
+                    self.check_typed_args(&label, args, &[Ty::Text, Ty::Text], span);
+                    Ty::Text
+                }
+                "separator" => {
+                    self.check_typed_args(&label, args, &[], span);
+                    Ty::Text
+                }
+                "parent" | "fileName" | "fileStem" | "extension" => {
+                    self.check_typed_args(&label, args, &[Ty::Text], span);
+                    Ty::option(Ty::Text)
+                }
+                "isAbsolute" => {
+                    self.check_typed_args(&label, args, &[Ty::Text], span);
+                    Ty::Bool
+                }
+                "normalize" => {
+                    self.check_typed_args(&label, args, &[Ty::Text], span);
+                    Ty::Text
+                }
+                "components" => {
+                    self.check_typed_args(&label, args, &[Ty::Text], span);
+                    Ty::list(Ty::Text)
+                }
+                _ => return None,
+            },
+            "time" => match name {
+                "formatIso" | "formatDuration" | "year" | "month" | "day" | "hour" | "minute"
+                | "second" | "millisecond" | "weekday" | "dayOfYear" | "startOfDay" => {
+                    self.check_typed_args(&label, args, &[Ty::Int], span);
+                    if name == "formatIso" || name == "formatDuration" {
+                        Ty::Text
+                    } else {
+                        Ty::Int
+                    }
+                }
+                "parseIso" => {
+                    self.check_typed_args(&label, args, &[Ty::Text], span);
+                    parse_result(Ty::Int)
+                }
+                "isLeapYear" => {
+                    self.check_typed_args(&label, args, &[Ty::Int], span);
+                    Ty::Bool
+                }
+                "daysInMonth" => {
+                    self.check_typed_args(&label, args, &[Ty::Int, Ty::Int], span);
+                    Ty::Int
+                }
+                "fromParts" => {
+                    self.check_typed_args(
+                        &label,
+                        args,
+                        &[Ty::Int, Ty::Int, Ty::Int, Ty::Int, Ty::Int, Ty::Int],
+                        span,
+                    );
+                    parse_result(Ty::Int)
+                }
+                _ => return None,
+            },
+            "sys" => match name {
+                "osName" | "arch" | "family" | "pathSeparator" | "lineSeparator" => {
+                    self.check_typed_args(&label, args, &[], span);
+                    Ty::Text
+                }
+                _ => return None,
+            },
+            "cli" => match name {
+                "bold" | "dim" | "underline" | "red" | "green" | "yellow" | "blue" | "magenta"
+                | "cyan" | "white" | "gray" => {
+                    self.check_typed_args(&label, args, &[Ty::Text], span);
+                    Ty::Text
+                }
+                "colorEnabled" => {
+                    self.require_impure(&label, span);
+                    self.check_typed_args(&label, args, &[], span);
+                    Ty::Bool
+                }
+                "table" => {
+                    self.require_arity(&label, args, 2, span);
+                    self.check_text_list_argument(&label, args, 0);
+                    if let Some(arg) = args.get(1) {
+                        let ty = self.check_expr(&arg.value, None);
+                        let rows_ok = match &ty {
+                            Ty::Unknown => true,
+                            Ty::List(row) | Ty::Array(row, _) => match &**row {
+                                Ty::List(cell) | Ty::Array(cell, _) => {
+                                    **cell == Ty::Text || **cell == Ty::Unknown
+                                }
+                                Ty::Unknown => true,
+                                _ => false,
+                            },
+                            _ => false,
+                        };
+                        if !rows_ok {
+                            self.error(
+                                "T030",
+                                format!("`{label}` expects a `Text[][]` row list, found `{ty}`"),
+                                arg.value.span,
+                            );
+                        }
+                    }
+                    for arg in args.iter().skip(2) {
+                        self.check_expr(&arg.value, None);
+                    }
+                    Ty::Text
+                }
+                "progressBar" => {
+                    self.check_typed_args(
+                        &label,
+                        args,
+                        &[Ty::Text, Ty::Int, Ty::Int, Ty::Int],
+                        span,
+                    );
+                    Ty::Text
+                }
+                "spinner" => {
+                    self.check_typed_args(&label, args, &[Ty::Int, Ty::Text], span);
+                    Ty::Text
+                }
+                "clearLine" | "clearScreen" => {
+                    self.check_typed_args(&label, args, &[], span);
+                    Ty::Text
+                }
+                "cursorUp" | "cursorDown" | "cursorToColumn" => {
+                    self.check_typed_args(&label, args, &[Ty::Int], span);
+                    Ty::Text
+                }
+                "confirm" => {
+                    self.require_impure(&label, span);
+                    self.check_typed_args(&label, args, &[Ty::Text, Ty::Bool], span);
+                    Ty::Bool
+                }
+                "select" => {
+                    self.require_impure(&label, span);
+                    self.require_arity(&label, args, 2, span);
+                    if let Some(arg) = args.first() {
+                        let ty = self.check_expr(&arg.value, Some(&Ty::Text));
+                        self.expect(&ty, &Ty::Text, arg.value.span);
+                    }
+                    self.check_text_list_argument(&label, args, 1);
+                    for arg in args.iter().skip(2) {
+                        self.check_expr(&arg.value, None);
+                    }
+                    Ty::option(Ty::Int)
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
         Some(result)
     }
 
@@ -6552,6 +11860,184 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Check a callback passed to a built-in collection method. The expected
+    /// parameter types are supplied by the method; `expected_ret` may be
+    /// `Ty::Unknown` to infer the return type from the callback body.
+    fn check_callback(
+        &mut self,
+        label: &str,
+        arg: &Arg,
+        expected_params: &[Ty],
+        expected_ret: &Ty,
+    ) -> Ty {
+        let expected = Ty::Function(
+            expected_params.to_vec(),
+            Box::new(expected_ret.clone()),
+            BTreeSet::new(),
+        );
+        let f_ty = self.check_expr(&arg.value, Some(&expected));
+        let Ty::Function(params, ret, errors) = f_ty else {
+            self.error(
+                "T030",
+                format!("`{label}` needs a function, found `{f_ty}`"),
+                arg.value.span,
+            );
+            return Ty::Unknown;
+        };
+        if params.len() != expected_params.len() {
+            self.error(
+                "T031",
+                format!(
+                    "`{label}` function needs {} argument(s), found {}",
+                    expected_params.len(),
+                    params.len()
+                ),
+                arg.value.span,
+            );
+        } else {
+            for (actual, expected) in params.iter().zip(expected_params) {
+                self.expect(actual, expected, arg.value.span);
+            }
+        }
+        if !errors.is_empty() {
+            self.error(
+                "T030",
+                format!("`{label}` function cannot use `throws`"),
+                arg.value.span,
+            );
+        }
+        if *expected_ret != Ty::Unknown {
+            self.expect(&ret, expected_ret, arg.value.span);
+        }
+        *ret
+    }
+
+    /// Check a one-callback collection method and its argument count.
+    fn check_one_callback(
+        &mut self,
+        label: &str,
+        args: &[Arg],
+        param: &Ty,
+        expected_ret: &Ty,
+        span: Span,
+    ) -> Ty {
+        if args.len() != 1 {
+            self.error(
+                "T031",
+                format!("`{label}` takes one function, found {}", args.len()),
+                span,
+            );
+        }
+        match args.first() {
+            Some(arg) => self.check_callback(label, arg, &[param.clone()], expected_ret),
+            None => Ty::Unknown,
+        }
+    }
+
+    /// Check a zero-argument callback such as `Option.unwrapOrElse`.
+    fn check_nullary_callback(
+        &mut self,
+        label: &str,
+        args: &[Arg],
+        expected_ret: &Ty,
+        span: Span,
+    ) -> Ty {
+        if args.len() != 1 {
+            self.error(
+                "T031",
+                format!("`{label}` takes one function, found {}", args.len()),
+                span,
+            );
+        }
+        let Some(arg) = args.first() else {
+            return Ty::Unknown;
+        };
+        let expected = Ty::Function(Vec::new(), Box::new(expected_ret.clone()), BTreeSet::new());
+        let f_ty = self.check_expr(&arg.value, Some(&expected));
+        let Ty::Function(params, ret, errors) = f_ty else {
+            self.error(
+                "T030",
+                format!("`{label}` needs a function, found `{f_ty}`"),
+                arg.value.span,
+            );
+            return Ty::Unknown;
+        };
+        if !params.is_empty() {
+            self.error(
+                "T031",
+                format!(
+                    "`{label}` function needs no arguments, found {}",
+                    params.len()
+                ),
+                arg.value.span,
+            );
+        }
+        if !errors.is_empty() {
+            self.error(
+                "T030",
+                format!("`{label}` function cannot use `throws`"),
+                arg.value.span,
+            );
+        }
+        if *expected_ret != Ty::Unknown {
+            self.expect(&ret, expected_ret, arg.value.span);
+        }
+        *ret
+    }
+
+    /// Check a one-argument callback used by a built-in `Option` or `Result`
+    /// combinator. The parameter is inferred from `input`; `expected_ret` may
+    /// contain `Unknown` to infer the return type from the callback body.
+    fn check_core_callback(
+        &mut self,
+        label: &str,
+        args: &[Arg],
+        input: &Ty,
+        expected_ret: &Ty,
+        span: Span,
+    ) -> Ty {
+        if args.len() != 1 {
+            self.error("T031", format!("`{label}` takes one function"), span);
+        }
+        let Some(arg) = args.first() else {
+            return Ty::Unknown;
+        };
+        let expected = Ty::Function(
+            vec![input.clone()],
+            Box::new(expected_ret.clone()),
+            BTreeSet::new(),
+        );
+        let f_ty = self.check_expr(&arg.value, Some(&expected));
+        let Ty::Function(params, ret, errors) = f_ty else {
+            self.error(
+                "T030",
+                format!("`{label}` needs a function, found `{f_ty}`"),
+                arg.value.span,
+            );
+            return Ty::Unknown;
+        };
+        if params.len() != 1 {
+            self.error(
+                "T031",
+                format!(
+                    "`{label}` function needs one argument, found {}",
+                    params.len()
+                ),
+                arg.value.span,
+            );
+        } else {
+            self.expect(&params[0], input, arg.value.span);
+        }
+        if !errors.is_empty() {
+            self.error(
+                "T030",
+                format!("`{label}` function cannot use `throws`"),
+                arg.value.span,
+            );
+        }
+        *ret
+    }
+
     /// An object literal is a structural record. When the expected type is a
     /// declared record, the literal is checked against its fields and takes the
     /// declared type, which is the one conversion the proposal allows.
@@ -6564,7 +12050,13 @@ impl<'a> Checker<'a> {
         if let Some(Ty::Named(name)) = expected {
             if self.structs.contains_key(name) {
                 let path = vec![name.clone()];
-                return self.check_struct_literal(&path, fields, span);
+                return self.check_struct_literal(&path, fields, span, expected);
+            }
+        }
+        if let Some(Ty::Generic(name, _)) = expected {
+            if self.structs.contains_key(name) {
+                let path = vec![name.clone()];
+                return self.check_struct_literal(&path, fields, span, expected);
             }
         }
         if matches!(expected, Some(Ty::Json)) {
@@ -6720,7 +12212,176 @@ impl<'a> Checker<'a> {
         type_args: &[TypeExpr],
         args: &[Arg],
         span: Span,
+        expected: Option<&Ty>,
     ) -> Ty {
+        if path.len() == 1 {
+            if let Some(sig) = self.fns.get(&path[0]).cloned() {
+                if sig.generics.is_empty() {
+                    self.error(
+                        "T011",
+                        format!("`{}` does not take type arguments", path[0]),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+                if type_args.len() != sig.generics.len() {
+                    self.error(
+                        "T008",
+                        format!(
+                            "`{}` takes {} type argument(s), found {}",
+                            path[0],
+                            sig.generics.len(),
+                            type_args.len()
+                        ),
+                        span,
+                    );
+                    let resolved = vec![Ty::Unknown; sig.generics.len()];
+                    return self.check_explicit_generic_call(&sig, resolved, args, span, expected);
+                }
+                let resolved: Vec<Ty> = type_args.iter().map(|ty| self.resolve_type(ty)).collect();
+                return self.check_explicit_generic_call(&sig, resolved, args, span, expected);
+            }
+            if let Some(info) = self.structs.get(&path[0]).cloned() {
+                if !info.alias && !info.generics.is_empty() {
+                    if type_args.len() != info.generics.len() {
+                        self.error(
+                            "T008",
+                            format!(
+                                "`{}` takes {} type argument(s), found {}",
+                                path[0],
+                                info.generics.len(),
+                                type_args.len()
+                            ),
+                            span,
+                        );
+                    }
+                    let params: Vec<ParamInfo> = if !info.constructor_params.is_empty() {
+                        let chosen = info
+                            .constructor_params
+                            .iter()
+                            .find(|params| self.params_accept(params, args))
+                            .cloned()
+                            .or_else(|| info.constructor_params.first().cloned())
+                            .unwrap_or_default();
+                        chosen
+                    } else if !info.auto_params.is_empty() {
+                        info.auto_params.clone()
+                    } else {
+                        info.fields
+                            .iter()
+                            .map(|field| ParamInfo {
+                                name: field.name.clone(),
+                                ty: field.ty.clone(),
+                                mode: Mode::Value,
+                                has_default: field.has_default,
+                                variadic: false,
+                            })
+                            .collect()
+                    };
+                    let receiver = Ty::Generic(
+                        path[0].clone(),
+                        info.generics
+                            .iter()
+                            .map(|param| Ty::TypeParam(param.clone()))
+                            .collect(),
+                    );
+                    let bounds = self.resolved_type_bounds(&path[0], &info.generics);
+                    let sig = FnSig {
+                        name: path[0].clone(),
+                        params,
+                        ret: receiver,
+                        errors: BTreeSet::new(),
+                        pure: false,
+                        unsafe_fn: false,
+                        generics: info.generics.clone(),
+                        bounds,
+                    };
+                    if type_args.is_empty() {
+                        return self.check_signature_call(&sig, args, span, false, expected);
+                    }
+                    let resolved: Vec<Ty> =
+                        type_args.iter().map(|ty| self.resolve_type(ty)).collect();
+                    let result =
+                        self.check_explicit_generic_call(&sig, resolved, args, span, expected);
+                    return result;
+                } else if !info.alias && !type_args.is_empty() {
+                    self.error(
+                        "T011",
+                        format!("`{}` does not take type arguments", path[0]),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+            }
+        }
+        if path.len() == 2 && self.enums.contains_key(&path[0]) {
+            if let Some(info) = self.enums.get(&path[0]).cloned() {
+                let Some(variant) = info
+                    .variants
+                    .iter()
+                    .find(|variant| variant.name == path[1])
+                    .cloned()
+                else {
+                    self.error(
+                        "T010",
+                        format!("unknown variant `{}`", path.join(".")),
+                        span,
+                    );
+                    return Ty::Unknown;
+                };
+                if info.generics.is_empty() {
+                    self.error(
+                        "T011",
+                        format!("`{}` does not take type arguments", path[0]),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+                if type_args.len() != info.generics.len() {
+                    self.error(
+                        "T008",
+                        format!(
+                            "`{}` takes {} type argument(s), found {}",
+                            path[0],
+                            info.generics.len(),
+                            type_args.len()
+                        ),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+                let receiver = Ty::Generic(
+                    path[0].clone(),
+                    info.generics
+                        .iter()
+                        .map(|param| Ty::TypeParam(param.clone()))
+                        .collect(),
+                );
+                let bounds = self.resolved_type_bounds(&path[0], &info.generics);
+                let sig = FnSig {
+                    name: format!("{}.{}", path[0], path[1]),
+                    params: variant
+                        .fields
+                        .iter()
+                        .map(|field| ParamInfo {
+                            name: field.name.clone(),
+                            ty: field.ty.clone(),
+                            mode: Mode::Value,
+                            has_default: false,
+                            variadic: false,
+                        })
+                        .collect(),
+                    ret: receiver,
+                    errors: BTreeSet::new(),
+                    pure: false,
+                    unsafe_fn: false,
+                    generics: info.generics.clone(),
+                    bounds,
+                };
+                let resolved: Vec<Ty> = type_args.iter().map(|ty| self.resolve_type(ty)).collect();
+                return self.check_explicit_generic_call(&sig, resolved, args, span, expected);
+            }
+        }
         if path.len() == 2 && path[0] == "Json" && path[1] == "decode" {
             if type_args.len() != 1 {
                 self.error(
@@ -6746,6 +12407,92 @@ impl<'a> Checker<'a> {
             errors.insert("JsonError".into());
             return Ty::result(target, errors);
         }
+        if path.len() == 2
+            && path[1] == "new"
+            && matches!(
+                path[0].as_str(),
+                "List" | "Map" | "Set" | "Queue" | "Stack" | "Deque"
+            )
+        {
+            let expected_count = if path[0] == "Map" { 2 } else { 1 };
+            let unknown = match path[0].as_str() {
+                "List" => Ty::list(Ty::Unknown),
+                "Map" => Ty::Map(Box::new(Ty::Unknown), Box::new(Ty::Unknown)),
+                "Set" => Ty::set(Ty::Unknown),
+                "Queue" => Ty::queue(Ty::Unknown),
+                "Stack" => Ty::stack(Ty::Unknown),
+                _ => Ty::deque(Ty::Unknown),
+            };
+            if type_args.len() != expected_count {
+                self.error(
+                    "T008",
+                    format!(
+                        "`{}` takes {} type argument(s), found {}",
+                        path[0],
+                        expected_count,
+                        type_args.len()
+                    ),
+                    span,
+                );
+                return unknown;
+            }
+            if !args.is_empty() {
+                self.error(
+                    "T031",
+                    format!("`{}.new()` takes no arguments", path[0]),
+                    span,
+                );
+            }
+            let resolved: Vec<Ty> = type_args.iter().map(|ty| self.resolve_type(ty)).collect();
+            return match path[0].as_str() {
+                "List" => Ty::list(resolved[0].clone()),
+                "Map" => Ty::Map(Box::new(resolved[0].clone()), Box::new(resolved[1].clone())),
+                "Set" => Ty::set(resolved[0].clone()),
+                "Queue" => Ty::queue(resolved[0].clone()),
+                "Stack" => Ty::stack(resolved[0].clone()),
+                _ => Ty::deque(resolved[0].clone()),
+            };
+        }
+        if path.len() == 2
+            && path[1] == "of"
+            && matches!(
+                path[0].as_str(),
+                "List" | "Set" | "Queue" | "Stack" | "Deque"
+            )
+        {
+            let container = |element: Ty| match path[0].as_str() {
+                "List" => Ty::list(element),
+                "Set" => Ty::set(element),
+                "Queue" => Ty::queue(element),
+                "Stack" => Ty::stack(element),
+                _ => Ty::deque(element),
+            };
+            if type_args.len() != 1 {
+                self.error(
+                    "T008",
+                    format!(
+                        "`{}` takes one type argument, found {}",
+                        path[0],
+                        type_args.len()
+                    ),
+                    span,
+                );
+                return container(Ty::Unknown);
+            }
+            let element = self.resolve_type(&type_args[0]);
+            for arg in args {
+                let ty = self.check_expr(&arg.value, Some(&element));
+                self.expect(&ty, &element, arg.value.span);
+            }
+            return container(element);
+        }
+        if path.len() == 3 && path[0] == "std" {
+            if let Some(ty) =
+                self.check_ext_generic(&path[1], &path[2], type_args, args, span, expected)
+            {
+                return ty;
+            }
+        }
         self.error(
             "T011",
             format!("`{}` does not take type arguments", path.join(".")),
@@ -6759,8 +12506,9 @@ impl<'a> Checker<'a> {
         path: &[String],
         fields: &[(String, Expr)],
         span: Span,
+        expected: Option<&Ty>,
     ) -> Ty {
-        let mut module_resolved: Option<(String, Vec<FieldInfo>)> = None;
+        let mut module_resolved: Option<(String, Vec<FieldInfo>, Vec<String>)> = None;
         let normalized = if path.len() >= 2 {
             if let Some((index, rest)) = self.resolve_module_path(path) {
                 let module = self.modules[index].clone();
@@ -6771,7 +12519,7 @@ impl<'a> Checker<'a> {
                     }
                     let info = module.structs[&rest[0]].clone();
                     self.remember_module_type(index, &rest[0]);
-                    module_resolved = Some((rest[0].clone(), info.fields));
+                    module_resolved = Some((rest[0].clone(), info.fields, info.generics));
                     Some(rest)
                 } else if rest.len() == 2 && module.enums.contains_key(&rest[0]) {
                     if !self.module_visible(index, &rest[0]) {
@@ -6792,7 +12540,11 @@ impl<'a> Checker<'a> {
                         return Ty::Unknown;
                     };
                     self.remember_module_type(index, &rest[0]);
-                    module_resolved = Some((rest[0].clone(), variant.fields));
+                    module_resolved = Some((
+                        rest[0].clone(),
+                        variant.fields,
+                        module.enums[&rest[0]].generics.clone(),
+                    ));
                     Some(rest)
                 } else if rest.len() == 1 && module.has_type(&rest[0]) {
                     if !self.module_visible(index, &rest[0]) {
@@ -6820,8 +12572,10 @@ impl<'a> Checker<'a> {
             None
         };
         let path: &[String] = normalized.as_deref().unwrap_or(path);
-        let (type_name, type_fields) = if let Some((name, fields)) = module_resolved {
-            (name, fields)
+        let (type_name, type_fields, type_params) = if let Some((name, fields, generics)) =
+            module_resolved
+        {
+            (name, fields, generics)
         } else if path.len() == 1 {
             let name = &path[0];
             let Some(mut info) = self.structs.get(name).cloned() else {
@@ -6855,19 +12609,91 @@ impl<'a> Checker<'a> {
                     format!("`{resolved_name}` has a constructor; call `{resolved_name}(...)` instead of a struct literal"),
                     span,
                 );
-                return Ty::Named(resolved_name);
+                if info.generics.is_empty() {
+                    return Ty::Named(resolved_name);
+                }
+                return Ty::Generic(resolved_name, vec![Ty::Unknown; info.generics.len()]);
             }
-            (resolved_name, info.fields)
+            (resolved_name, info.fields, info.generics)
         } else {
             let variant = path.last().cloned().unwrap_or_default();
             let type_name = path[..path.len() - 1].join(".");
             let Some(info) = self.enum_variant(&type_name, &variant, span) else {
                 return Ty::Unknown;
             };
-            (type_name, info.fields)
+            let generics = self
+                .enums
+                .get(&type_name)
+                .map(|enum_info| enum_info.generics.clone())
+                .unwrap_or_default();
+            (type_name, info.fields, generics)
         };
+        let mut type_args: Vec<Ty> = Vec::new();
+        let mut inferred: HashMap<String, Ty> = HashMap::new();
+        let mut prechecked: HashMap<usize, Ty> = HashMap::new();
+        let mut explicit_expected = false;
+        if !type_params.is_empty() {
+            if let Some(Ty::Generic(exp_name, exp_args)) = expected {
+                if *exp_name == type_name && exp_args.len() == type_params.len() {
+                    type_args = exp_args.clone();
+                    explicit_expected = true;
+                }
+            }
+            if !explicit_expected {
+                let mut conflicts = Vec::new();
+                for (index, (name, value)) in fields.iter().enumerate() {
+                    let Some(field) = type_fields.iter().find(|f| f.name == *name) else {
+                        continue;
+                    };
+                    if !type_params_contained(&field.ty, &type_params) {
+                        continue;
+                    }
+                    let actual = self.check_expr(value, None);
+                    bind_type_params(
+                        &field.ty,
+                        &actual,
+                        &type_params,
+                        &mut inferred,
+                        &mut conflicts,
+                        value.span,
+                    );
+                    prechecked.insert(index, actual);
+                }
+                for (param, first, second, at) in &conflicts {
+                    self.error(
+                        "T030",
+                        format!(
+                            "type parameter `{param}` is inferred as both `{first}` and `{second}`"
+                        ),
+                        *at,
+                    );
+                }
+                for param in &type_params {
+                    if let std::collections::hash_map::Entry::Vacant(entry) =
+                        inferred.entry(param.clone())
+                    {
+                        self.error(
+                            "T033",
+                            format!(
+                                "cannot infer type parameter `{param}` for `{type_name}`; add a type annotation"
+                            ),
+                            span,
+                        );
+                        entry.insert(Ty::Unknown);
+                    }
+                }
+                type_args = type_params
+                    .iter()
+                    .map(|param| inferred.get(param).cloned().unwrap_or(Ty::Unknown))
+                    .collect();
+            }
+        }
+        let mut mapping = HashMap::new();
+        for (param, arg) in type_params.iter().zip(type_args.iter()) {
+            mapping.insert(param.clone(), arg.clone());
+        }
         let mut seen = HashSet::new();
-        for (name, value) in fields {
+        for (index, (name, value)) in fields.iter().enumerate() {
             if !seen.insert(name.clone()) {
                 self.error(
                     "T031",
@@ -6876,8 +12702,12 @@ impl<'a> Checker<'a> {
                 );
             }
             if let Some(field) = type_fields.iter().find(|f| f.name == *name) {
-                let ty = self.check_expr(value, Some(&field.ty));
-                self.expect(&ty, &field.ty, value.span);
+                let field_ty = substitute_type_params(&field.ty, &type_params, &mapping);
+                let ty = match prechecked.get(&index) {
+                    Some(actual) => actual.clone(),
+                    None => self.check_expr(value, Some(&field_ty)),
+                };
+                self.expect(&ty, &field_ty, value.span);
                 self.consume(value);
             } else {
                 self.error(
@@ -6899,7 +12729,12 @@ impl<'a> Checker<'a> {
                 span,
             );
         }
-        Ty::Named(type_name)
+        if type_params.is_empty() {
+            Ty::Named(type_name)
+        } else {
+            self.check_type_bounds(&type_name, &type_args, span);
+            Ty::Generic(type_name, type_args)
+        }
     }
 
     // ------------------------------------------------------------------
@@ -6949,6 +12784,11 @@ impl<'a> Checker<'a> {
             Ty::Option(_) => vec!["Some".into(), "None".into()],
             Ty::Result(_, _) => vec!["Ok".into(), "Err".into()],
             Ty::Named(name) => self
+                .enums
+                .get(name)
+                .map(|info| info.variants.iter().map(|v| v.name.clone()).collect())
+                .unwrap_or_default(),
+            Ty::Generic(name, _) => self
                 .enums
                 .get(name)
                 .map(|info| info.variants.iter().map(|v| v.name.clone()).collect())
@@ -7056,7 +12896,63 @@ fn collect_expr_assignments(expr: &Expr, out: &mut HashSet<String>) {
 }
 
 fn is_builtin_error(name: &str) -> bool {
+    if matches!(name, "MediaError" | "DbError" | "NetError") {
+        return true;
+    }
     matches!(name, "JsonError" | "IOError" | "ParseError" | "Timeout")
+}
+
+fn errors_label(errors: &BTreeSet<String>) -> String {
+    if errors.is_empty() {
+        "<none>".into()
+    } else {
+        errors.iter().cloned().collect::<Vec<_>>().join(" | ")
+    }
+}
+
+fn error_binding_type(errors: &BTreeSet<String>) -> Ty {
+    if errors.len() == 1 {
+        Ty::Named(errors.iter().next().cloned().unwrap_or_default())
+    } else if errors.is_empty() {
+        Ty::Unknown
+    } else {
+        Ty::ErrorSet(errors.clone())
+    }
+}
+
+fn contains_unknown(ty: &Ty) -> bool {
+    match ty {
+        Ty::Unknown => true,
+        Ty::Option(inner) | Ty::Iterator(inner) => contains_unknown(inner),
+        Ty::Result(inner, _) => contains_unknown(inner),
+        Ty::Generic(_, args) => args.iter().any(contains_unknown),
+        Ty::Channel(inner) | Ty::Mutex(inner) => contains_unknown(inner),
+        _ => false,
+    }
+}
+
+/// Treat `Unknown` inside `Option`/`Result` as an inference placeholder.
+fn matches_unknown(actual: &Ty, expected: &Ty) -> bool {
+    match (actual, expected) {
+        (Ty::Unknown, _) | (_, Ty::Unknown) => true,
+        (Ty::Option(left), Ty::Option(right)) => matches_unknown(left, right),
+        (Ty::Iterator(left), Ty::Iterator(right)) => matches_unknown(left, right),
+        (Ty::Result(left, left_errors), Ty::Result(right, right_errors)) => {
+            left_errors == right_errors && matches_unknown(left, right)
+        }
+        (Ty::Generic(left_name, left_args), Ty::Generic(right_name, right_args)) => {
+            left_name == right_name
+                && left_args.len() == right_args.len()
+                && left_args
+                    .iter()
+                    .zip(right_args)
+                    .all(|(l, r)| matches_unknown(l, r))
+        }
+        (Ty::Channel(left), Ty::Channel(right)) | (Ty::Mutex(left), Ty::Mutex(right)) => {
+            matches_unknown(left, right)
+        }
+        _ => false,
+    }
 }
 
 /// The text of a string literal with no interpolation, used for a record key.
@@ -7104,6 +13000,286 @@ fn effective_use_items(declaration: &UseDecl) -> Vec<UseItem> {
     }
 }
 
+fn type_params_contained(ty: &Ty, names: &[String]) -> bool {
+    match ty {
+        Ty::TypeParam(name) => names.contains(name),
+        Ty::List(inner)
+        | Ty::Set(inner)
+        | Ty::Queue(inner)
+        | Ty::Stack(inner)
+        | Ty::Deque(inner)
+        | Ty::Option(inner)
+        | Ty::Iterator(inner)
+        | Ty::Slice(inner)
+        | Ty::Array(inner, _) => type_params_contained(inner, names),
+        Ty::Map(key, value) => {
+            type_params_contained(key, names) || type_params_contained(value, names)
+        }
+        Ty::Result(inner, _) => type_params_contained(inner, names),
+        Ty::Tuple(items) => items.iter().any(|item| type_params_contained(item, names)),
+        Ty::Record(fields) => fields
+            .iter()
+            .any(|(_, field)| type_params_contained(field, names)),
+        Ty::Function(params, ret, _) => {
+            params
+                .iter()
+                .any(|param| type_params_contained(param, names))
+                || type_params_contained(ret, names)
+        }
+        Ty::Generic(_, args) => args.iter().any(|arg| type_params_contained(arg, names)),
+        Ty::Channel(inner) | Ty::Mutex(inner) => type_params_contained(inner, names),
+        _ => false,
+    }
+}
+
+fn substitute_type_params(ty: &Ty, names: &[String], mapping: &HashMap<String, Ty>) -> Ty {
+    match ty {
+        Ty::TypeParam(name) if names.contains(name) => mapping
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| Ty::TypeParam(name.clone())),
+        Ty::List(inner) => Ty::list(substitute_type_params(inner, names, mapping)),
+        Ty::Set(inner) => Ty::set(substitute_type_params(inner, names, mapping)),
+        Ty::Queue(inner) => Ty::queue(substitute_type_params(inner, names, mapping)),
+        Ty::Stack(inner) => Ty::stack(substitute_type_params(inner, names, mapping)),
+        Ty::Deque(inner) => Ty::deque(substitute_type_params(inner, names, mapping)),
+        Ty::Option(inner) => Ty::option(substitute_type_params(inner, names, mapping)),
+        Ty::Iterator(inner) => {
+            Ty::Iterator(Box::new(substitute_type_params(inner, names, mapping)))
+        }
+        Ty::Slice(inner) => Ty::Slice(Box::new(substitute_type_params(inner, names, mapping))),
+        Ty::Array(inner, length) => Ty::Array(
+            Box::new(substitute_type_params(inner, names, mapping)),
+            *length,
+        ),
+        Ty::Map(key, value) => Ty::Map(
+            Box::new(substitute_type_params(key, names, mapping)),
+            Box::new(substitute_type_params(value, names, mapping)),
+        ),
+        Ty::Result(inner, errors) => Ty::result(
+            substitute_type_params(inner, names, mapping),
+            errors.clone(),
+        ),
+        Ty::Tuple(items) => Ty::Tuple(
+            items
+                .iter()
+                .map(|item| substitute_type_params(item, names, mapping))
+                .collect(),
+        ),
+        Ty::Record(fields) => Ty::Record(
+            fields
+                .iter()
+                .map(|(name, field)| (name.clone(), substitute_type_params(field, names, mapping)))
+                .collect(),
+        ),
+        Ty::Function(params, ret, errors) => Ty::Function(
+            params
+                .iter()
+                .map(|param| substitute_type_params(param, names, mapping))
+                .collect(),
+            Box::new(substitute_type_params(ret, names, mapping)),
+            errors.clone(),
+        ),
+        Ty::Generic(name, args) => Ty::Generic(
+            name.clone(),
+            args.iter()
+                .map(|arg| substitute_type_params(arg, names, mapping))
+                .collect(),
+        ),
+        Ty::Channel(inner) => Ty::Channel(Box::new(substitute_type_params(inner, names, mapping))),
+        Ty::Mutex(inner) => Ty::Mutex(Box::new(substitute_type_params(inner, names, mapping))),
+        other => other.clone(),
+    }
+}
+
+fn relax_type_params(ty: &Ty, names: &[String]) -> Ty {
+    match ty {
+        Ty::TypeParam(name) if names.contains(name) => Ty::Unknown,
+        Ty::List(inner) => Ty::list(relax_type_params(inner, names)),
+        Ty::Set(inner) => Ty::set(relax_type_params(inner, names)),
+        Ty::Queue(inner) => Ty::queue(relax_type_params(inner, names)),
+        Ty::Stack(inner) => Ty::stack(relax_type_params(inner, names)),
+        Ty::Deque(inner) => Ty::deque(relax_type_params(inner, names)),
+        Ty::Option(inner) => Ty::option(relax_type_params(inner, names)),
+        Ty::Iterator(inner) => Ty::Iterator(Box::new(relax_type_params(inner, names))),
+        Ty::Slice(inner) => Ty::Slice(Box::new(relax_type_params(inner, names))),
+        Ty::Array(inner, length) => Ty::Array(Box::new(relax_type_params(inner, names)), *length),
+        Ty::Map(key, value) => Ty::Map(
+            Box::new(relax_type_params(key, names)),
+            Box::new(relax_type_params(value, names)),
+        ),
+        Ty::Result(inner, errors) => Ty::result(relax_type_params(inner, names), errors.clone()),
+        Ty::Tuple(items) => Ty::Tuple(
+            items
+                .iter()
+                .map(|item| relax_type_params(item, names))
+                .collect(),
+        ),
+        Ty::Record(fields) => Ty::Record(
+            fields
+                .iter()
+                .map(|(name, field)| (name.clone(), relax_type_params(field, names)))
+                .collect(),
+        ),
+        Ty::Function(params, ret, errors) => Ty::Function(
+            params
+                .iter()
+                .map(|param| relax_type_params(param, names))
+                .collect(),
+            Box::new(relax_type_params(ret, names)),
+            errors.clone(),
+        ),
+        Ty::Generic(name, args) => Ty::Generic(
+            name.clone(),
+            args.iter()
+                .map(|arg| relax_type_params(arg, names))
+                .collect(),
+        ),
+        Ty::Channel(inner) => Ty::Channel(Box::new(relax_type_params(inner, names))),
+        Ty::Mutex(inner) => Ty::Mutex(Box::new(relax_type_params(inner, names))),
+        other => other.clone(),
+    }
+}
+
+fn bind_type_params(
+    formal: &Ty,
+    actual: &Ty,
+    names: &[String],
+    mapping: &mut HashMap<String, Ty>,
+    conflicts: &mut Vec<(String, Ty, Ty, Span)>,
+    span: Span,
+) {
+    if matches!(actual, Ty::Unknown | Ty::Never) {
+        return;
+    }
+    match formal {
+        Ty::TypeParam(name) if names.contains(name) => match mapping.get(name) {
+            Some(existing) if existing == actual => {}
+            Some(existing) if *existing == Ty::Unknown => {
+                mapping.insert(name.clone(), actual.clone());
+            }
+            Some(existing) => {
+                conflicts.push((name.clone(), existing.clone(), actual.clone(), span))
+            }
+            None => {
+                mapping.insert(name.clone(), actual.clone());
+            }
+        },
+        Ty::List(formal_inner) => {
+            if let Ty::List(actual_inner) = actual {
+                bind_type_params(formal_inner, actual_inner, names, mapping, conflicts, span);
+            }
+        }
+        Ty::Set(formal_inner) => {
+            if let Ty::Set(actual_inner) = actual {
+                bind_type_params(formal_inner, actual_inner, names, mapping, conflicts, span);
+            }
+        }
+        Ty::Queue(formal_inner) => {
+            if let Ty::Queue(actual_inner) = actual {
+                bind_type_params(formal_inner, actual_inner, names, mapping, conflicts, span);
+            }
+        }
+        Ty::Stack(formal_inner) => {
+            if let Ty::Stack(actual_inner) = actual {
+                bind_type_params(formal_inner, actual_inner, names, mapping, conflicts, span);
+            }
+        }
+        Ty::Deque(formal_inner) => {
+            if let Ty::Deque(actual_inner) = actual {
+                bind_type_params(formal_inner, actual_inner, names, mapping, conflicts, span);
+            }
+        }
+        Ty::Option(formal_inner) => {
+            if let Ty::Option(actual_inner) = actual {
+                bind_type_params(formal_inner, actual_inner, names, mapping, conflicts, span);
+            }
+        }
+        Ty::Map(formal_key, formal_value) => {
+            if let Ty::Map(actual_key, actual_value) = actual {
+                bind_type_params(formal_key, actual_key, names, mapping, conflicts, span);
+                bind_type_params(formal_value, actual_value, names, mapping, conflicts, span);
+            }
+        }
+        Ty::Result(formal_inner, _) => {
+            if let Ty::Result(actual_inner, _) = actual {
+                bind_type_params(formal_inner, actual_inner, names, mapping, conflicts, span);
+            }
+        }
+        Ty::Tuple(formal_items) => {
+            if let Ty::Tuple(actual_items) = actual {
+                if formal_items.len() == actual_items.len() {
+                    for (formal_item, actual_item) in formal_items.iter().zip(actual_items) {
+                        bind_type_params(formal_item, actual_item, names, mapping, conflicts, span);
+                    }
+                }
+            }
+        }
+        Ty::Array(formal_inner, formal_len) => {
+            if let Ty::Array(actual_inner, actual_len) = actual {
+                if formal_len == actual_len {
+                    bind_type_params(formal_inner, actual_inner, names, mapping, conflicts, span);
+                }
+            }
+        }
+        Ty::Slice(formal_inner) => {
+            if let Ty::Slice(actual_inner) = actual {
+                bind_type_params(formal_inner, actual_inner, names, mapping, conflicts, span);
+            }
+        }
+        Ty::Function(formal_params, formal_ret, _) => {
+            if let Ty::Function(actual_params, actual_ret, _) = actual {
+                if formal_params.len() == actual_params.len() {
+                    for (formal_param, actual_param) in formal_params.iter().zip(actual_params) {
+                        bind_type_params(
+                            formal_param,
+                            actual_param,
+                            names,
+                            mapping,
+                            conflicts,
+                            span,
+                        );
+                    }
+                    bind_type_params(formal_ret, actual_ret, names, mapping, conflicts, span);
+                }
+            }
+        }
+        Ty::Record(formal_fields) => {
+            if let Ty::Record(actual_fields) = actual {
+                for (name, formal_field) in formal_fields {
+                    if let Some((_, actual_field)) =
+                        actual_fields.iter().find(|(other, _)| other == name)
+                    {
+                        bind_type_params(
+                            formal_field,
+                            actual_field,
+                            names,
+                            mapping,
+                            conflicts,
+                            span,
+                        );
+                    }
+                }
+            }
+        }
+        Ty::Generic(formal_name, formal_args) => {
+            if let Ty::Generic(actual_name, actual_args) = actual {
+                if formal_name == actual_name && formal_args.len() == actual_args.len() {
+                    for (formal_arg, actual_arg) in formal_args.iter().zip(actual_args) {
+                        bind_type_params(formal_arg, actual_arg, names, mapping, conflicts, span);
+                    }
+                }
+            }
+        }
+        Ty::Channel(formal_inner) | Ty::Mutex(formal_inner) => {
+            if let Ty::Channel(actual_inner) | Ty::Mutex(actual_inner) = actual {
+                bind_type_params(formal_inner, actual_inner, names, mapping, conflicts, span);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The root binding of a place expression, used for simple alias checks.
 fn place_root(expr: &Expr) -> Option<&str> {
     match &expr.kind {
@@ -7129,6 +13305,10 @@ fn json_encodable(ty: &Ty) -> bool {
         | Ty::Array(_, _)
         | Ty::List(_)
         | Ty::Map(_, _)
+        | Ty::Set(_)
+        | Ty::Queue(_)
+        | Ty::Stack(_)
+        | Ty::Deque(_)
         | Ty::Option(_)
         | Ty::Result(_, _) => true,
         _ => false,
@@ -7145,8 +13325,14 @@ fn dynamic_target_supported(ty: &Ty) -> bool {
         | Ty::Json
         | Ty::Named(_)
         | Ty::Record(_) => true,
-        Ty::Option(inner) | Ty::List(inner) => dynamic_target_supported(inner),
+        Ty::Option(inner)
+        | Ty::List(inner)
+        | Ty::Queue(inner)
+        | Ty::Stack(inner)
+        | Ty::Deque(inner) => dynamic_target_supported(inner),
         Ty::Map(key, value) => **key == Ty::Text && dynamic_target_supported(value),
+        Ty::Set(inner) => dynamic_target_supported(inner),
+        Ty::TypeParam(_) | Ty::TextBuilder => true,
         _ => false,
     }
 }
@@ -7596,7 +13782,7 @@ fn main() {
     #[test]
     fn unsupported_items_and_bad_variadic_markers_are_errors() {
         for source in [
-            "trait T { }\nfn main() { }\n",
+            "impl T { }\nfn main() { }\n",
             "extern \"C\" { }\nfn main() { }\n",
             "static V: Int = 1\nfn main() { }\n",
             "fn f(.x: Int) { }\nfn main() { }\n",

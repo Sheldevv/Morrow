@@ -217,9 +217,11 @@ fn main() {
 ```
 
 Generic combinators over an error set (`fn retry<T, E>(..., f: fn() -> T throws E)`)
-are design-only in 0.3 because user generic functions are parsed but not
-monomorphised. The type model already carries the set, so the design needs no
-new mechanism. There is no "unknown exception" type and no erased error channel.
+build on implemented generic functions and generic methods; type parameters
+work with Result and error types, while trait bounds and generic function values
+remain design-only. Generic function values report `T092`. The type model
+already carries the error set, and there is no "unknown exception" type and no
+erased error channel.
 
 ## 4.4 The `Error` trait
 
@@ -252,7 +254,8 @@ Rules for library authors (checked by lints, reviewed by convention):
 - **E-11.** Errors are values. They are cheap to construct (no allocation for
   `enum` payloads), comparable, and serialisable. This is what makes
   `throws` composable with generic code: `fn retry<E>(...) throws E` works
-  because `E` is a type, not a hidden VM mechanism.
+  because `E` is a type, not a hidden VM mechanism, and generic functions with
+  type parameters are implemented.
 
 ### Context and traces
 

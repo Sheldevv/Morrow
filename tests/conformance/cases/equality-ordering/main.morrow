@@ -1,0 +1,14 @@
+type Point = { x: Int, y: Int }
+
+fn main() {
+    let a = Point { x: 1, y: 2 }
+    let b = Point { x: 1, y: 2 }
+    print(a == b)
+    print([3, 1, 2].sorted())
+    print([1, 2] == [1, 2])
+    print("abc" < "abd")
+    let (x, y) = (4, 5)
+    print("{x + y}")
+    let Point { x: px, y: py } = a
+    print("{px},{py}")
+}

@@ -1,0 +1,11 @@
+fn main(clock: Clock, env: Env, system: System) {
+    print(std.time.formatIso(0))
+    print(std.time.isLeapYear(2024))
+    print(std.time.daysInMonth(2024, 2))
+    let missing = "MORROW_CONFORMANCE_UNSET_VARIABLE_9"
+    print(env.getOrElse(missing, "fallback"))
+    print(env.contains(missing))
+    print(std.sys.osName().len() > 0)
+    print(system.osName() == std.sys.osName())
+    print(clock.nowMillis() >= 0)
+}

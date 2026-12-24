@@ -9,6 +9,34 @@ use crate::ast::*;
 use crate::leniency::LeniencyConfig;
 use crate::lexer::{lex, Punct, Token, TokenKind};
 use morrow_diagnostics::{Diagnostic, Span};
+use std::collections::HashSet;
+
+fn collect_known_types(tokens: &[Token]) -> HashSet<String> {
+    let mut known = HashSet::new();
+    let is_keyword =
+        |token: &Token, word: &str| matches!(&token.kind, TokenKind::Ident(name) if name == word);
+    let ident = |token: &Token| match &token.kind {
+        TokenKind::Ident(name) => Some(name.clone()),
+        _ => None,
+    };
+    let mut index = 0;
+    while index + 1 < tokens.len() {
+        let declares = ["class", "struct", "enum", "type", "alias", "trait"]
+            .iter()
+            .any(|keyword| is_keyword(&tokens[index], keyword));
+        if declares {
+            if let Some(name) = ident(&tokens[index + 1]) {
+                known.insert(name);
+            }
+        } else if is_keyword(&tokens[index], "data") && is_keyword(&tokens[index + 1], "class") {
+            if let Some(name) = tokens.get(index + 2).and_then(ident) {
+                known.insert(name);
+            }
+        }
+        index += 1;
+    }
+    known
+}
 
 pub struct ParseResult {
     pub program: Program,
@@ -17,6 +45,7 @@ pub struct ParseResult {
 
 pub fn parse_program(source: &str) -> ParseResult {
     let lexed = lex(source);
+    let known_types = collect_known_types(&lexed.tokens);
     let mut parser = Parser {
         source,
         tokens: lexed.tokens,
@@ -24,6 +53,7 @@ pub fn parse_program(source: &str) -> ParseResult {
         diagnostics: lexed.diagnostics,
         allow_trailing_lambda: true,
         nesting: 0,
+        known_types,
     };
     let program = parser.parse_items();
     ParseResult {
@@ -53,6 +83,11 @@ fn is_builtin_type_name(name: &str) -> bool {
             | "JsonError"
             | "List"
             | "Map"
+            | "Set"
+            | "Queue"
+            | "Stack"
+            | "Deque"
+            | "TextBuilder"
             | "Option"
             | "Result"
     )
@@ -95,6 +130,7 @@ struct Parser<'a> {
     /// Greater than zero inside `(...)` and `[...]`, where newlines are
     /// insignificant.
     nesting: usize,
+    known_types: HashSet<String>,
 }
 
 impl<'a> Parser<'a> {
@@ -685,13 +721,17 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_fn(&mut self, attributes: Vec<Attribute>) -> FnDecl {
+        self.parse_fn_inner(attributes, false)
+    }
+
+    fn parse_fn_inner(&mut self, attributes: Vec<Attribute>, allow_abstract: bool) -> FnDecl {
         let start = self.span().start;
         let _ = attributes;
         let is_unsafe = self.eat_kw("unsafe");
         let is_comptime = self.eat_kw("comptime");
         self.expect_kw("fn");
         let (name, name_span) = self.expect_ident();
-        let generics = self.parse_generic_param_names();
+        let (generics, mut bounds) = self.parse_generics();
         self.expect_punct(Punct::LParen);
         self.nesting += 1;
         let mut params = Vec::new();
@@ -709,10 +749,32 @@ impl<'a> Parser<'a> {
                     Span::new(param_start, self.span().end),
                 );
             }
-            let variadic = dots == 3;
+            let mut variadic = dots == 3;
             let (param_name, param_name_span) = self.expect_ident();
             self.expect_punct(Punct::Colon);
             let ty = self.parse_type();
+            let trailing_start = self.span().start;
+            let mut trailing_dots = 0usize;
+            while self.eat_punct(Punct::Dot) {
+                trailing_dots += 1;
+            }
+            if trailing_dots > 0 {
+                if trailing_dots != 3 {
+                    self.error(
+                        "P0012",
+                        "a variadic parameter marker is `...` (three dots)",
+                        Span::new(trailing_start, self.span().end),
+                    );
+                } else if variadic {
+                    self.error(
+                        "P0012",
+                        "write the variadic marker once, as `name: Type...`",
+                        Span::new(param_start, self.span().end),
+                    );
+                } else {
+                    variadic = true;
+                }
+            }
             let mode = ParamMode::from_type(&ty);
             let default = if self.eat_punct(Punct::Eq) {
                 Some(self.parse_expr())
@@ -753,16 +815,7 @@ impl<'a> Parser<'a> {
         }
         is_pure |= self.eat_kw("pure");
         if self.eat_kw("where") {
-            // Bounds are parsed by skipping to the body; trait solving is not
-            // implemented yet.
-            while !self.at_punct(Punct::LBrace)
-                && !self.at_punct(Punct::Eq)
-                && !self.at_kw("requires")
-                && !self.at_kw("ensures")
-                && !self.at_eof()
-            {
-                self.bump();
-            }
+            bounds.extend(self.parse_where_bounds());
         }
         let mut requires = Vec::new();
         while self.eat_kw("requires") {
@@ -775,10 +828,19 @@ impl<'a> Parser<'a> {
             self.skip_newlines();
         }
         is_pure |= self.eat_kw("pure");
+        let mut is_abstract = false;
         let body = if self.eat_punct(Punct::Eq) {
             FnBody::Expr(Box::new(self.parse_expr()))
         } else if self.at_punct(Punct::LBrace) {
             FnBody::Block(self.parse_block())
+        } else if allow_abstract {
+            is_abstract = true;
+            FnBody::Block(Block {
+                attributes: Vec::new(),
+                statements: Vec::new(),
+                tail: None,
+                span: self.span(),
+            })
         } else {
             self.error("P0005", "expected a function body", self.span());
             FnBody::Block(Block {
@@ -793,6 +855,7 @@ impl<'a> Parser<'a> {
             name,
             name_span,
             generics,
+            bounds,
             params,
             ret,
             throws,
@@ -802,50 +865,116 @@ impl<'a> Parser<'a> {
             is_comptime,
             requires,
             ensures,
+            is_abstract,
             span: Span::new(start, self.span().end),
         }
     }
 
-    fn parse_generic_param_names(&mut self) -> Vec<String> {
+    /// Parse `<T: Trait + Other, U>` into names and bounds.
+    fn parse_generics(&mut self) -> (Vec<String>, Vec<GenericBound>) {
         let mut names = Vec::new();
+        let mut bounds = Vec::new();
         if !self.at_punct(Punct::Lt) {
-            return names;
+            return (names, bounds);
         }
         self.bump();
-        let mut depth = 1;
-        let mut expect_name = true;
-        while depth > 0 && !self.at_eof() {
-            match self.kind().clone() {
-                TokenKind::Punct(Punct::Lt) => {
-                    depth += 1;
-                    self.bump();
+        self.nesting += 1;
+        self.skip_newlines();
+        while !self.at_punct(Punct::Gt) && !self.at_eof() {
+            if self.eat_kw("const") {
+                // Const generic parameters are parsed but not represented in
+                // the type model yet.
+                let _ = self.expect_ident();
+                if self.eat_punct(Punct::Colon) {
+                    let _ = self.parse_type();
                 }
-                TokenKind::Punct(Punct::Gt) => {
-                    depth -= 1;
-                    self.bump();
-                }
-                TokenKind::Ident(name) => {
-                    if depth == 1 && (expect_name || name == "const") {
-                        if name != "const" {
-                            names.push(name);
+            } else if matches!(self.kind(), TokenKind::Lifetime(_)) {
+                self.bump();
+            } else {
+                let (name, _) = self.expect_ident();
+                names.push(name.clone());
+                let mut traits = Vec::new();
+                if self.eat_punct(Punct::Colon) {
+                    loop {
+                        traits.push(self.parse_type());
+                        if !self.eat_punct(Punct::Plus) {
+                            break;
                         }
-                        expect_name = false;
                     }
-                    self.bump();
                 }
-                TokenKind::Punct(Punct::Comma) if depth == 1 => {
-                    expect_name = true;
-                    self.bump();
+                if self.eat_punct(Punct::Eq) {
+                    // Default type arguments are parsed and ignored.
+                    let _ = self.parse_type();
                 }
-                TokenKind::Newline => {
-                    self.bump();
-                }
-                _ => {
-                    self.bump();
+                if !traits.is_empty() {
+                    bounds.push(GenericBound {
+                        param: name,
+                        traits,
+                    });
                 }
             }
+            self.skip_newlines();
+            if !self.eat_punct(Punct::Comma) {
+                break;
+            }
+            self.skip_newlines();
         }
-        names
+        self.nesting = self.nesting.saturating_sub(1);
+        if self.at_punct(Punct::Shr) {
+            let span = self.span();
+            self.tokens[self.pos] = Token {
+                kind: TokenKind::Punct(Punct::Gt),
+                span,
+            };
+            self.tokens.insert(
+                self.pos + 1,
+                Token {
+                    kind: TokenKind::Punct(Punct::Gt),
+                    span,
+                },
+            );
+        }
+        self.expect_punct(Punct::Gt);
+        (names, bounds)
+    }
+
+    /// Parse the bound list after `where`: `T: Comparable + ToText, U: Clone`.
+    fn parse_where_bounds(&mut self) -> Vec<GenericBound> {
+        let mut bounds = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.at_punct(Punct::LBrace)
+                || self.at_punct(Punct::Eq)
+                || self.at_kw("requires")
+                || self.at_kw("ensures")
+                || self.at_eof()
+            {
+                break;
+            }
+            let (param, _) = self.expect_ident();
+            let mut traits = Vec::new();
+            if self.eat_punct(Punct::Colon) {
+                loop {
+                    if self.at_punct(Punct::LBrace)
+                        || self.at_punct(Punct::Eq)
+                        || self.at_kw("requires")
+                        || self.at_kw("ensures")
+                        || self.at_eof()
+                    {
+                        break;
+                    }
+                    traits.push(self.parse_type());
+                    if !self.eat_punct(Punct::Plus) {
+                        break;
+                    }
+                }
+            }
+            bounds.push(GenericBound { param, traits });
+            if !self.eat_punct(Punct::Comma) {
+                break;
+            }
+        }
+        bounds
     }
 
     fn parse_const(&mut self) -> ConstDecl {
@@ -895,7 +1024,7 @@ impl<'a> Parser<'a> {
     fn parse_type_decl(&mut self) -> Option<StructDecl> {
         self.bump(); // type
         let (name, name_span) = self.expect_ident();
-        let generics = self.parse_generic_param_names();
+        let (generics, bounds) = self.parse_generics();
         if !self.expect_punct(Punct::Eq) {
             return None;
         }
@@ -905,6 +1034,7 @@ impl<'a> Parser<'a> {
                 name,
                 name_span,
                 generics,
+                bounds,
                 kind: StructKind::Distinct(ty),
                 fields: Vec::new(),
                 auto_params: Vec::new(),
@@ -921,6 +1051,7 @@ impl<'a> Parser<'a> {
                 name,
                 name_span,
                 generics,
+                bounds,
                 kind: StructKind::Alias(ty),
                 fields: Vec::new(),
                 auto_params: Vec::new(),
@@ -937,6 +1068,7 @@ impl<'a> Parser<'a> {
                 name,
                 name_span,
                 generics,
+                bounds,
                 kind: StructKind::Product,
                 fields,
                 auto_params: Vec::new(),
@@ -952,6 +1084,7 @@ impl<'a> Parser<'a> {
             name,
             name_span,
             generics,
+            bounds,
             kind: StructKind::Alias(ty),
             fields: Vec::new(),
             auto_params: Vec::new(),
@@ -968,7 +1101,7 @@ impl<'a> Parser<'a> {
     fn parse_alias_decl(&mut self) -> Option<StructDecl> {
         self.bump(); // alias
         let (name, name_span) = self.expect_ident();
-        let generics = self.parse_generic_param_names();
+        let (generics, bounds) = self.parse_generics();
         if !self.expect_punct(Punct::Eq) {
             return None;
         }
@@ -977,6 +1110,7 @@ impl<'a> Parser<'a> {
             name,
             name_span,
             generics,
+            bounds,
             kind: StructKind::Alias(ty),
             fields: Vec::new(),
             auto_params: Vec::new(),
@@ -991,7 +1125,6 @@ impl<'a> Parser<'a> {
     /// Parse `class Name[(...)] { fields, methods, constructors, init }`.
     /// `data class` is accepted as the same value-semantics class.
     fn parse_class_decl(&mut self) -> Option<StructDecl> {
-        let start = self.span().start;
         if self.at_kw("data") {
             self.bump();
         }
@@ -999,7 +1132,7 @@ impl<'a> Parser<'a> {
             return None;
         }
         let (name, name_span) = self.expect_ident();
-        let generics = self.parse_generic_param_names();
+        let (generics, bounds) = self.parse_generics();
         let auto_params = if self.at_punct(Punct::LParen) {
             self.parse_param_list()
         } else {
@@ -1051,6 +1184,7 @@ impl<'a> Parser<'a> {
                     name: ctor_name,
                     name_span: ctor_name_span,
                     generics: Vec::new(),
+                    bounds: Vec::new(),
                     params,
                     ret: None,
                     throws: Vec::new(),
@@ -1060,6 +1194,7 @@ impl<'a> Parser<'a> {
                     is_comptime: false,
                     requires: Vec::new(),
                     ensures: Vec::new(),
+                    is_abstract: false,
                     span: Span::new(ctor_start, self.span().end),
                 });
             } else if self.at_kw("init") {
@@ -1082,7 +1217,16 @@ impl<'a> Parser<'a> {
                 let target = TypeExpr {
                     kind: TypeKind::Path {
                         path: vec![name.clone()],
-                        args: Vec::new(),
+                        args: generics
+                            .iter()
+                            .map(|param| TypeExpr {
+                                kind: TypeKind::Path {
+                                    path: vec![param.clone()],
+                                    args: Vec::new(),
+                                },
+                                span: name_span,
+                            })
+                            .collect(),
                     },
                     span: name_span,
                 };
@@ -1116,6 +1260,7 @@ impl<'a> Parser<'a> {
             name,
             name_span,
             generics,
+            bounds,
             kind: StructKind::Product,
             fields,
             auto_params,
@@ -1138,6 +1283,19 @@ impl<'a> Parser<'a> {
             let (param_name, param_name_span) = self.expect_ident();
             self.expect_punct(Punct::Colon);
             let ty = self.parse_type();
+            let trailing_start = self.span().start;
+            let mut trailing_dots = 0usize;
+            while self.eat_punct(Punct::Dot) {
+                trailing_dots += 1;
+            }
+            if trailing_dots > 0 && trailing_dots != 3 {
+                self.error(
+                    "P0012",
+                    "a variadic parameter marker is `...` (three dots)",
+                    Span::new(trailing_start, self.span().end),
+                );
+            }
+            let variadic = trailing_dots == 3;
             let mode = ParamMode::from_type(&ty);
             let default = if self.eat_punct(Punct::Eq) {
                 Some(self.parse_expr())
@@ -1150,7 +1308,7 @@ impl<'a> Parser<'a> {
                 ty,
                 mode,
                 default,
-                variadic: false,
+                variadic,
             });
             self.skip_newlines();
             if !self.eat_punct(Punct::Comma) {
@@ -1254,7 +1412,7 @@ impl<'a> Parser<'a> {
     fn parse_enum(&mut self) -> EnumDecl {
         self.bump(); // enum
         let (name, name_span) = self.expect_ident();
-        let generics = self.parse_generic_param_names();
+        let (generics, bounds) = self.parse_generics();
         self.expect_punct(Punct::LBrace);
         self.nesting += 1;
         let mut variants = Vec::new();
@@ -1330,6 +1488,7 @@ impl<'a> Parser<'a> {
             name,
             name_span,
             generics,
+            bounds,
             variants,
         }
     }
@@ -1337,8 +1496,28 @@ impl<'a> Parser<'a> {
     fn parse_extend(&mut self) -> ExtendDecl {
         let start = self.span().start;
         self.bump(); // extend
+        let (mut generics, bounds) = self.parse_generics();
         let target = self.parse_type();
         let decl_target = target.clone();
+        // Also accept the natural spelling `extend Box<T> : Trait` by taking
+        // bare, undeclared type arguments of the target as generic parameters.
+        if generics.is_empty() {
+            if let TypeKind::Path { args, .. } = &target.kind {
+                for arg in args {
+                    if let TypeKind::Path { path, args: inner } = &arg.kind {
+                        if inner.is_empty() && path.len() == 1 {
+                            let name = &path[0];
+                            if !is_builtin_type_name(name)
+                                && !self.known_types.contains(name)
+                                && !generics.contains(name)
+                            {
+                                generics.push(name.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let mut traits = Vec::new();
         if self.eat_punct(Punct::Colon) {
             loop {
@@ -1347,13 +1526,6 @@ impl<'a> Parser<'a> {
                     break;
                 }
             }
-        }
-        if !traits.is_empty() {
-            self.error(
-                "P0102",
-                "trait conformance is parsed but not implemented yet",
-                Span::new(start, self.span().end),
-            );
         }
         self.expect_punct(Punct::LBrace);
         let mut methods = Vec::new();
@@ -1378,6 +1550,8 @@ impl<'a> Parser<'a> {
         }
         self.expect_punct(Punct::RBrace);
         ExtendDecl {
+            generics,
+            bounds,
             target,
             traits,
             methods,
@@ -1388,35 +1562,50 @@ impl<'a> Parser<'a> {
     fn parse_trait(&mut self) -> Option<TraitDecl> {
         self.bump(); // trait
         let (name, name_span) = self.expect_ident();
-        self.parse_generic_param_names();
+        let (generics, bounds) = self.parse_generics();
+        let mut supertraits = Vec::new();
         if self.eat_punct(Punct::Colon) {
-            while !self.at_punct(Punct::LBrace) && !self.at_eof() {
-                self.bump();
-            }
-        }
-        let mut depth: usize = 0;
-        let start = self.span().start;
-        while !self.at_eof() {
-            if self.at_punct(Punct::LBrace) {
-                depth += 1;
-            } else if self.at_punct(Punct::RBrace) {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    self.bump();
+            loop {
+                supertraits.push(self.parse_type());
+                if !self.eat_punct(Punct::Comma) {
                     break;
                 }
             }
-            self.bump();
         }
-        self.error(
-            "P0102",
-            "traits are parsed but trait checking is not implemented yet",
-            Span::new(start, self.span().end),
-        );
+        self.expect_punct(Punct::LBrace);
+        self.nesting += 1;
+        let mut methods = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.at_punct(Punct::RBrace) || self.at_eof() {
+                break;
+            }
+            if self.at_punct(Punct::Semi) || self.at_punct(Punct::Comma) {
+                self.bump();
+                continue;
+            }
+            let attributes = self.parse_attributes();
+            let _ = self.parse_visibility();
+            if self.at_kw("fn")
+                || (self.at_kw("unsafe") && self.next_nonspace_is_kw("fn"))
+                || (self.at_kw("comptime") && self.next_nonspace_is_kw("fn"))
+            {
+                let method = self.parse_fn_inner(attributes, true);
+                methods.push(method);
+            } else {
+                self.error("P0006", "expected a method in `trait`", self.span());
+                self.recover_to_terminator();
+            }
+        }
+        self.nesting = self.nesting.saturating_sub(1);
+        self.expect_punct(Punct::RBrace);
         Some(TraitDecl {
             name,
             name_span,
-            methods: Vec::new(),
+            generics,
+            bounds,
+            supertraits,
+            methods,
         })
     }
 
@@ -2168,6 +2357,7 @@ impl<'a> Parser<'a> {
                     ExprKind::MethodCall {
                         receiver: Box::new(expr),
                         name,
+                        type_args: Vec::new(),
                         args,
                     },
                     span,
@@ -2210,6 +2400,7 @@ impl<'a> Parser<'a> {
                     ExprKind::MethodCall {
                         receiver: Box::new(receiver),
                         name,
+                        type_args: Vec::new(),
                         args: vec![Arg {
                             name: None,
                             value: expr,
@@ -2245,6 +2436,7 @@ impl<'a> Parser<'a> {
                     ExprKind::MethodCall {
                         receiver: Box::new(receiver),
                         name,
+                        type_args: Vec::new(),
                         args: call_args,
                     },
                     span,
@@ -2650,7 +2842,21 @@ impl<'a> Parser<'a> {
                     self.skip_newlines();
                 }
                 self.bump(); // .
-                let (name, _) = self.expect_ident();
+                let (name, name_span) = self.expect_ident();
+                let mut type_args = Vec::new();
+                if self.at_punct(Punct::Lt) && self.span().start == name_span.end {
+                    let save_pos = self.pos;
+                    let save_diag = self.diagnostics.len();
+                    let save_nesting = self.nesting;
+                    let parsed = self.parse_type_args();
+                    if self.at_punct(Punct::LParen) && self.diagnostics.len() == save_diag {
+                        type_args = parsed;
+                    } else {
+                        self.pos = save_pos;
+                        self.diagnostics.truncate(save_diag);
+                        self.nesting = save_nesting;
+                    }
+                }
                 let args = if self.at_punct(Punct::LParen) {
                     Some(self.parse_args())
                 } else {
@@ -2662,6 +2868,7 @@ impl<'a> Parser<'a> {
                         ExprKind::MethodCall {
                             receiver: Box::new(expr),
                             name,
+                            type_args,
                             args,
                         },
                         span,
@@ -2818,6 +3025,7 @@ impl<'a> Parser<'a> {
         let mut args = Vec::new();
         self.skip_newlines();
         while !self.at_punct(Punct::RParen) && !self.at_eof() {
+            let arg_start = self.span().start;
             let name = if matches!(self.kind(), TokenKind::Ident(_))
                 && matches!(self.peek_kind(1), TokenKind::Punct(Punct::Colon))
             {
@@ -2827,7 +3035,26 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
-            let value = self.parse_expr();
+            let value = if self.at_punct(Punct::Dot)
+                && matches!(self.peek_kind(1), TokenKind::Punct(Punct::Dot))
+                && matches!(self.peek_kind(2), TokenKind::Punct(Punct::Dot))
+            {
+                if name.is_some() {
+                    self.error(
+                        "P0026",
+                        "a spread argument cannot be named; pass it as a positional argument",
+                        Span::new(arg_start, self.span().end),
+                    );
+                }
+                self.bump();
+                self.bump();
+                self.bump();
+                let inner = self.parse_expr();
+                let span = Span::new(arg_start, inner.span.end);
+                Expr::new(ExprKind::Spread(Box::new(inner)), span)
+            } else {
+                self.parse_expr()
+            };
             args.push(Arg { name, value });
             self.skip_newlines();
             if !self.eat_punct(Punct::Comma) {
@@ -3116,10 +3343,12 @@ impl<'a> Parser<'a> {
         // `user.name` is field access, not a path.
         let mut path = vec![name];
         self.bump();
+        let mut ident_end = self.tokens[self.pos - 1].span.end;
         if path[0].chars().next().is_some_and(char::is_uppercase) || path[0] == "std" {
             while self.at_punct(Punct::Dot) && matches!(self.peek_kind(1), TokenKind::Ident(_)) {
                 self.bump();
                 let (segment, _) = self.expect_ident();
+                ident_end = self.tokens[self.pos - 1].span.end;
                 let is_json_null = path.len() == 1 && path[0] == "Json" && segment == "Null";
                 path.push(segment);
                 if is_json_null {
@@ -3134,20 +3363,33 @@ impl<'a> Parser<'a> {
             let span = Span::new(start, self.span().end);
             return Expr::new(ExprKind::StructLit { path, fields }, span);
         }
-        // `Json.decode<User>(text)`: explicit type arguments are allowed only
-        // on a call whose path starts with a type name, so a comparison such as
-        // `a < b` can never be read as a type argument list.
-        if self.at_punct(Punct::Lt) && path[0].chars().next().is_some_and(char::is_uppercase) {
+        // `Json.decode<User>(text)`, `List<Int>.new()` and `identity<Int>(x)`:
+        // explicit type arguments on a call. A lowercase function name needs
+        // the `<` directly after the name, so `a < b` is never a type argument
+        // list.
+        let uppercase_start = path[0].chars().next().is_some_and(char::is_uppercase);
+        if self.at_punct(Punct::Lt)
+            && (uppercase_start || path[0] == "std" || self.span().start == ident_end)
+        {
             let save_pos = self.pos;
             let save_diag = self.diagnostics.len();
             let save_nesting = self.nesting;
             let type_args = self.parse_type_args();
+            let mut call_path = path.clone();
+            if uppercase_start
+                && self.at_punct(Punct::Dot)
+                && matches!(self.peek_kind(1), TokenKind::Ident(_))
+            {
+                self.bump();
+                let (segment, _) = self.expect_ident();
+                call_path.push(segment);
+            }
             if self.at_punct(Punct::LParen) {
                 let args = self.parse_args();
                 let span = Span::new(start, self.span().end);
                 return Expr::new(
                     ExprKind::GenericCall {
-                        path,
+                        path: call_path,
                         type_args,
                         args,
                     },
@@ -4026,6 +4268,7 @@ impl<'a> Parser<'a> {
             diagnostics: Vec::new(),
             allow_trailing_lambda: true,
             nesting: 1,
+            known_types: self.known_types.clone(),
         };
         let expr = sub.parse_expr();
         sub.skip_newlines();

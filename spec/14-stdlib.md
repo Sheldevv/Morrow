@@ -3,29 +3,100 @@
 Status: **normative** for the tier boundaries and the rules; **design sketch** for
 individual APIs, which are not frozen and are marked as such in `morrow doc`.
 
-**Implementation status (v0.5).** The reference toolchain implements a small
-but real subset of this chapter: `List`, `Map`, `Text`, `Option`, `Result`,
-`Json`, `std.io` (`input`, `readLine`, `readAll`, `write`, `print`, `println`,
-`writeln`, `writeLine`, `eprint`, `eprintln`, `flush`, and the `Stdin`, `Stdout`, `Stderr`
-capabilities), `std.math` (constants, floating-point and integer helpers, seeded
-random numbers and deterministic noise), and the `Fs`, `Args`, `Clock` and
-`Assets` capabilities. All four execution models share the same `std.math`
-subset; the native tier covers only the scalar core for other APIs and refuses
-the rest with `N001`. Everything else below is a
-design sketch. When this chapter and
+**Implementation status (v0.6, 23 December 2026).** The reference toolchain
+implements a substantial practical subset of this chapter: built-in `List`,
+`Map`, `Set`, `Queue`, `Stack`, `Deque`, `TextBuilder`, `Text`, `Option`,
+`Result`, `Range`, `Json`, `Iterator<T>`, `Regex`, `File`, `ArgParser`,
+`ParsedArgs` and `ProcessOutput`; expanded pure combinators on `Option`,
+`Result` and `Range`; `std.core` (`toText`, `typeName`, `identity`, `compare`);
+`std.io` console helpers, `ask`, `readInt` and standard stream capabilities;
+`std.math` constants, floating-point/integer helpers, extended rounding/log/
+interpolation helpers, seeded random and deterministic noise; `std.text`
+methods, UTF-8/UTF-16/hex/Base64/URL codecs, Unicode-safe indexing methods and
+regex helpers; `std.collections` pure algorithm functions; `std.fs` `Fs`
+capability with whole-file and streamed `File` I/O, directories, metadata,
+copy/rename/remove and portable path helpers; `std.data` CSV, TOML and XML
+parsers/writers plus `Json.isValid`; `std.time` UTC calendar/duration helpers;
+`std.sys` platform helpers; and `std.cli` argument parsing, prompting, tables,
+progress/spinners, styling and cursor helpers with the `Fs`, `Args`, `Clock`,
+`Env`, `System`, `Process` and `Assets` capabilities. User generic functions
+and generic methods work with these types. Interpreter, bytecode VM, standalone
+VM, fused executables and WebAssembly share the same runtime behavior; the
+native tier covers only the scalar core and refuses the rest with `N001`.
+Everything else below is a design sketch. When this chapter and
 [IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md) disagree, the status file
 is correct for the reference implementation.
 
 Additional convenience methods implemented for the current examples are
-`Text.lines()`, `Text.bytes()`, `Float.sqrt()`, `Float.abs()`, `List.first()`,
-`List.last()` and `List.retain(predicate)`.
+`Text.lines()`, `Text.bytes()`, `Float.sqrt()`, `Float.abs()` and the eager
+`List` helpers described below. `List<T>` supports `len`, `isEmpty`, `get`,
+`first`, `last`, `contains`, `indexOf`, `lastIndexOf`, `reversed`,
+`push`/`add`, `pop`, `insert`, `removeAt`, `remove`, `clear`, `retain`,
+`reverse`, `sort`, `sortBy`/`sortedBy`, `map`, `flatMap`, `filter`, `any`, `all`, `find`,
+`findIndex`, `count`, `forEach`, `fold`, `reduce`, `join`, `chunked`, `take`,
+`drop`, `toSet`, `toQueue`, `toStack` and `toDeque`. `add(value)` is an
+alias of `push(value)` and appends one element at the end without an index.
+`get` and `removeAt` return `Option` for out-of-range indices; `first` and
+`last` return `Option` on an empty list; `insert(index, value)` accepts
+`0..=len` and panics outside that range without clamping; `remove(value)`
+removes the first equal element and returns whether one was removed;
+`reversed()` returns a new list and leaves the source unchanged. `len()` and
+`isEmpty()` are the standard collection accessors; there are no `length()` or
+`size()` aliases. Fixed arrays support only `len()` and `isEmpty()`.
 
-Collections in 0.3 are **eager**. `List.map` and `List.filter` return a new
-`List` immediately. There is no `Iterator` adapter, no lazy collection pipeline
-and no `.collect()` in 0.3. `Iterator` and lazy adapters remain a design sketch
-for a later version, where they are needed for unbounded or streaming sources.
+`Map<K, V>` supports `len`, `isEmpty`, `insert`, `get`, `getOrElse`,
+`containsKey`, `containsValue`, `remove`, `keys`, `values`, `entries`,
+`merge`, `mapValues`, `sorted` and `clear`. `containsValue(value)` and `getOrElse`
+use `==`; `containsValue` returns false on an empty map and `getOrElse`
+returns its fallback for a missing key; `clear()` needs a mutable place.
+`Set<T>` is a built-in generic set with `Set.new()` (annotation required) and
+`Set.of(...)` (deduplicating, first occurrence order). It supports `len`,
+`isEmpty`, `contains`, `insert -> Bool`, `remove -> Bool`, `clear`, `values`,
+`sorted`, `union`, `intersection`, `difference`, `symmetricDifference`,
+`isSubsetOf`, `isSupersetOf`, order-insensitive `==`, insertion-order printing
+and `for` iteration. `insert`/`remove`/`clear` need a mutable place; `for mut`
+over a `Set` reports `T034`; `sorted()` needs ordered elements. `Set` uses
+linear `==` equality (including records, enums and nested collections), not
+hashing. JSON encodes a `Set` as an array and `Json.decode<Set<T>>` removes
+duplicate values. All built-in collection constructors also accept explicit
+type arguments: `List<Int>.new()`, `List<Text>.of("a")`,
+`Map<Text, Int>.new()`, `Set<Int>.new()`, `Set<Int>.of(1)`, `Queue<Int>.new()`,
+`Queue<Text>.of("a")`, `Stack<Int>.new()`, `Stack<Int>.of(1, 2)`,
+`Deque<Int>.new()` and `Deque<Int>.of(2, 3)`. Wrong type-argument counts report
+`T008`.
+
+`Queue<T>`, `Stack<T>` and `Deque<T>` are built-in generic collections with
+`new()` (annotation required) and `of(...)`. `Queue` provides `len`, `isEmpty`,
+`contains`, `values`, `enqueue`, `dequeue`, `front`, `back` and `clear`;
+`Stack` provides `len`, `isEmpty`, `contains`, `values`, `push`, `pop`, `peek`
+and `clear`; `Deque` provides `len`, `isEmpty`, `contains`, `values`,
+`pushFront`, `pushBack`, `popFront`, `popBack`, `front`, `back` and `clear`.
+End reads and removals return `Option`; mutating calls need a mutable place
+(`M020`); `for mut` over these collections reports `T034`. Equality is
+order-sensitive, iteration and printing go front-to-back (`Stack.values()` is
+bottom-to-top), their JSON form is an array, and `Json.decode<T>` reads them
+back. `TextBuilder` is a mutable UTF-8 buffer (`new`, `append`, `appendChar`,
+`appendLine`, `clear`, `len`, `isEmpty`, `build`) with value semantics; JSON
+encodes it as a string. `List` also provides `flatMap`, `chunked(size)`,
+`take(count)`, `drop(count)` and `toSet`/`toQueue`/`toStack`/`toDeque`.
+`chunked(size)` panics for `size <= 0`, `take`/`drop` panic for negative counts
+and clamp large counts. `Queue`, `Stack`, `Deque` and `TextBuilder` are
+refused by native builds with `N001`.
+
+Eager collection methods still return collections immediately (`List.map` and
+`List.filter` return a new `List`; queries such as `any`, `all`, `find`,
+`findIndex`, `count`, `forEach`, `fold` and `reduce` run to completion during
+the call). Lazy pipelines use the built-in `Iterator<T>` type: every collection
+and range has `.iter()`, adapters such as `map`, `filter`, `take`, `skip`,
+`chain`, `zip`, `enumerate`, `flatMap`, `takeWhile` and `dropWhile` are lazy,
+and terminal methods (`collect`, `toList`, `toSet`, `count`, `fold`, `reduce`,
+`any`, `all`, `find`, `first`, `last`, `sum`, `product`, `min`, `max`, `join`)
+consume the iterator. `Iterator.new()` and `Iterator.of(...)` create iterators
+directly. See `docs/iterators.md`.
 `Map` indexing and `Map.get` return `Option`; a missing key is `.None`, not a
-panic. Map iteration through `sorted()` yields `(key, value)` tuples.
+panic. Map iteration through `keys`, `values` and `entries` is insertion order;
+`sorted()` sorts by key and yields `(key, value)` tuples. `Set` iteration and
+`values()` are insertion order; set equality is order-insensitive.
 
 ## 14.1 Four tiers, one rule each
 
@@ -49,9 +120,9 @@ kernels, bootloaders, and freestanding embedded.
 
 | Module | Contents |
 |---|---|
-| `core.option` | `Option<T>`, `??`, combinators |
-| `core.result` | `Result<T, E>`, `?`, combinators |
-| `core.iter` | `Range`; `Iterator`/`IntoIterator` and lazy adapters are design-only, not in 0.3 |
+| `core.option` | `Option<T>`, `??`, combinators (implemented: `isSome`, `isNone`, `unwrapOr`, `unwrapOrElse`, `orElse`, `unwrap`, `map`, `filter`, `andThen`, `okOr`, `contains`, `mapOr`, `zip`, `or`, `expect`, `inspect`; `std.core` namespace supplies `toText`/`typeName`/`identity`/`compare`) |
+| `core.result` | `Result<T, E>`, `?`, combinators (implemented: `isOk`, `isErr`, `ok`, `err`, `unwrapOr`, `unwrapOrElse`, `map`, `mapErr`, `andThen`, `unwrap`, `expect`, `mapOr`, `or`, `inspect`; `?` on `Option` is not implemented) |
+| `core.iter` | `Range` (`start`, `end`, `isInclusive`, `contains`, `len`, `isEmpty`, `values`, `iter`, `first`, `last`) and built-in lazy `Iterator<T>` with adapters and terminal operations (implemented; user traits and an `IntoIterator` protocol are design-only) |
 | `core.cmp` | `Eq`, `Ord`, `PartialOrd`, `Ordering` |
 | `core.hash` | `Hasher`, `Hash`, the default SipHash-1-3 |
 | `core.num` | integer/float traits, checked/wrapping/saturating ops, `NonZero` |
@@ -71,8 +142,8 @@ without a heap.
 
 | Module | Contents | Notes |
 |---|---|---|
-| `alloc.list` | `List<T>`; constructors `new`, `of`, `withCapacity`, `zeros`, `in(allocator)`; `push`, `pop`, `insert`, `remove`, `retain`, `len`, `view(range)`, `viewMut(range)`, `splitMut(n)`, `take(n) -> &[T]`, `sort`, `sorted`, `sortBy`, `sortByDescending`, `join`, `enumerate` | design; 0.3 has eager `map`/`filter` and no lazy adapters |
-| `alloc.map` | `Map<K, V, H = DefaultHasher>`, `Set<T>`; `get`, `getOrInsert` (returns a write view), `update(key, default, f)`, `entries()` yielding `Entry { key: view K, value: view V }` | hash, insertion order unspecified outside determinism mode |
+| `alloc.list` | `List<T>`; constructors `new`, `of`, `withCapacity`, `zeros`, `in(allocator)`; `push`, `pop`, `insert`, `remove`, `retain`, `len`, `view(range)`, `viewMut(range)`, `splitMut(n)`, `take(n) -> &[T]`, `sort`, `sorted`, `sortBy`, `sortByDescending`, `join`, `enumerate` | design; the reference toolchain implements the eager `List` subset (index searches, `contains`, `first`/`last`, `reversed`, `removeAt`, `insert`, `remove -> Bool`, `clear`, `push`/`add`, `map`/`filter`, `any`/`all`/`find`/`findIndex`/`count`/`forEach`/`fold`/`reduce`, `sorted`/`sortedBy`, `sort`/`sortBy`) and no lazy adapters |
+| `alloc.map` | `Map<K, V, H = DefaultHasher>`, `Set<T>`; `get`, `getOrInsert` (returns a write view), `update(key, default, f)`, `entries()` yielding `Entry { key: view K, value: view V }` | design: hash map/set and entry API; the reference toolchain implements `Map<K, V>` and `Set<T>` with linear `==` equality, insertion-order iteration and no hashing |
 | `alloc.sorted` | `SortedMap`, `SortedSet`, `BTree` | deterministic iteration |
 | `alloc.text` | owning `Text`, `TextBuilder` | UTF-8, no integer indexing |
 | `alloc.boxed` | `Box<T>`; `new`, `get -> view T`, `getMut -> mut T`, `take -> T` (no implicit deref) | unique heap value |
@@ -91,8 +162,10 @@ capability as a parameter; none uses a global.
 
 | Module | Contents | Capability |
 |---|---|---|
-| `std.io` | implemented: `input`, `readLine`, `readAll`, `write`, `print`, `println`, `writeln`, `eprint`, `eprintln`, `flush`, `Stdin`, `Stdout`, `Stderr`; design: `Reader`, `Writer`, `Buffered` | `Stdout`/`Stderr`/`Stdin` |
+| `std.io` | implemented: `input`, `ask`, `readInt`, `readLine`, `readAll`, `write`, `print`, `println`, `writeln`, `eprint`, `eprintln`, `flush`, `Stdin`, `Stdout`, `Stderr`; design: generic `Reader`, `Writer`, `Buffered` interfaces | `Stdout`/`Stderr`/`Stdin` |
 | `std.math` | implemented: `PI`, `TAU`, `E`, `abs`, `min`, `max`, `clamp`, `sqrt`, `cbrt`, `pow`, `exp`, `ln`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `floor`, `ceil`, `round`, `trunc`, `hypot`, `sign`, `lerp`, `inverseLerp`, `remap`, `smoothstep`, `degrees`, `radians`, `isNaN`, `isInfinite`, `gcd`, `lcm`, `isPrime`, `factorial`, `seed`, `random`, `randomRange`, `randomInt`, `randomBool`, `randomGaussian`, `randomNormal`, `noise`, `noise2`, `perlin`, `perlin2`, `fbm`, `fbm1` | none (SplitMix64 generator with a fresh seed each run; explicit `seed` is deterministic; random helpers are not `pure`) |
+| `std.text` | implemented: `trim`, `toLower`, `toUpper`, `split`, `splitWhitespace`, `join`, `contains`, `startsWith`, `endsWith`, `replace`, `chars`, `lines`, `bytes`, `encodeUtf8`, `decodeUtf8`, `repeat`, `encodeHex`, `decodeHex`, `encodeBase64`, `decodeBase64`, `codePoints`, `fromCodePoints`, `charAt`; existing `Text` methods stay available, including Unicode-indexed `charAt`, `codePointAt`, `slice`, `indexOf`, `lastIndexOf`; `TextBuilder`; design: UTF-16, other encodings, Unicode categories/normalization, regex | none |
+| `std.collections` | implemented built-ins: `List`, fixed arrays, `Map`, `Set`, `Queue`, `Stack`, `Deque`, `TextBuilder` methods and conversions; no module namespace yet; design: lazy `Iterator` adapters, collection traits/interfaces, persistent collections | none |
 | `std.fs` | `File`, `Dir`, `Metadata`, `Path`; `File.readText`, `readAll`, `writeText`, `writeAll`, `open`, `chunks(size)`, `chunkBatches(chunk, maxInFlight)` (bounded streaming), `MappedFile`; `Dir.open`, `createAll`, `entries`, `join`; atomic replace | `Fs` |
 | `std.net` | `TcpListener`, `TcpStream`, `UdpSocket`, `resolve` | `Net` |
 | `std.http` | `Client` (pooling, TLS, redirects, timeouts), `Server` primitives (routing is a package) | `Net` + a `Tls` config |
@@ -139,9 +212,10 @@ Deliberately **not** in `std`:
 1. **No global state.** No global logger, no global allocator, no global RNG, no
    global config. Everything is a value.
 2. **Capabilities are parameters**, never looked up from a thread-local.
-3. **Collections are eager in 0.3.** `List.map` and `List.filter` return a new
-   `List` immediately. Iterator adapters, lazy pipelines and `.collect()` are a
-   future design, not a 0.3 API. `for` iterates a collection value.
+3. **Collections are eager in 0.3.** `List.map`, `List.filter` and the other
+   higher-order `List` methods return their results immediately. Iterator
+   adapters, lazy pipelines and `.collect()` are a future design, not a 0.3 API.
+   `for` iterates a collection value, including `Set`.
 4. **Allocation is explicit.** A function that allocates says so in its effect
    set; `TextBuilder` exists where repeated concatenation would be quadratic.
 5. **Errors are typed and small.** `IOError` has a `kind` enum and a source, not a
@@ -166,18 +240,48 @@ fn main() {
     values.push(5)
     print(doubled)                                  // [2, 4, 6, 8]
     print(evens)                                    // [2, 4]
+    print(values.any(|value| value > 3))           // true: eager, short-circuits
+    print(values.fold(0, |total, value| total + value)) // 15
 
     var scores: Map<Text, Int> = map { "Ada": 100 }
     print(scores["Ada"] ?? 0)                       // 100
     print(scores["missing"] ?? -1)                  // -1: .None, not a panic
     for (name, score) in scores.sorted() { print("{name} {score}") }
+
+    let unique: Set<Int> = Set.of(1, 2, 1, 3)
+    print(unique)                                   // {1, 2, 3}
+    print(unique.contains(3))                       // true
 }
 ```
 
-`map` and `filter` are ordinary eager methods. A later change that makes them
-lazy would be a breaking change and needs an edition, so 0.3 code can rely on
-the result being independent of later pushes to the source list. `.collect()`
-does not exist in 0.3.
+`map`, `filter` and the higher-order queries are ordinary eager methods. A
+later change that makes them lazy would be a breaking change and needs an
+edition, so 0.3 code can rely on the result being independent of later pushes
+to the source list. `.collect()` does not exist in 0.3.
+
+`any`, `all`, `find` and `findIndex` short-circuit as soon as the result is
+known. `count`, `forEach`, `map`, `filter`, `retain`, `fold` and `reduce` visit
+all elements, except that `reduce` returns `.Some(element)` for a single
+element without calling its callback and returns `.None` for an empty list.
+`fold(initial, combine)` returns `initial` for an empty list. Callbacks take
+one value (two for `fold`/`reduce` combine), cannot use `throws`, never run on
+an empty list and are allowed in `pure` functions. `forEach` actions return
+`Unit`.
+
+List utilities follow the same eager, value-returning rules. `indexOf`,
+`lastIndexOf`, `contains`, `first` and `last` read without changing the list;
+`removeAt` returns `.None` for an out-of-range index and leaves the list
+unchanged; `insert(index, value)` accepts `0..=len` and panics outside that
+range without clamping; `remove(value)` removes the first equal element and
+returns a `Bool`; `add(value)` is an alias of `push(value)` and appends at the
+end; `reversed()` returns a new list while `reverse()` changes the list in
+place. All length-changing list methods are rejected with `M030` during
+`for mut` iteration. Queue, stack and deque reads/removals return `Option`,
+mutating operations need a mutable place, `for mut` over them reports `T034`,
+and their JSON form is an array. `chunked`, `take` and `drop` are eager and
+copy; `take(0)` and `drop(0)` return valid boundary results, while
+`chunked(0)`, `take(-1)` and `drop(-1)` panic. The methods are predeclared on
+the built-in types; there is no `std.collections` namespace yet.
 
 ## 14.6 JSON: the worked example
 
@@ -278,6 +382,8 @@ Encoding follows one rule set, and decoding is symmetric:
 - An explicit `null` decodes to `.None` for an ordinary `Option<T>`, and to
   `Some(Json.Null)` for `Json?`.
 - `Option<Option<T>>` is rejected: one spelling of absence is enough.
+- A `Set<T>` is encoded as a JSON array in insertion order; decoding an array
+  into `Set<T>` removes duplicate equal values.
 
 ### Limits and errors
 
@@ -314,3 +420,36 @@ Encoding follows one rule set, and decoding is symmetric:
 
 That list is the boundary between a standard library and a framework, and it is
 enforced by the inclusion test in §14.1.
+
+## 14.9 Backend conformance
+
+Every documented standard-library module MUST behave identically on the
+interpreter, bytecode VM and fused VM. Native compilation may implement a
+documented subset of modules and APIs in its current tier; every API outside
+that subset MUST fail the native build with `N001` and write no executable, and
+the exact subset and remaining limits MUST be listed in `docs/backends.md`.
+Feature conformance cases in `tests/conformance/` exercise the four models and
+may declare an expected native `N001` only for such a documented limit.
+Known non-`N001` native limits (currently ASCII-only `Text` case mapping and
+process-lifetime allocation) MUST be documented and are not claimed as parity;
+they are tracked with the native conformance matrix.
+
+## 14.10 Extended foundations (24 December 2026)
+
+The following opt-in modules are part of the predeclared standard library:
+`std.crypto` (SHA-1/256/512, HMAC-SHA-256, CRC-32, OS random, hex and
+constant-time comparison), `std.io` buffered and memory reader/writer streams,
+`std.fs` temporary entries, richer metadata, permissions, symlinks and walked
+directories, `std.data` JSON-lines/CSV streaming, XML/TOML helpers and generic
+trait-based `serialize`/`deserialize`, `std.text` UTF-16/UTF-32/URL codecs,
+Unicode normalization and character classification, `std.time` `Duration` and
+`DateTime` arithmetic and parsing/formatting, `std.sys` environment mutation
+and child-process pipelines, `std.concurrent` channels, mutexes, atomics and
+task queues, `std.net` TCP/UDP sockets, `std.reflect`/`std.debug`/`std.test`/
+`std.bench`, `std.db` JSON document tables, `std.media` RGBA images and
+PPM/BMP/WAV codecs, and `std.gui` headless widget trees, layout, events and
+SVG rendering. `Iterable<T>`, `Iterator<T>`, `Comparable`, `Equatable`,
+`ToText`, `Hash`, `Clone`, `Default`, `Serializable`, `Reader` and `Writer` are
+predeclared traits. The interpreter, bytecode VM and fused VM implement every
+module; native support is limited to the documented subset in `docs/backends.md`
+and reports `N001` for anything outside it.

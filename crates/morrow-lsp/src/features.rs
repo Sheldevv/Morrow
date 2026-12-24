@@ -257,6 +257,37 @@ impl Document {
         indices
     }
 
+    /// Dotted identifier path immediately left of `dot`, such as `std.text`.
+    fn dotted_name_before(&self, dot: usize) -> Option<String> {
+        let before = self.source.get(..dot)?.trim_end();
+        let bytes = before.as_bytes();
+        let mut end = before.len();
+        let mut segments = Vec::new();
+        loop {
+            while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+                end -= 1;
+            }
+            let segment_end = end;
+            while end > 0 && (bytes[end - 1].is_ascii_alphanumeric() || bytes[end - 1] == b'_') {
+                end -= 1;
+            }
+            if end == segment_end {
+                break;
+            }
+            segments.push(before[end..segment_end].to_string());
+            while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+                end -= 1;
+            }
+            if end > 0 && bytes[end - 1] == b'.' {
+                end -= 1;
+                continue;
+            }
+            break;
+        }
+        segments.reverse();
+        (!segments.is_empty()).then(|| segments.join("."))
+    }
+
     /// Module index and member path immediately left of `dot`, when the
     /// expression starts with an alias or a module/package path.
     fn qualified_before(&self, dot: usize) -> Option<(usize, Vec<String>)> {
@@ -910,6 +941,11 @@ pub fn completion(document: &Document, offset: usize) -> Json {
             push_method_items(document, &type_name, &mut items);
             return Json::Array(items);
         }
+        if let Some(prefix) = document.dotted_name_before(dot) {
+            if push_builtin_path_members(&prefix, None, &mut items) {
+                return Json::Array(items);
+            }
+        }
         let before = document.source[..dot].trim_end();
         let left = &before[before
             .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
@@ -919,6 +955,21 @@ pub fn completion(document: &Document, offset: usize) -> Json {
             return Json::Array(items);
         }
         return Json::Array(items);
+    }
+
+    let partial_start = trimmed
+        .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    let partial = &trimmed[partial_start..];
+    let prefix_part = trimmed[..partial_start].trim_end();
+    if !partial.is_empty() && prefix_part.ends_with('.') {
+        let dot = prefix_part.len() - 1;
+        if let Some(prefix) = document.dotted_name_before(dot) {
+            if push_builtin_path_members(&prefix, Some(partial), &mut items) {
+                return Json::Array(items);
+            }
+        }
     }
 
     if trimmed.ends_with('@') {
@@ -1178,7 +1229,10 @@ fn push_method_items(document: &Document, type_name: &str, items: &mut Vec<Json>
         }
         items.push(Json::object(fields));
     }
-    for method in builtins::builtin_methods(type_name) {
+    for method in builtins::builtin_methods(type_name)
+        .iter()
+        .chain(builtins::extra_builtin_methods(type_name).iter())
+    {
         items.push(Json::object(vec![
             ("label", Json::text(method.name)),
             ("kind", Json::Int(2)),
@@ -1382,6 +1436,11 @@ pub fn hover(document: &Document, offset: usize) -> Json {
                 return hover_external_symbol(document, symbol, span);
             }
             return Json::Null;
+        }
+        if let Some(prefix) = document.dotted_name_before(dot) {
+            if let Some(function) = builtins::path_function(&format!("{prefix}.{word}")) {
+                return hover_markdown(function.signature, function.doc, span, document);
+            }
         }
         if let Some(type_name) = document.receiver_type(dot) {
             if let Some(method) = document.symbols.resolve(word, offset, Some(&type_name)) {
@@ -1663,6 +1722,50 @@ fn push_external_variant(symbol: &crate::symbols::Symbol, items: &mut Vec<Json>)
     items.push(Json::object(fields));
 }
 
+fn push_builtin_path_members(prefix: &str, filter: Option<&str>, items: &mut Vec<Json>) -> bool {
+    let dot_prefix = format!("{prefix}.");
+    let mut found = false;
+    let mut modules = Vec::new();
+    let mut seen_modules = HashSet::new();
+    for function in builtins::PATH_FUNCTIONS {
+        let Some(rest) = function.name.strip_prefix(&dot_prefix) else {
+            continue;
+        };
+        if rest.is_empty() {
+            continue;
+        }
+        if let Some((module, _)) = rest.split_once('.') {
+            if filter.is_none_or(|filter| module.starts_with(filter)) && seen_modules.insert(module)
+            {
+                modules.push(module);
+            }
+            continue;
+        }
+        if filter.is_some_and(|filter| !rest.starts_with(filter)) {
+            continue;
+        }
+        found = true;
+        items.push(Json::object(vec![
+            ("label", Json::text(rest)),
+            ("kind", Json::Int(3)),
+            ("detail", Json::text(function.signature)),
+            ("documentation", markdown(function.doc)),
+        ]));
+    }
+    for module in modules {
+        found = true;
+        items.push(Json::object(vec![
+            ("label", Json::text(module)),
+            ("kind", Json::Int(9)),
+            (
+                "detail",
+                Json::text(format!("builtin module {prefix}.{module}")),
+            ),
+        ]));
+    }
+    found
+}
+
 fn push_module_members(
     document: &Document,
     module_index: usize,
@@ -1804,6 +1907,17 @@ pub fn signature_help(document: &Document, offset: usize) -> Json {
                         &symbol.detail,
                         &params_of_detail(&symbol.detail),
                         symbol.doc.as_deref(),
+                    ));
+                }
+            }
+        }
+        if signatures.is_empty() {
+            if let Some(prefix) = document.dotted_name_before(dot) {
+                if let Some(function) = builtins::path_function(&format!("{prefix}.{name}")) {
+                    signatures.push(signature_json(
+                        function.signature,
+                        &params_of_detail(function.signature),
+                        Some(function.doc),
                     ));
                 }
             }
@@ -2633,6 +2747,7 @@ fn hints_in_expr(
         ExprKind::Loop { block, .. } | ExprKind::Block(block) | ExprKind::Unsafe(block) => {
             hints_in_block(document, block, hints, seen)
         }
+        ExprKind::Spread(inner) => hints_in_expr(document, inner, hints, seen),
         ExprKind::While { cond, body, .. } => {
             hints_in_expr(document, cond, hints, seen);
             hints_in_block(document, body, hints, seen);
@@ -2962,6 +3077,148 @@ mod tests {
                 .unwrap()
                 .as_str(),
             Some("fn greet(name: Text) -> Text")
+        );
+    }
+
+    #[test]
+    fn completes_and_hovers_new_collection_and_text_members() {
+        let source = "fn main() {\n    var q: Queue<Int> = Queue.new()\n    q.\n}\n";
+        let doc = document(source);
+        let offset = source.find("q.\n").unwrap() + 2;
+        let items = completion(&doc, offset);
+        let labels = items
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.get("label").unwrap().as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        for method in ["enqueue", "dequeue", "front", "back", "values", "len"] {
+            assert!(labels.contains(&method.to_string()), "{labels:?}");
+        }
+
+        let builder_source = "fn main() {\n    var b = TextBuilder.new()\n    b.\n}\n";
+        let builder_doc = document(builder_source);
+        let builder_offset = builder_source.find("b.\n").unwrap() + 2;
+        let builder_items = completion(&builder_doc, builder_offset);
+        let builder_labels = builder_items
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.get("label").unwrap().as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        for method in ["append", "appendChar", "appendLine", "clear", "build"] {
+            assert!(
+                builder_labels.contains(&method.to_string()),
+                "{builder_labels:?}"
+            );
+        }
+
+        let constructor_source = "fn main() {\n    let q = Queue.\n}\n";
+        let constructor_doc = document(constructor_source);
+        let constructor_offset = constructor_source.find("Queue.").unwrap() + 6;
+        let constructor_items = completion(&constructor_doc, constructor_offset);
+        let constructor_labels = constructor_items
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.get("label").unwrap().as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert!(
+            constructor_labels.contains(&"new".to_string()),
+            "{constructor_labels:?}"
+        );
+        assert!(
+            constructor_labels.contains(&"of".to_string()),
+            "{constructor_labels:?}"
+        );
+
+        let hover_source =
+            "fn main() {\n    let q: Queue<Int> = Queue.of(1)\n    q.enqueue(2)\n}\n";
+        let hover_doc = document(hover_source);
+        let hovered = hover(&hover_doc, hover_source.find("enqueue").unwrap() + 1);
+        let text = hovered
+            .get("contents")
+            .unwrap()
+            .get("value")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        assert!(text.contains("fn enqueue(value: T)"), "{text}");
+
+        let text_hover_source = "fn main() {\n    print(std.text.encodeHex(\"hi\"))\n}\n";
+        let text_doc = document(text_hover_source);
+        let text_hovered = hover(&text_doc, text_hover_source.find("encodeHex").unwrap() + 2);
+        let text_value = text_hovered
+            .get("contents")
+            .unwrap()
+            .get("value")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        assert!(text_value.contains("std.text.encodeHex"), "{text_value}");
+
+        let module_source = "fn main() {\n    std.text.\n}\n";
+        let module_doc = document(module_source);
+        let module_offset = module_source.find("std.text.").unwrap() + 9;
+        let module_items = completion(&module_doc, module_offset);
+        let module_labels = module_items
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.get("label").unwrap().as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert!(
+            module_labels.contains(&"encodeHex".to_string()),
+            "{module_labels:?}"
+        );
+        assert!(
+            module_labels.contains(&"decodeBase64".to_string()),
+            "{module_labels:?}"
+        );
+        assert!(
+            module_labels.contains(&"fromCodePoints".to_string()),
+            "{module_labels:?}"
+        );
+
+        let partial_source = "fn main() {\n    std.text.enc\n}\n";
+        let partial_doc = document(partial_source);
+        let partial_offset = partial_source.find("std.text.enc").unwrap() + 12;
+        let partial_items = completion(&partial_doc, partial_offset);
+        let partial_labels = partial_items
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.get("label").unwrap().as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert!(
+            partial_labels.contains(&"encodeHex".to_string()),
+            "{partial_labels:?}"
+        );
+        assert!(
+            partial_labels.contains(&"encodeBase64".to_string()),
+            "{partial_labels:?}"
+        );
+        assert!(
+            !partial_labels.contains(&"decodeHex".to_string()),
+            "{partial_labels:?}"
+        );
+
+        let signature_source = "fn main() { print(std.text.encodeHex(\"hi\")) }\n";
+        let signature_doc = document(signature_source);
+        let signature_offset = signature_source.find("\"hi\"").unwrap() + 2;
+        let signature_value = signature_help(&signature_doc, signature_offset);
+        let signature = &signature_value
+            .get("signatures")
+            .unwrap()
+            .as_array()
+            .unwrap()[0];
+        assert_eq!(
+            signature.get("label").unwrap().as_str(),
+            Some("fn std.text.encodeHex(text: Text) -> Text")
+        );
+        assert_eq!(
+            signature_value.get("activeParameter").unwrap().as_i64(),
+            Some(0)
         );
     }
 

@@ -18,11 +18,16 @@ reproducible):
    toolchain execution tests.
 4. `python3 tools/check_spec.py`
 5. `python3 tools/check_examples.py --historical`
-6. `python3 tools/build_website.py --check`
-7. `python3 tools/build_wasm.py`, then `git diff --exit-code --
+6. `python3 tools/conformance.py --examples --features --write-inventory`, then
+   `git diff --exit-code -- docs/conformance` — every runnable example and
+   feature conformance case runs on the interpreter, bytecode VM, fused VM and
+   native backend; native `N001` diagnostics are reported separately and the
+   committed inventory must match the results.
+7. `python3 tools/build_website.py --check`
+8. `python3 tools/build_wasm.py`, then `git diff --exit-code --
    website/wasm/morrow.wasm` — the committed playground module must match the
    current Rust sources.
-8. `node --test hosting/test/unit.test.mjs hosting/test/wasm.test.mjs` — the
+9. `node --test hosting/test/unit.test.mjs hosting/test/wasm.test.mjs` — the
    Worker helpers and every manifest example through the WebAssembly
    interpreter and bytecode VM, plus native C generation.
 
@@ -205,6 +210,7 @@ checksums to verify downloaded `morrowvm-*` archives.
    cargo test --workspace --locked
    python3 tools/check_spec.py
    python3 tools/check_examples.py --historical
+   python3 tools/conformance.py --examples --features
    python3 tools/check_release.py --tag vX.Y.Z
    python3 tools/build_website.py --check
    python3 tools/build_wasm.py

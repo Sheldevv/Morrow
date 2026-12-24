@@ -1,0 +1,64 @@
+// Variadic parameters and explicit spread.
+use std.text
+
+fn sum(numbers: Number...) -> Number {
+    var total: Number = 0
+    for number in numbers {
+        total += number
+    }
+    return total
+}
+
+fn legacyTotal(...numbers: Int) -> Int {
+    var total: Int = 0
+    for number in numbers {
+        total += number
+    }
+    return total
+}
+
+fn labelled(prefix: Text, words: Text...) -> Text {
+    let joined = std.text.join(words, "|")
+    return "{prefix}:{joined}"
+}
+
+fn joinWith(separator: Text = ",", words: Text...) -> Text {
+    return std.text.join(words, separator)
+}
+
+class Basket {
+    base: Int
+
+    fn total(extra: Int...) -> Int {
+        var total: Int = self.base
+        for value in extra {
+            total += value
+        }
+        return total
+    }
+}
+
+fn main() {
+    let values = [1, 2, 3]
+    print(sum())
+    print(sum(1))
+    print(sum(1, 2, 3))
+    print(sum(...values))
+    print(sum(1, ...values, 4))
+    print(legacyTotal(4, 5))
+    print(labelled("items", "a", "b"))
+    print(labelled("items", ...["x", "y"]))
+    print(joinWith())
+    print(joinWith("-", "a", "b"))
+    print(labelled(prefix: "named", ...["m", "n"]))
+
+    let basket = Basket(10)
+    print(basket.total())
+    print(basket.total(1, 2, 3))
+    print(basket.total(...values))
+    let empty: Int[] = []
+    print(basket.total(...empty))
+
+    // A normal array parameter still takes the array itself, not spread.
+    print(values.len())
+}

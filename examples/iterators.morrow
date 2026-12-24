@@ -1,0 +1,34 @@
+// Lazy Iterator pipelines over lists and generated values.
+fn main() {
+    let numbers = List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+
+    let squares = numbers
+        .iter()
+        .filter(|value| value % 2 == 0)
+        .map(|value| value * value)
+        .take(3)
+        .toList()
+    print(squares)
+
+    print(numbers.iter().skip(5).sum())
+    print(numbers.iter().takeWhile(|value| value < 5).toList())
+    print(numbers.iter().fold(0, |total, value| total + value))
+
+    var lazy = numbers.iter()
+    print(lazy.peek())
+    print(lazy.next())
+    print(lazy.next())
+    print(lazy.toList())
+
+    let words = List.of("alpha", "beta")
+    print(words.iter().enumerate().toList())
+    print(words.iter().zip(List.of(1, 2).iter()).toList())
+    print(words.iter().chain(List.of("gamma").iter()).toList())
+    print(words.iter().flatMap(|word| List.of(word.len(), word.len() * 10)).toList())
+
+    var empty: Iterator<Int> = Iterator.new()
+    print(empty.next())
+    print(Iterator.of(3, 1, 2).map(|value| value * 2).toSet())
+    print(words.iter().join(" | "))
+    print(numbers.iter().reduce(|left, right| left + right))
+}

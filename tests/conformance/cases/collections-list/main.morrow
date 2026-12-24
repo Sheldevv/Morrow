@@ -1,0 +1,36 @@
+fn main() {
+    var xs = [3, 1, 2]
+    print(xs.len())
+    print(xs.isEmpty())
+    print(xs.first() ?? 0)
+    print(xs.last() ?? 0)
+    print(xs.indexOf(1))
+    print(xs.contains(9))
+    print(xs.reversed())
+    xs.insert(0, 8)
+    xs.push(5)
+    print(xs)
+    print(xs.removeAt(1) ?? 0)
+    print(xs.remove(5))
+    print(xs.any(|x| x > 7))
+    print(xs.all(|x| x > 0))
+    print(xs.find(|x| x > 3) ?? 0)
+    print(xs.count(|x| x > 2))
+    print(xs.fold(0, |a, b| a + b))
+    print(xs.sorted())
+    print(xs.map(|x| x * 2))
+    print(xs.filter(|x| x % 2 == 0))
+    print(xs.take(2))
+    print(xs.drop(1))
+    print(xs.join("-"))
+    print([1, 2, 3].chunked(2))
+    print([1, 2].flatMap(|x| [x, x * 10]))
+    for mut value in xs {
+        value += 1
+    }
+    xs.push(0)
+    print(xs)
+    var ys = [1, 2]
+    ys.add(3)
+    print(ys)
+}

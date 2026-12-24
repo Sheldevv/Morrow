@@ -585,7 +585,10 @@ impl<'a> Collector<'a> {
                     self.expr(&arg.value, scope);
                 }
             }
-            ExprKind::Unary { expr, .. } | ExprKind::Try(expr) | ExprKind::Cast { expr, .. } => {
+            ExprKind::Unary { expr, .. }
+            | ExprKind::Try(expr)
+            | ExprKind::Cast { expr, .. }
+            | ExprKind::Spread(expr) => {
                 self.expr(expr, scope);
             }
             ExprKind::Binary { left, right, .. }
@@ -645,9 +648,13 @@ impl<'a> Collector<'a> {
             } => {
                 self.expr(iter, scope);
                 let element = self.types.get(&iter.span.start).and_then(|ty| match ty {
-                    Ty::List(inner) | Ty::Array(inner, _) | Ty::Slice(inner) => {
-                        Some((**inner).clone())
-                    }
+                    Ty::List(inner)
+                    | Ty::Array(inner, _)
+                    | Ty::Slice(inner)
+                    | Ty::Set(inner)
+                    | Ty::Queue(inner)
+                    | Ty::Stack(inner)
+                    | Ty::Deque(inner) => Some((**inner).clone()),
                     Ty::Map(key, value) => {
                         Some(Ty::Tuple(vec![(**key).clone(), (**value).clone()]))
                     }
@@ -741,6 +748,66 @@ fn inferred_expression_type(collector: &Collector<'_>, expr: &Expr) -> Option<Ty
             .find(|symbol| symbol.name == path[0] && symbol.name_span.start < expr.span.start)
             .and_then(|symbol| symbol.ty.clone()),
         ExprKind::StructLit { path, .. } => path.last().cloned().map(Ty::Named),
+        ExprKind::Call { callee, args } => {
+            let ExprKind::Path(path) = &callee.kind else {
+                return None;
+            };
+            match path
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                ["TextBuilder", "new"] => Some(Ty::TextBuilder),
+                ["Regex", "new"] => Some(Ty::Regex),
+                ["ArgParser", "new"] => Some(Ty::ArgParser),
+                ["Float", "parse"] => Some(Ty::Float),
+                ["Bool", "parse"] => Some(Ty::Bool),
+                ["Iterator", "of"] => args
+                    .first()
+                    .and_then(|arg| inferred_expression_type(collector, &arg.value))
+                    .map(|inner| Ty::Iterator(Box::new(inner))),
+                ["Queue", "of"] => args
+                    .first()
+                    .and_then(|arg| inferred_expression_type(collector, &arg.value))
+                    .map(Ty::queue),
+                ["Stack", "of"] => args
+                    .first()
+                    .and_then(|arg| inferred_expression_type(collector, &arg.value))
+                    .map(Ty::stack),
+                ["Deque", "of"] => args
+                    .first()
+                    .and_then(|arg| inferred_expression_type(collector, &arg.value))
+                    .map(Ty::deque),
+                _ => None,
+            }
+        }
+        ExprKind::MethodCall {
+            receiver,
+            name,
+            args,
+            ..
+        } => {
+            let ExprKind::Path(path) = &receiver.kind else {
+                return None;
+            };
+            match (path.last().map(String::as_str), name.as_str()) {
+                (Some("TextBuilder"), "new") => Some(Ty::TextBuilder),
+                (Some("Queue"), "of") => args
+                    .first()
+                    .and_then(|arg| inferred_expression_type(collector, &arg.value))
+                    .map(Ty::queue),
+                (Some("Stack"), "of") => args
+                    .first()
+                    .and_then(|arg| inferred_expression_type(collector, &arg.value))
+                    .map(Ty::stack),
+                (Some("Deque"), "of") => args
+                    .first()
+                    .and_then(|arg| inferred_expression_type(collector, &arg.value))
+                    .map(Ty::deque),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -884,6 +951,11 @@ pub fn type_ty(ty: &TypeExpr) -> Option<Ty> {
                     Box::new(type_ty(&args[0])?),
                     Box::new(type_ty(&args[1])?),
                 )),
+                "Set" if args.len() == 1 => Some(Ty::set(type_ty(&args[0])?)),
+                "Queue" if args.len() == 1 => Some(Ty::queue(type_ty(&args[0])?)),
+                "Stack" if args.len() == 1 => Some(Ty::stack(type_ty(&args[0])?)),
+                "Deque" if args.len() == 1 => Some(Ty::deque(type_ty(&args[0])?)),
+                "TextBuilder" if args.is_empty() => Some(Ty::TextBuilder),
                 "Option" if args.len() == 1 => Some(Ty::option(type_ty(&args[0])?)),
                 other => Some(Ty::Named(other.to_string())),
             }

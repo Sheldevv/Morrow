@@ -1,0 +1,9 @@
+fn main(fs: Fs) throws IOError {
+    let text = fs.readText("data.txt")?
+    print("read: {text.trim()}")
+    fs.writeText("output.txt", "written {text.trim()}\n")?
+    let again = fs.readText("output.txt")?
+    print(again.trim())
+    print(fs.exists("output.txt"))
+    print(fs.exists("missing.txt"))
+}

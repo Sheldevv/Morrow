@@ -43,6 +43,10 @@ jobs:
         run: python3 tools/check_spec.py
       - name: Check examples
         run: python3 tools/check_examples.py --historical
+      - name: Check backend conformance and inventory
+        run: |
+          python3 tools/conformance.py --examples --features --write-inventory
+          git diff --exit-code -- docs/conformance
       - name: Check generated website docs
         run: python3 tools/build_website.py --check
       - name: Build WebAssembly playground compiler

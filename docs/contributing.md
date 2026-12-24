@@ -40,7 +40,8 @@ tools, registry, website, editor extensions and documentation.
 | `website/` | Static website served by the registry, with Monaco Editor and the playground WebAssembly module |
 | `hosting/` | FreeBuff Sites Worker for the hosted website and registry API (JavaScript, D1, R2) |
 | `tests/browser/` | Playwright browser tests and their static test server |
-| `tools/` | Specification, example, website and release checks |
+| `tools/` | Specification, example, backend conformance (`conformance.py`), website and release checks |
+| `tests/conformance/` | Backend-neutral feature cases, multi-file/resource projects, expected outputs and `manifest.tsv` |
 | `spec/` | Numbered language specification |
 | `docs/` | User and developer guides |
 | `examples/` | Current examples (`manifest.tsv`) and historical programs |
@@ -55,6 +56,7 @@ cargo build --workspace
 cargo test --workspace
 python3 tools/check_spec.py
 python3 tools/check_examples.py --historical
+python3 tools/conformance.py --examples --features
 python3 tools/build_website.py --check
 node --test hosting/test/unit.test.mjs
 node --test hosting/test/wasm.test.mjs
@@ -90,10 +92,14 @@ scripts).
 3. Make the bytecode VM and fused executable behave the same through the
    shared evaluator.
 4. Extend the native backend only where it can match the same semantics;
-   otherwise it must refuse with `N001` and write no output.
+   otherwise it must refuse with `N001` and write no output. Maintain the
+   matrix in [backends.md](backends.md) and the native limitation list.
 5. Add or update an example listed in `examples/manifest.tsv`, or a focused
-   cargo test.
-6. Run all checks above.
+   cargo test. For cross-backend behaviour, add or update a feature case in
+   `tests/conformance/cases/` and its row in `tests/conformance/manifest.tsv`;
+   declare `n001` only for a documented native limit.
+6. Run `python3 tools/conformance.py --examples --features --write-inventory`
+   after changing behaviour or coverage, then run all checks above.
 
 ## Working on the website
 

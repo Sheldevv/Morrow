@@ -105,3 +105,14 @@ VM or a fused executable.
   with a clear message. `Stdin.readText` reports the failure as an `IOError`
   instead.
 - Input and output are not allowed in `pure` functions (`E010`).
+
+## Interactive input helpers
+
+`std.io.ask(prompt)` prints a prompt and reads one line. `std.io.readInt(prompt)`
+reads a line and parses an integer, returning `Result<Int, ParseError>` so
+invalid input is handled without a panic. Prompts flush output before reading.
+`std.cli.confirm(question, defaultYes)` performs a yes/no prompt that re-asks
+after invalid input and uses the default for an empty line;
+`std.cli.select(title, options)` displays a numbered menu and returns
+`Option<Int>` with a zero-based index (`.None` at end of input). These
+functions are not pure (`E010`). See [cli-apps.md](cli-apps.md).

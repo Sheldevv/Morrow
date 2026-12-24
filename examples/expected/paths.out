@@ -1,0 +1,15 @@
+base/dir/file.txt
+/abs.txt
+a/c/d.txt
+true
+false
+/base/other/file.txt
+/base/up.txt
+Some(base/dir)
+Option.None
+Some(file.txt)
+Some(archive.tar)
+Some(gz)
+Option.None
+[/, a, b, .., c]
+true

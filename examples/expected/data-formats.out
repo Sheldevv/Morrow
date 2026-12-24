@@ -1,0 +1,18 @@
+3
+[[name, age], [Ada, A., 36], [Linus, 55]]
+x,y
+1,2
+[[a, b], [1, 2]]
+true
+Some(Morrow)
+Some(3)
+Some(true)
+true
+Some(root)
+Some(1)
+2
+true
+true
+true
+Some(Morrow)
+{"name":"Morrow","tags":["lang","stdlib"]}

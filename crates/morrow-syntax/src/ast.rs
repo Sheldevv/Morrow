@@ -136,9 +136,13 @@ pub struct FnDecl {
     pub attributes: Vec<Attribute>,
     pub name: String,
     pub name_span: Span,
-    /// Type parameter names. Generic functions are parsed; the checker reports
-    /// them as unsupported until monomorphisation is implemented.
+    /// Type parameter names for generic functions, methods and `extend` methods.
+    /// The checker substitutes them and infers or checks explicit type arguments.
     pub generics: Vec<String>,
+    /// Trait bounds on the generic parameters (`fn f<T: Comparable>` or a
+    /// `where` clause). Empty for unbounded generic functions.
+    #[serde(default)]
+    pub bounds: Vec<GenericBound>,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub throws: Vec<TypeExpr>,
@@ -148,7 +152,18 @@ pub struct FnDecl {
     pub is_comptime: bool,
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
+    /// A trait method declaration without a body. Trait methods with a body
+    /// are default methods.
+    #[serde(default)]
+    pub is_abstract: bool,
     pub span: Span,
+}
+
+/// A bound on one type parameter: `T: Comparable + ToText`.
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct GenericBound {
+    pub param: String,
+    pub traits: Vec<TypeExpr>,
 }
 
 impl FnDecl {
@@ -223,6 +238,8 @@ pub struct StructDecl {
     pub name: String,
     pub name_span: Span,
     pub generics: Vec<String>,
+    #[serde(default)]
+    pub bounds: Vec<GenericBound>,
     pub kind: StructKind,
     pub fields: Vec<Field>,
     /// Auto-constructor parameters: `class Point(x: Number, y: Number) { ... }`.
@@ -268,6 +285,8 @@ pub struct EnumDecl {
     pub name: String,
     pub name_span: Span,
     pub generics: Vec<String>,
+    #[serde(default)]
+    pub bounds: Vec<GenericBound>,
     pub variants: Vec<Variant>,
 }
 
@@ -290,11 +309,22 @@ pub enum VariantFields {
 pub struct TraitDecl {
     pub name: String,
     pub name_span: Span,
+    #[serde(default)]
+    pub generics: Vec<String>,
+    #[serde(default)]
+    pub bounds: Vec<GenericBound>,
+    /// Supertraits named after `:`: `trait Comparable : Equatable { ... }`.
+    #[serde(default)]
+    pub supertraits: Vec<TypeExpr>,
     pub methods: Vec<FnDecl>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ExtendDecl {
+    #[serde(default)]
+    pub generics: Vec<String>,
+    #[serde(default)]
+    pub bounds: Vec<GenericBound>,
     pub target: TypeExpr,
     pub traits: Vec<TypeExpr>,
     pub methods: Vec<FnDecl>,
@@ -493,6 +523,7 @@ pub enum ExprKind {
     MethodCall {
         receiver: Box<Expr>,
         name: String,
+        type_args: Vec<TypeExpr>,
         args: Vec<Arg>,
     },
     StructLit {
@@ -573,6 +604,9 @@ pub enum ExprKind {
         ty: TypeExpr,
     },
     Unsafe(Block),
+    /// An explicit spread argument: `sum(...values)`. Valid only in a call
+    /// argument list that supplies a variadic parameter.
+    Spread(Box<Expr>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

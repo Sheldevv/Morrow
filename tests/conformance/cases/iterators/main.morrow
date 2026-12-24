@@ -1,0 +1,10 @@
+fn main() {
+    let numbers = List.of(1, 2, 3, 4, 5)
+    let squares = numbers.iter().filter(|value| value % 2 == 0).map(|value| value * value).toList()
+    print(squares)
+    print(numbers.iter().skip(2).sum())
+    print(numbers.iter().takeWhile(|value| value < 4).toList())
+    print(numbers.iter().fold(0, |total, value| total + value))
+    print(List.of(1, 2).iter().zip(List.of("a", "b").iter()).toList())
+    print(Iterator.of(3, 1, 2).map(|value| value * 2).toSet())
+}

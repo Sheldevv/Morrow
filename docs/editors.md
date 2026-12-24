@@ -87,11 +87,12 @@ shared checker; the language server does not implement its own import rules.
   covers project source files and project package members, not external
   dependency archives or C headers.
 - **Bytecode or VM-fused C-library builds.** `morrow build` supports
-  multi-file project sources in native, bytecode and fused modes. Bytecode
-  builds and prebuilt-runtime fusion reject C-library imports; native builds
-  link packaged C libraries, and `--fused` without explicit targets (or with
-  a host native target) uses the native standalone fallback for C-library
-  programs.
+  multi-file project sources in native, bytecode and fused modes. Bytecode and
+  fused builds run the full module semantics; the direct native build covers
+  its documented core and reports `N001` for other features. Bytecode builds
+  and prebuilt-runtime fusion reject C-library imports; native builds link
+  packaged C libraries, and `--fused` without explicit targets (or with a host
+  native target) uses the native standalone fallback for C-library programs.
 - **C function bodies.** C headers provide declarations and docs only; calling
   a C function in the interpreter panics with an explicit message.
 - **Completion in broken files.** Diagnostics still arrive, and completion falls

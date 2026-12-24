@@ -1,0 +1,47 @@
+// UTF-8 encode and decode helpers round-trip text and report invalid bytes.
+fn roundTrip(text: Text) -> Text pure {
+    let bytes = std.text.encodeUtf8(text)
+    return std.text.decodeUtf8(bytes) catch (_error) { "" }
+}
+
+fn main() {
+    let bytes = std.text.encodeUtf8("Aé")
+    print(bytes)
+    print(std.text.bytes("Aé") == bytes)
+    print(roundTrip("Aé"))
+
+    let raw: Int[3] = [65, 195, 169]
+    print(std.text.decodeUtf8(raw) catch (_error) { "?" })
+    let empty = std.text.decodeUtf8([]) catch (_error) { "?" }
+    print("[{empty}]")
+
+    print(std.text.decodeUtf8([255]).isErr())
+    print(std.text.decodeUtf8([256]).isErr())
+    match std.text.decodeUtf8([255]) {
+        .Ok(text) => print(text)
+        .Err(ParseError.Invalid(message)) => print(message)
+    }
+
+    var builder = TextBuilder.new()
+    builder.append("hé")
+    builder.appendChar('😀')
+    builder.appendLine("!")
+    print(builder.len())
+    print(builder.build() == "hé😀!\n")
+    builder.clear()
+    print(builder.isEmpty())
+
+    let sample = "hé😀"
+    print(sample.charAt(1).unwrapOr('?'))
+    print(sample.codePointAt(2).unwrapOr(-1))
+    print(sample.slice(1, 3).unwrapOr("?"))
+    print(sample.indexOf("😀").unwrapOr(-1))
+
+    print(std.text.encodeHex("hé"))
+    print(std.text.decodeHex("68C3A9") catch (_error) { "?" })
+    let encoded = std.text.encodeBase64("hé😀")
+    print(encoded)
+    print(std.text.decodeBase64(encoded) catch (_error) { "?" })
+    print(std.text.codePoints("hé😀"))
+    print(std.text.fromCodePoints([104, 233]) catch (_error) { "?" })
+}

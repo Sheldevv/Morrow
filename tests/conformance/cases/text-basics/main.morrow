@@ -1,0 +1,19 @@
+fn main() {
+    let s = "  Morrow Lang  "
+    print(s.trim())
+    print(s.trim().len())
+    print(s.trim().toUpper())
+    print(s.trim().toLower())
+    print(s.contains("row"))
+    print(s.startsWith("  Mo"))
+    print(s.endsWith("  "))
+    print("a,b,c".split(","))
+    print("a b  c".splitWhitespace())
+    print("one\ntwo".lines().join("|"))
+    print("abc".replace("b", "XY"))
+    print("hello".indexOf("l"))
+    print("hello".lastIndexOf("l"))
+    print("héllo".len())
+    print("hello".slice(1, 4))
+    print("abc".bytes())
+}

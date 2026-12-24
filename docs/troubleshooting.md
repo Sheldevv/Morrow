@@ -28,7 +28,9 @@ Check `[language] oop_mode` in `morrow.toml` and the diagnostic code:
 | `P0018`–`P0020` | Invalid import/glob/group/alias syntax. See [modules.md](modules.md) for accepted forms. |
 
 `morrow build` includes multi-file project sources in native, bytecode and
-fused builds. Bytecode builds and VM-fused target builds reject C-library
+fused builds. Bytecode and fused builds run the full project module semantics;
+the direct native build covers its documented core and reports `N001` for other
+language features. Bytecode builds and VM-fused target builds reject C-library
 imports; native builds link them, and C-library `--fused` programs use the
 native standalone executable. Explicit targets select each dependency's
 matching `native/<platform>/` library and require a C compiler for that target.
@@ -54,7 +56,7 @@ stub.
 ## A native build fails with `N001`
 
 The native backend covers a core of the language: scalars, control flow,
-functions and simple data. It refuses lists, maps, text formatting beyond
+functions and simple data. It refuses lists, sets, maps, text formatting beyond
 literals, capabilities and other features it cannot compile correctly. It
 writes no executable when it refuses.
 

@@ -1,0 +1,12 @@
+fn square(value: Int) -> Int pure {
+    return value * value
+}
+
+@struct
+type Vec2 = { x: Number, y: Number }
+
+fn main() {
+    print(square(7))
+    let v: Vec2 = { x: 1.5, y: 2.0 }
+    print(v.x + v.y)
+}

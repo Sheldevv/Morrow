@@ -1,0 +1,25 @@
+fn identity<T>(value: T) -> T {
+    return value
+}
+
+fn pair<A, B>(left: A, right: B) -> (A, B) {
+    return (left, right)
+}
+
+type Holder = { value: Int }
+
+extend Holder {
+    fn identity<T>(self: view Holder, value: T) -> T {
+        return value
+    }
+}
+
+fn main() {
+    print(identity(4))
+    print(identity<Text>("x"))
+    let p = pair(1, "two")
+    print(p)
+    let b: Holder = Holder { value: 9 }
+    print(b.value)
+    print(b.identity("y"))
+}

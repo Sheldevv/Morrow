@@ -219,12 +219,18 @@ The language server uses the same project loader and checker as the CLI:
 - Hover, signature help, diagnostics and go-to-definition use the checker's
   resolved imports. Go-to-definition works for project files and package members.
 
-Native, bytecode and fused `morrow build` include multi-file project sources.
-Bytecode builds reject C-library imports with an explicit message; native builds
-link C libraries, and fused builds for C-library programs use the native
-standalone executable with each dependency's library for the requested target.
-Pure-Morrow `--fused --target NAME`/`--target all` builds compile multi-file
-projects once to MPK and fuse with prebuilt MorrowVM runtimes.
+Native, bytecode and fused `morrow build` include multi-file project sources,
+and all three build the entry `src/main.morrow` by default when no file is given.
+Bytecode and fused builds run the full module semantics: project-wide discovery,
+logical packages, explicit file/package imports, aliases, selected declarations,
+globs, and cross-file functions, constants, types and extensions. The direct
+native build resolves multi-file project types, constants and unqualified
+functions inside its documented core; features outside that core still report
+`N001`. Bytecode builds reject C-library imports with an explicit message;
+native builds link C libraries, and fused builds for C-library programs use the
+native standalone executable with each dependency's library for the requested
+target. Pure-Morrow `--fused --target NAME`/`--target all` builds compile
+multi-file projects once to MPK and fuse with prebuilt MorrowVM runtimes.
 Library packaging also packages one `src/lib.morrow`. Transitive dependencies
 and go-to-definition inside external dependency archives or C headers are not
 loaded.

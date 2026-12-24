@@ -1,16 +1,6 @@
-// 17.7 Generic collections and typed helper functions.
-type Stack = { items: List<Int> }
-
-fn newStack() -> Stack = Stack { items: List.new() }
-
-extend Stack {
-    fn push(self: mut Stack, item: Int) {
-        self.items.push(item)
-    }
-
-    fn pop(self: mut Stack) -> Int? = self.items.pop()
-
-    fn len(self: view Stack) -> Int = self.items.len()
+// 17.7 Generic functions, built-in stacks and nested collections.
+fn show<T>(value: T) -> T {
+    return value
 }
 
 fn largest(items: view List<Int>) -> Int? {
@@ -36,10 +26,10 @@ fn dot(a: view List<Float>, b: view List<Float>) -> Float {
 }
 
 fn main() {
-    var stack: Stack = newStack()
+    var stack: Stack<Int> = Stack.new()
     stack.push(1)
     stack.push(2)
-    print("{stack.pop() ?? 0}")
+    print("{show(stack.pop() ?? 0)}")
 
     let numbers = [3, 9, 4]
     print("{largest(numbers).unwrap()}")
