@@ -36,9 +36,9 @@ fn clamp(value: Float, lo: Float, hi: Float) -> Float {
 
 fn resetBird() -> Bird {
     let bird: Bird = {
-        pos: vector2(120.0, 290.0),
+        pos: vector2(60.0, 220.0),
         vel: 0.0,
-        radius: 13.0,
+        radius: 12.0,
         rotation: 0.0
     }
     return bird
@@ -49,8 +49,10 @@ fn main(args: Args) {
     var testMode = false
     var maxFrames = 0
     var index = 0
+
     while index < args.len() {
         let argument = args.get(index) ?? ""
+
         if argument == "--auto" {
             autoPlay = true
         } else if argument == "--test" {
@@ -59,15 +61,20 @@ fn main(args: Args) {
             maxFrames = 420
         } else if argument == "--frames" {
             index += 1
-            let value = (args.get(index) ?? "0").parseInt() catch (e) { 0 }
+            let value = (args.get(index) ?? "0").parseInt()
             maxFrames = value
         }
+
         index += 1
     }
 
+    let screenWidth = 288
+    let screenHeight = 512
+
     rl.SetTraceLogLevel(4)
-    rl.InitWindow(480, 640, "Morrow Flappy Bird")
+    rl.InitWindow(screenWidth, screenHeight, "Morrow Flappy Bird")
     rl.SetTargetFPS(60)
+
     print("Flappy Bird initialized")
 
     let background = rl.LoadTexture("assets/background.png")
@@ -75,18 +82,22 @@ fn main(args: Args) {
     let birdTexture = rl.LoadTexture("assets/bird.png")
     let pipeTopTexture = rl.LoadTexture("assets/pipe_top.png")
     let pipeBottomTexture = rl.LoadTexture("assets/pipe_bottom.png")
+
     print("textures {background.width}x{background.height} {birdTexture.width}x{birdTexture.height}")
+
     let font = rl.GetFontDefault()
 
     let white = color(255, 255, 255)
     let black = color(24, 30, 38)
-    let yellow = color(255, 215, 64)
     let orange = color(240, 132, 36)
     let panel = color(245, 245, 235, 225)
     let sky = color(104, 184, 232)
-    let groundY = 560.0
-    let pipeWidth = 80.0
-    let gapHeight = 160.0
+
+    let groundY = 400.0
+    let groundHeight = 112.0
+    let pipeWidth = 52.0
+    let gapHeight = 120.0
+
     let gravity = 1100.0
     let flapVelocity = -340.0
     let pipeSpeed = 150.0
@@ -94,6 +105,7 @@ fn main(args: Args) {
 
     var bird = resetBird()
     var pipes: List<Pipe> = List.new()
+
     var score = 0
     var best = 0
     var started = false
@@ -108,81 +120,118 @@ fn main(args: Args) {
         if maxFrames > 0 && frames >= maxFrames {
             break
         }
+
         let dt = rl.GetFrameTime()
+
         let pressed = rl.IsKeyPressed(rl.KEY_SPACE) || rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_LEFT)
 
         if playing && !started && (pressed || autoPlay) {
             started = true
         }
 
-        var flap = false
+        // Game simulation.
         if playing && started {
-            if pressed { flap = true }
+            var flap = pressed
+
+            // Automatic player.
             if autoPlay {
-                // Steer through the next pipe gap (or hover near mid-screen).
-                var targetY = 300.0
+                var targetY = 220.0
+
                 for pipe in pipes {
-                    if pipe.x + pipeWidth > bird.pos.x - 10.0 {
+                    if pipe.x + pipeWidth > bird.pos.x + 12.0 {
                         targetY = pipe.gapY
                         break
                     }
                 }
-                if bird.pos.y > targetY + 10.0 { flap = true }
+
+                if bird.pos.y > targetY + 12.0 {
+                    flap = true
+                } else if bird.pos.y < targetY - 35.0 {
+                    flap = false
+                }
             }
+
             if flap {
                 bird.vel = flapVelocity
             }
+
             bird.vel = clamp(bird.vel + gravity * dt, -520.0, 560.0)
             bird.pos.y += bird.vel * dt
             bird.rotation = clamp(bird.vel / 9.0, -28.0, 72.0)
 
+            // Spawn pipes.
             spawnTimer += dt
+
             if spawnTimer >= spawnInterval {
                 spawnTimer -= spawnInterval
+
                 let cycle = spawned % 4
-                var gapY = 230.0
-                if cycle == 1 { gapY = 370.0 }
+                var gapY = 220.0
+
+                if cycle == 1 { gapY = 260.0 }
                 if cycle == 2 { gapY = 190.0 }
-                if cycle == 3 { gapY = 310.0 }
+                if cycle == 3 { gapY = 240.0 }
+
                 let pipe: Pipe = {
-                    x: 520.0,
+                    x: 288.0,
                     gapY: gapY,
                     scored: false
                 }
+
                 pipes.push(pipe)
                 spawned += 1
             }
 
+            // Move pipes and update score.
             var updated: List<Pipe> = List.new()
+
             for mut pipe in pipes {
                 pipe.x -= pipeSpeed * dt
+
                 if pipe.x + pipeWidth < bird.pos.x - bird.radius && !pipe.scored {
                     pipe.scored = true
                     score += 1
                 }
-                if pipe.x + pipeWidth > -120.0 {
+
+                if pipe.x + pipeWidth > 0.0 {
                     updated.push(pipe)
                 }
             }
+
             pipes = updated
 
-            // Collision checks across the bird and each pipe.
+            // Boundary collision.
             if bird.pos.y - bird.radius <= 0.0 || bird.pos.y + bird.radius >= groundY {
                 playing = false
                 deaths += 1
-                if score > best { best = score }
+
+                if score > best {
+                    best = score
+                }
             }
+
+            // Pipe collision.
             for pipe in pipes {
-                let topRect = rectangle(pipe.x, 0.0, pipeWidth, pipe.gapY - gapHeight * 0.5)
+                let topHeight = pipe.gapY - gapHeight * 0.5
                 let bottomY = pipe.gapY + gapHeight * 0.5
+
+                let topRect = rectangle(pipe.x, 0.0, pipeWidth, topHeight)
                 let bottomRect = rectangle(pipe.x, bottomY, pipeWidth, groundY - bottomY)
+
                 if rl.CheckCollisionCircleRec(bird.pos, bird.radius, topRect) || rl.CheckCollisionCircleRec(bird.pos, bird.radius, bottomRect) {
                     playing = false
                     deaths += 1
-                    if score > best { best = score }
+
+                    if score > best {
+                        best = score
+                    }
+                    break
                 }
             }
-        } else if !playing && pressed {
+        }
+
+        // Restart.
+        if !playing && pressed {
             bird = resetBird()
             pipes.clear()
             score = 0
@@ -191,67 +240,184 @@ fn main(args: Args) {
             playing = true
         }
 
-        if score > peakScore { peakScore = score }
+        if score > peakScore {
+            peakScore = score
+        }
 
-        // Draw the current world.
+        // Rendering.
         rl.BeginDrawing()
         rl.ClearBackground(sky)
-        rl.DrawTextureEx(background, vector2(0.0, 0.0), 0.0, 1.0, white)
 
+        // Background.
+        rl.DrawTextureEx(
+            background,
+            vector2(0.0, 0.0),
+            0.0,
+            1.0,
+            white
+        )
+
+        // Pipes.
         for pipe in pipes {
             let topHeight = pipe.gapY - gapHeight * 0.5
             let bottomY = pipe.gapY + gapHeight * 0.5
             let bottomHeight = groundY - bottomY
-            let topSource = rectangle(0.0, 320.0 - topHeight * 0.7, 80.0, 320.0)
-            let bottomSource = rectangle(0.0, 0.0, 80.0, bottomHeight * 0.7)
+
+            let topSource = rectangle(0.0, 0.0, 52.0, 320.0)
+            let bottomSource = rectangle(0.0, 0.0, 52.0, 320.0)
+
             let topDest = rectangle(pipe.x, 0.0, pipeWidth, topHeight)
             let bottomDest = rectangle(pipe.x, bottomY, pipeWidth, bottomHeight)
-            rl.DrawTexturePro(pipeTopTexture, rectangle(0.0, 0.0, 80.0, 320.0), topDest, vector2(0.0, 0.0), 0.0, white)
-            rl.DrawTexturePro(pipeBottomTexture, rectangle(0.0, 0.0, 80.0, 320.0), bottomDest, vector2(0.0, 0.0), 0.0, white)
+
+            rl.DrawTexturePro(
+                pipeTopTexture,
+                topSource,
+                topDest,
+                vector2(0.0, 0.0),
+                0.0,
+                white
+            )
+
+            rl.DrawTexturePro(
+                pipeBottomTexture,
+                bottomSource,
+                bottomDest,
+                vector2(0.0, 0.0),
+                0.0,
+                white
+            )
         }
 
-        // Ground strip.
-        rl.DrawTextureEx(groundTexture, vector2(0.0, groundY), 0.0, 1.0, white)
-        rl.DrawRectangleRec(rectangle(0.0, groundY, 480.0, 80.0), color(255, 255, 255, 0))
+        // Ground.
+        rl.DrawTextureEx(
+            groundTexture,
+            vector2(-24.0, groundY),
+            0.0,
+            1.0,
+            white
+        )
 
-        // Bird sprite uses DrawTexturePro with source, destination, origin, rotation and tint.
-        let source = rectangle(0.0, 0.0, 32.0, 24.0)
-        let dest = rectangle(bird.pos.x - 19.0, bird.pos.y - 15.0, 38.0, 30.0)
-        rl.DrawTexturePro(birdTexture, source, dest, vector2(19.0, 15.0), bird.rotation, white)
+        // Bird.
+        let birdSource = rectangle(0.0, 0.0, 34.0, 24.0)
+        let birdDest = rectangle(
+            bird.pos.x - 17.0,
+            bird.pos.y - 12.0,
+            34.0,
+            24.0
+        )
 
-        // Score panel and text using the Font struct returned by GetFontDefault.
+        rl.DrawTexturePro(
+            birdTexture,
+            birdSource,
+            birdDest,
+            vector2(17.0, 12.0),
+            bird.rotation,
+            white
+        )
+
+        // Score.
         let scoreText = "{score}"
         let measured = rl.MeasureTextEx(font, scoreText, 36.0, 2.0)
-        rl.DrawRectangleRec(rectangle(240.0 - measured.x * 0.5 - 14.0, 22.0, measured.x + 28.0, 52.0), panel)
-        rl.DrawTextEx(font, scoreText, vector2(240.0 - measured.x * 0.5, 26.0), 36.0, 2.0, black)
+        let scoreX = 144.0 - measured.x * 0.5
 
+        rl.DrawRectangleRec(
+            rectangle(scoreX - 14.0, 18.0, measured.x + 28.0, 52.0),
+            panel
+        )
+
+        rl.DrawTextEx(
+            font,
+            scoreText,
+            vector2(scoreX, 22.0),
+            36.0,
+            2.0,
+            black
+        )
+
+        // Start screen.
         if !started {
             let title = "MORROW FLAPPY"
-            let titleSize = rl.MeasureTextEx(font, title, 32.0, 2.0)
-            rl.DrawRectangleRec(rectangle(240.0 - titleSize.x * 0.5 - 16.0, 240.0, titleSize.x + 32.0, 110.0), rl.Fade(panel, 0.92))
-            rl.DrawTextEx(font, title, vector2(240.0 - titleSize.x * 0.5, 256.0), 32.0, 2.0, orange)
+            let titleSize = rl.MeasureTextEx(font, title, 24.0, 2.0)
+
+            rl.DrawRectangleRec(
+                rectangle(8.0, 205.0, 272.0, 100.0),
+                rl.Fade(panel, 0.92)
+            )
+
+            rl.DrawTextEx(
+                font,
+                title,
+                vector2(144.0 - titleSize.x * 0.5, 220.0),
+                24.0,
+                2.0,
+                orange
+            )
+
             let hint = "SPACE / CLICK TO FLAP"
-            let hintSize = rl.MeasureTextEx(font, hint, 18.0, 1.0)
-            rl.DrawTextEx(font, hint, vector2(240.0 - hintSize.x * 0.5, 304.0), 18.0, 1.0, black)
+            let hintSize = rl.MeasureTextEx(font, hint, 14.0, 1.0)
+
+            rl.DrawTextEx(
+                font,
+                hint,
+                vector2(144.0 - hintSize.x * 0.5, 260.0),
+                14.0,
+                1.0,
+                black
+            )
         }
 
+        // Game over screen.
         if !playing {
             let over = "GAME OVER"
-            let overSize = rl.MeasureTextEx(font, over, 34.0, 2.0)
-            rl.DrawRectangleRec(rectangle(70.0, 220.0, 340.0, 180.0), rl.Fade(panel, 0.95))
-            rl.DrawTextEx(font, over, vector2(240.0 - overSize.x * 0.5, 240.0), 34.0, 2.0, black)
-            let finalText = "SCORE {score}   BEST {best}"
-            let finalSize = rl.MeasureTextEx(font, finalText, 20.0, 1.0)
-            rl.DrawTextEx(font, finalText, vector2(240.0 - finalSize.x * 0.5, 300.0), 20.0, 1.0, black)
+            let overSize = rl.MeasureTextEx(font, over, 30.0, 2.0)
+
+            rl.DrawRectangleRec(
+                rectangle(14.0, 180.0, 260.0, 140.0),
+                rl.Fade(panel, 0.95)
+            )
+
+            rl.DrawTextEx(
+                font,
+                over,
+                vector2(144.0 - overSize.x * 0.5, 195.0),
+                30.0,
+                2.0,
+                black
+            )
+
+            let finalText = "SCORE {score}  BEST {best}"
+            let finalSize = rl.MeasureTextEx(font, finalText, 16.0, 1.0)
+
+            rl.DrawTextEx(
+                font,
+                finalText,
+                vector2(144.0 - finalSize.x * 0.5, 245.0),
+                16.0,
+                1.0,
+                black
+            )
+
             let again = "SPACE / CLICK TO RETRY"
-            let againSize = rl.MeasureTextEx(font, again, 18.0, 1.0)
-            rl.DrawTextEx(font, again, vector2(240.0 - againSize.x * 0.5, 342.0), 18.0, 1.0, black)
+            let againSize = rl.MeasureTextEx(font, again, 13.0, 1.0)
+
+            rl.DrawTextEx(
+                font,
+                again,
+                vector2(144.0 - againSize.x * 0.5, 280.0),
+                13.0,
+                1.0,
+                black
+            )
         } else {
-            rl.DrawCircleV(vector2(bird.pos.x, groundY + 8.0), 0.0, yellow)
-            rl.DrawRectangleLinesEx(rectangle(6.0, 6.0, 468.0, 628.0), 2.0, rl.Fade(white, 0.35))
+            rl.DrawRectangleLinesEx(
+                rectangle(6.0, 6.0, 276.0, 388.0),
+                2.0,
+                rl.Fade(white, 0.35)
+            )
         }
 
         rl.EndDrawing()
+
         if testMode && frames == maxFrames - 1 {
             rl.TakeScreenshot("flappy_bird_test.png")
         }
@@ -259,11 +425,14 @@ fn main(args: Args) {
         frames += 1
     }
 
+    // Cleanup.
     rl.UnloadTexture(birdTexture)
     rl.UnloadTexture(pipeTopTexture)
     rl.UnloadTexture(pipeBottomTexture)
     rl.UnloadTexture(groundTexture)
     rl.UnloadTexture(background)
+
     rl.CloseWindow()
+
     print("Flappy Bird finished frames={frames} score={score} peak={peakScore} deaths={deaths} pipes={spawned}")
 }
