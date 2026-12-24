@@ -173,37 +173,42 @@ fn variadics_match_across_interpreter_vm_and_fused() {
 }
 
 #[test]
-fn native_backend_refuses_variadics_with_n001() {
-    let (directory, file) = source_file(
-        "native",
-        "fn sum(values: Int...) -> Int { return 1 }\nfn main() { print(sum(1, 2)) }\n",
-    );
-    let native = directory.join("variadics-native");
-    let build = morrow(
-        &directory,
-        &[
-            "build",
-            file.to_str().unwrap(),
-            "-o",
-            native.to_str().unwrap(),
-        ],
-    );
-    assert!(
-        !build.status.success(),
-        "native build unexpectedly succeeded"
-    );
-    assert!(
-        stderr(&build).contains("error[N001]"),
-        "stderr: {}",
-        stderr(&build)
-    );
-    assert!(
-        stderr(&build).contains("variadic"),
-        "stderr: {}",
-        stderr(&build)
-    );
+fn native_backend_lowers_variadics() {
+    for source in ["fn sum(values: Int...) -> Int { return 1 }\nfn main() { print(sum(1, 2)) }\n"] {
+        let (directory, file) = source_file("native", source);
+        let native = directory.join("variadics-native");
+        let build = morrow(
+            &directory,
+            &[
+                "build",
+                file.to_str().unwrap(),
+                "-o",
+                native.to_str().unwrap(),
+            ],
+        );
+        assert!(build.status.success(), "{source}: {}", stderr(&build));
+        let interpreted = morrow(&directory, &["run", file.to_str().unwrap()]);
+        assert!(
+            interpreted.status.success(),
+            "{source}: {}",
+            stderr(&interpreted)
+        );
+        let run = std::process::Command::new(&native)
+            .current_dir(&directory)
+            .output()
+            .expect("run native executable");
+        assert!(
+            run.status.success(),
+            "{source}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&interpreted.stdout),
+            "{source}"
+        );
+    }
 }
-
 #[test]
 fn variadic_declaration_and_spread_errors() {
     for (source, code) in [

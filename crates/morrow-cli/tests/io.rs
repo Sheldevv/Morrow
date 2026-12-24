@@ -192,7 +192,7 @@ fn input_checks_prompt_type_and_argument_count() {
 }
 
 #[test]
-fn native_backend_refuses_std_io_input_with_n001() {
+fn native_backend_builds_std_io_input_without_n001() {
     let (directory, file) = source_file("native", GREETING);
     let output = directory.join("greeting");
     let build = morrow(
@@ -205,10 +205,24 @@ fn native_backend_refuses_std_io_input_with_n001() {
         ],
         "",
     );
-    assert_eq!(build.status.code(), Some(1));
-    assert!(stderr(&build).contains("error[N001]"), "{}", stderr(&build));
+    assert!(build.status.success(), "stderr: {}", stderr(&build));
+    let interpreted = morrow(&directory, &["run", file.to_str().unwrap()], "Ada\r\n");
     assert!(
-        !output.exists(),
-        "native refusal must not write an executable"
+        interpreted.status.success(),
+        "stderr: {}",
+        stderr(&interpreted)
     );
+    let mut child = Command::new(&output)
+        .current_dir(&directory)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run native executable");
+    if let Some(mut input) = child.stdin.take() {
+        let _ = input.write_all(b"Ada\r\n");
+    }
+    let run = child.wait_with_output().unwrap();
+    assert!(run.status.success(), "stderr: {}", stderr(&run));
+    assert_eq!(stdout(&run), stdout(&interpreted));
 }

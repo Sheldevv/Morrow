@@ -21,6 +21,36 @@ use morrow_semantics::Ty;
 use morrow_syntax::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapKind {
+    Fs,
+    Assets,
+    Args,
+    Env,
+    System,
+    Clock,
+    Stdin,
+    Stdout,
+    Stderr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtType {
+    AtomicInt,
+    TaskQueue,
+    Channel(usize),
+    Mutex(usize),
+    Image,
+    Database,
+    TcpStream,
+    TcpListener,
+    UdpSocket,
+    ChildProcess,
+    ProcessOutput,
+    BufferedReader,
+    BufferedWriter,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CType {
     Int,
     Float,
@@ -40,12 +70,47 @@ pub enum CType {
     Pointer,
     /// `Option<T>`; the index refers to `Codegen::option_types`.
     Option(usize),
+    /// `Result<T, E>`; the index refers to `Codegen::result_types`.
+    Result(usize),
     /// A growable list of structs; the index refers to `Codegen::structs`.
     StructList(usize),
     /// A unit enum; the index refers to `Codegen::enums`.
     Enum(usize),
+    /// A payload-carrying enum; the index refers to `Codegen::enums`.
+    PayloadEnum(usize),
     /// A growable list whose element type is `Codegen::list_types[index]`.
     List(usize),
+    /// A runtime capability value (`Fs`, `Args`, `Env`, `System`, `Clock`, ...).
+    Capability(CapKind),
+    /// A `Duration` value stored as nanoseconds.
+    Duration,
+    /// A `DateTime` value (`MDateTime`).
+    DateTime,
+    /// A dynamic JSON value (`MJson *`).
+    Json,
+    /// A compiled regular expression (`MRx *`).
+    Regex,
+    /// An open file stream (`MRFile *`).
+    File,
+    /// A `TextBuilder` (`MRtTextBuilder *`).
+    TextBuilder,
+    /// An `ArgParser` (`MRtCliParser *`).
+    ArgParser,
+    /// Parsed command-line arguments (`MRtCliParsed *`).
+    ParsedArgs,
+    /// A `Range` value (`MRange`).
+    Range,
+    /// `Map<K, V>`; the index refers to `Codegen::map_types`.
+    Map(usize),
+    /// `Set<T>`, `Queue<T>`, `Stack<T>`, `Deque<T>` and `Iterator<T>`;
+    /// the index refers to `Codegen::elem_types`.
+    Set(usize),
+    Queue(usize),
+    Stack(usize),
+    Deque(usize),
+    Iterator(usize),
+    /// Extended standard-library runtime values, represented as opaque pointers.
+    Ext(ExtType),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +134,10 @@ struct MethodSig {
     ret: CType,
     c_name: String,
     mut_self: bool,
+    throws: Option<CType>,
+    param_names: Vec<String>,
+    defaults: Vec<Option<Expr>>,
+    variadic: bool,
 }
 
 /// One imported library module available through `use`.
@@ -103,6 +172,9 @@ struct StructDef {
     defaults: HashMap<String, Expr>,
     valid: bool,
     tuple_like: bool,
+    constructors: Vec<FnDecl>,
+    init: Option<Block>,
+    auto_params: Vec<Param>,
 }
 
 #[derive(Clone, Debug)]
@@ -118,6 +190,10 @@ struct EnumDef {
     name: String,
     c_name: String,
     variants: HashMap<String, i64>,
+    /// Payload fields per variant in declaration order. Empty for unit variants.
+    variant_fields: HashMap<String, Vec<(String, CType)>>,
+    is_payload: bool,
+    boxed_fields: std::collections::HashSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -132,6 +208,10 @@ struct FnSig {
     ret: CType,
     c_name: String,
     mut_self: bool,
+    throws: Option<CType>,
+    param_names: Vec<String>,
+    defaults: Vec<Option<Expr>>,
+    variadic: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -159,6 +239,7 @@ struct PendingBody {
     module: Option<usize>,
     function: FnDecl,
     signature: FnSig,
+    subst: HashMap<String, CType>,
 }
 
 struct ExternalWrapper {
@@ -185,6 +266,7 @@ struct Codegen<'a> {
     counter: usize,
     fn_types: RefCell<Vec<FnType>>,
     option_types: RefCell<Vec<CType>>,
+    result_types: RefCell<Vec<(CType, CType)>>,
     closures: Vec<ClosureThunk>,
     closure_counter: usize,
     globals: HashMap<String, GlobalDef>,
@@ -195,12 +277,28 @@ struct Codegen<'a> {
     assets: &'a [(String, Vec<u8>)],
     list_types: RefCell<Vec<CType>>,
     methods: HashMap<(usize, String), MethodSig>,
+    enum_methods: HashMap<(usize, String), MethodSig>,
     helpers: Vec<String>,
     helper_counter: usize,
     continue_steps: Vec<Option<String>>,
     record_structs: HashMap<String, usize>,
     tuple_structs: HashMap<String, usize>,
     return_types: Vec<CType>,
+    json_encoders: HashMap<String, String>,
+    json_decoders: HashMap<String, String>,
+    map_types: RefCell<Vec<(CType, CType)>>,
+    elem_types: RefCell<Vec<CType>>,
+    hash_helpers: HashMap<String, String>,
+    eq_helpers: HashMap<String, String>,
+    type_subst: HashMap<String, CType>,
+    generic_functions: HashMap<String, (FnDecl, Option<usize>)>,
+    generic_methods: HashMap<(usize, String), (FnDecl, Option<usize>)>,
+    generic_enum_methods: HashMap<(usize, String), (FnDecl, Option<usize>)>,
+    generic_fn_cache: HashMap<String, String>,
+    generic_counter: usize,
+    generic_structs: HashMap<String, (StructDecl, Option<usize>)>,
+    generic_struct_instances: HashMap<String, usize>,
+    generic_struct_substs: HashMap<usize, HashMap<String, CType>>,
 }
 
 type Cg<T> = Result<T, Diagnostic>;
@@ -244,6 +342,7 @@ pub fn generate_with_modules_and_assets<'a>(
         counter: 0,
         fn_types: RefCell::new(Vec::new()),
         option_types: RefCell::new(Vec::new()),
+        result_types: RefCell::new(Vec::new()),
         closures: Vec::new(),
         closure_counter: 0,
         globals: HashMap::new(),
@@ -254,12 +353,28 @@ pub fn generate_with_modules_and_assets<'a>(
         assets,
         list_types: RefCell::new(Vec::new()),
         methods: HashMap::new(),
+        enum_methods: HashMap::new(),
         helpers: Vec::new(),
         helper_counter: 0,
         continue_steps: Vec::new(),
         record_structs: HashMap::new(),
+        json_encoders: HashMap::new(),
+        json_decoders: HashMap::new(),
+        map_types: RefCell::new(Vec::new()),
+        elem_types: RefCell::new(Vec::new()),
+        hash_helpers: HashMap::new(),
+        eq_helpers: HashMap::new(),
         tuple_structs: HashMap::new(),
         return_types: Vec::new(),
+        type_subst: HashMap::new(),
+        generic_functions: HashMap::new(),
+        generic_methods: HashMap::new(),
+        generic_enum_methods: HashMap::new(),
+        generic_fn_cache: HashMap::new(),
+        generic_counter: 0,
+        generic_structs: HashMap::new(),
+        generic_struct_instances: HashMap::new(),
+        generic_struct_substs: HashMap::new(),
     };
     match generator.compile(program, modules, libraries) {
         Ok(()) => Ok(generator.out),
@@ -390,10 +505,16 @@ impl<'a> Codegen<'a> {
             self.collect_structs_from(&module.program, Some(index))?;
         }
         self.collect_structs_from(program, None)?;
+        self.register_builtin_error_enums();
         for module in modules.iter() {
             self.collect_record_types(&module.program)?;
         }
         self.collect_record_types(program)?;
+        self.specialize_generic_structs()?;
+        for module in modules.iter() {
+            self.collect_late_aliases(&module.program, None)?;
+        }
+        self.collect_late_aliases(program, None)?;
         self.collect_main(program)?;
         for (index, module) in modules.iter().enumerate() {
             self.collect_module(index, module, &mut pending, &mut externals);
@@ -413,6 +534,7 @@ impl<'a> Codegen<'a> {
                 module: None,
                 function: function.clone(),
                 signature,
+                subst: HashMap::new(),
             });
         }
         let bodies = self.compile_bodies(&mut pending, &main_pending)?;
@@ -444,6 +566,7 @@ impl<'a> Codegen<'a> {
                     continue;
                 }
                 self.current_module = item.module;
+                self.type_subst = item.subst.clone();
                 match self.compile_function(&item.function, &item.signature) {
                     Ok(body) => {
                         bodies.insert(item.signature.c_name.clone(), body);
@@ -472,6 +595,7 @@ impl<'a> Codegen<'a> {
         let mut main_bodies = HashMap::new();
         for item in main_pending.iter() {
             self.current_module = None;
+            self.type_subst = item.subst.clone();
             let body = self.compile_function(&item.function, &item.signature)?;
             main_bodies.insert(item.signature.c_name.clone(), body);
         }
@@ -510,7 +634,7 @@ impl<'a> Codegen<'a> {
             out.push('\n');
         }
         self.emit_assets(&mut out);
-        for def in &self.enums {
+        for def in self.enums.iter().filter(|def| !def.is_payload) {
             let variants = def
                 .variants
                 .iter()
@@ -522,16 +646,63 @@ impl<'a> Codegen<'a> {
                 def.c_name, def.c_name
             ));
         }
+        let mut forwards = String::new();
         for index in &self.struct_emit_order() {
             let c_name = &self.structs[*index].c_name;
-            out.push_str(&format!("typedef struct {c_name} {c_name};\n"));
+            forwards.push_str(&format!("typedef struct {c_name} {c_name};\n"));
         }
-        if !self.structs.is_empty() {
+        for def in self.enums.iter().filter(|def| def.is_payload) {
+            forwards.push_str(&format!("typedef struct {} {};\n", def.c_name, def.c_name));
+        }
+        if !forwards.is_empty() {
+            out.push_str(&forwards);
             out.push('\n');
         }
         self.emit_type_typedefs(&mut out);
-        if !self.structs.is_empty() {
+        if !self.structs.is_empty() || self.enums.iter().any(|def| def.is_payload) {
             out.push('\n');
+        }
+        for def in self.enums.iter().filter(|def| def.is_payload) {
+            let mut tags = String::new();
+            let mut members = String::new();
+            let mut variants: Vec<(&String, &i64)> = def.variants.iter().collect();
+            variants.sort_by_key(|(_, tag)| **tag);
+            for (variant, tag) in &variants {
+                tags.push_str(&format!(
+                    "    {}_tag_{} = {tag},\n",
+                    def.c_name,
+                    sanitize(variant)
+                ));
+                if let Some(fields) = def.variant_fields.get(*variant) {
+                    let enum_index = self
+                        .enums
+                        .iter()
+                        .position(|candidate| candidate.c_name == def.c_name)
+                        .unwrap_or(usize::MAX);
+                    let parts = fields
+                        .iter()
+                        .map(|(name, ty)| {
+                            if Self::enum_field_is_boxed(enum_index, *ty) {
+                                format!("        {} *f_{};", self.c_type_name(*ty), sanitize(name))
+                            } else {
+                                format!("        {} f_{};", self.c_type_name(*ty), sanitize(name))
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    members.push_str(&format!(
+                        "        struct {{\n{parts}\n        }} v_{};\n",
+                        sanitize(variant)
+                    ));
+                }
+            }
+            if members.is_empty() {
+                members.push_str("        int unused;\n");
+            }
+            out.push_str(&format!(
+                "enum {}_tag_values {{\n{tags}}};\ntypedef struct {} {{\n    int tag;\n    union {{\n{members}    }} u;\n}} {};\n\n",
+                def.c_name, def.c_name, def.c_name
+            ));
         }
         for index in self.struct_emit_order() {
             let fields = self.structs[index]
@@ -545,7 +716,36 @@ impl<'a> Codegen<'a> {
                 "typedef struct {c_name} {{\n{fields}\n}} {c_name};\n\n"
             ));
         }
+        self.emit_result_typedefs(&mut out);
         self.emit_type_helpers(&mut out);
+        for item in pending {
+            out.push_str(&self.prototype(&item.signature));
+            out.push('\n');
+        }
+        for item in main_pending {
+            out.push_str(&self.prototype(&item.signature));
+            out.push('\n');
+        }
+        for item in externals {
+            out.push_str(&self.prototype(&item.signature));
+            out.push('\n');
+        }
+        for thunk in &self.closures {
+            let mut params = vec!["void *".to_string()];
+            params.extend(thunk.params.iter().map(|ty| self.c_type_name(*ty)));
+            out.push_str(&format!(
+                "static {} {}({});\n",
+                self.c_type_name(thunk.ret),
+                thunk.name,
+                params.join(", ")
+            ));
+        }
+        for helper in &self.helpers {
+            if let Some(brace) = helper.find('{') {
+                out.push_str(helper[..brace].trim_end());
+                out.push_str(";\n");
+            }
+        }
         for helper in &self.helpers {
             out.push_str(helper);
             out.push('\n');
@@ -615,19 +815,43 @@ impl<'a> Codegen<'a> {
             out.push('\n');
         }
         out.push_str("}\n\n");
-        out.push_str("int main(void) {\n");
+        out.push_str("int main(int argc, char **argv) {\n");
+        out.push_str("    m_rt_args_reset(argc, argv, 1);\n");
+        for (index, (name, bytes)) in self.assets.iter().enumerate() {
+            let len = if bytes.is_empty() { 0 } else { bytes.len() };
+            out.push_str(&format!(
+                "    m_rt_assets_register({}, m_asset_data_{}, (size_t){});\n",
+                c_string_literal(name),
+                index,
+                len
+            ));
+        }
         if !self.assets.is_empty() {
             out.push_str("    m_assets_prepare();\n");
         }
         out.push_str("    m_globals_init();\n");
-        let has_value = self
-            .functions
-            .get("main")
+        let main_sig = self.functions.get("main").cloned();
+        let has_value = main_sig
+            .as_ref()
             .is_some_and(|signature| signature.ret == CType::Int);
+        let arg_values = main_sig
+            .as_ref()
+            .map(|signature| {
+                signature
+                    .params
+                    .iter()
+                    .map(|ty| match ty {
+                        CType::Capability(_) => "0".to_string(),
+                        _ => "0".to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
         if has_value {
-            out.push_str("    (void)mfn_main();\n");
+            out.push_str(&format!("    (void)mfn_main({arg_values});\n"));
         } else {
-            out.push_str("    mfn_main();\n");
+            out.push_str(&format!("    mfn_main({arg_values});\n"));
         }
         out.push_str("    return 0;\n}\n");
         self.out = out;
@@ -775,17 +999,64 @@ static void m_assets_prepare(void) {
 
     fn eq_code(&self, ty: CType, left: &str, right: &str) -> String {
         match ty {
-            CType::Int | CType::Bool | CType::Float | CType::Enum(_) | CType::Pointer => {
+            CType::Int | CType::Bool | CType::Float | CType::Enum(_) | CType::Pointer
+            | CType::Duration | CType::Capability(_) => {
                 format!("(({left}) == ({right}))")
+            }
+            CType::Range => format!("((({left}).start == ({right}).start && ({left}).end == ({right}).end && ({left}).inclusive == ({right}).inclusive))"),
+            CType::Map(_) | CType::Queue(_) | CType::Stack(_) | CType::Deque(_)
+            | CType::Iterator(_) => format!("(({left}) == ({right}))"),
+            CType::DateTime => format!("m_rt_datetime_eq(({left}), ({right}))"),
+            CType::Json => format!("m_rt_json_equals(({left}), ({right}))"),
+            CType::Regex | CType::File | CType::TextBuilder | CType::ArgParser | CType::ParsedArgs | CType::Ext(_) => {
+                format!("(({left}) == ({right}))")
+            }
+            CType::PayloadEnum(index) => {
+                let def = &self.enums[index];
+                let mut checks = Vec::new();
+                for variant in def.variants.keys() {
+                    let Some(tag) = self.enum_tag_name(index, variant) else { continue };
+                    let Some(fields) = def.variant_fields.get(variant) else {
+                        checks.push(format!("(({left}).tag == {tag} && ({right}).tag == {tag})"));
+                        continue;
+                    };
+                    let mut parts = Vec::new();
+                    for (name, ty) in fields {
+                        if Self::enum_field_is_boxed(index, *ty) {
+                            let access = format!(".u.v_{}.f_{}", sanitize(variant), sanitize(name));
+                            let l = format!("(*(({left}){access}))");
+                            let r = format!("(*(({right}){access}))");
+                            parts.push(self.eq_code(*ty, &l, &r));
+                        } else {
+                            let access = format!(".u.v_{}.f_{}", sanitize(variant), sanitize(name));
+                            parts.push(self.eq_code(*ty, &format!("({left}){access}"), &format!("({right}){access}")));
+                        }
+                    }
+                    if parts.is_empty() {
+                        checks.push(format!("(({left}).tag == {tag} && ({right}).tag == {tag})"));
+                    } else {
+                        checks.push(format!("(({left}).tag == {tag} && ({right}).tag == {tag} && {})", parts.join(" && ")));
+                    }
+                }
+                if checks.is_empty() { "false".into() } else { format!("({})", checks.join(" || ")) }
             }
             CType::Number => format!("m_num_eq(({left}), ({right}))"),
             CType::Text => format!("m_text_eq(({left}), ({right}))"),
+            CType::Set(id) => format!("m_eq_set_{id}(({left}), ({right}))"),
             CType::TextList | CType::IntList | CType::StructList(_) | CType::List(_) => {
                 if let Some((_, prefix, _, _)) = self.list_info(ty) {
                     format!("{prefix}_eq(({left}), ({right}))")
                 } else {
                     format!("(({left}).len == ({right}).len)")
                 }
+            }
+            CType::Result(id) => {
+                let (ok, err) = self.result_types.borrow()[id];
+                format!(
+                    "((({left}).ok == ({right}).ok) && (({left}).ok ? ({}) : ({})))",
+                    self.eq_code(ok, &format!("({left}).ok_value"), &format!("({right}).ok_value")),
+                    self.eq_code(err, &format!("({left}).err_value"), &format!("({right}).err_value"))
+                )
             }
             CType::Option(id) => {
                 let inner = self.option_types.borrow()[id];
@@ -829,8 +1100,10 @@ static void m_assets_prepare(void) {
             this: &Codegen<'_>,
             ty: CType,
             options: &[CType],
+            results: &[(CType, CType)],
             lists: &[CType],
             done_options: &mut [bool],
+            done_results: &mut [bool],
             done_lists: &mut [bool],
             out: &mut String,
         ) {
@@ -844,8 +1117,10 @@ static void m_assets_prepare(void) {
                         this,
                         options[id],
                         options,
+                        results,
                         lists,
                         done_options,
+                        done_results,
                         done_lists,
                         out,
                     );
@@ -863,8 +1138,10 @@ static void m_assets_prepare(void) {
                         this,
                         lists[id],
                         options,
+                        results,
                         lists,
                         done_options,
+                        done_results,
                         done_lists,
                         out,
                     );
@@ -877,16 +1154,21 @@ static void m_assets_prepare(void) {
             }
         }
         let options = self.option_types.borrow().clone();
+        let results = self.result_types.borrow().clone();
         let lists = self.list_types.borrow().clone();
         let mut done_options = vec![false; options.len()];
+        let _ = &results;
+        let mut done_results = vec![false; results.len()];
         let mut done_lists = vec![false; lists.len()];
         for index in 0..options.len() {
             visit(
                 self,
                 CType::Option(index),
                 &options,
+                &results,
                 &lists,
                 &mut done_options,
+                &mut done_results,
                 &mut done_lists,
                 out,
             );
@@ -896,11 +1178,24 @@ static void m_assets_prepare(void) {
                 self,
                 CType::List(index),
                 &options,
+                &results,
                 &lists,
                 &mut done_options,
+                &mut done_results,
                 &mut done_lists,
                 out,
             );
+        }
+        for index in 0..self.map_types.borrow().len() {
+            out.push_str(&format!("typedef MRtMap mmap_{index};\n"));
+        }
+        let elem_len = self.elem_types.borrow().len();
+        for index in 0..elem_len {
+            out.push_str(&format!("typedef MRtSet mset_{index};\n"));
+            out.push_str(&format!("typedef MRtDeque mqueue_{index};\n"));
+            out.push_str(&format!("typedef MRtDeque mstack_{index};\n"));
+            out.push_str(&format!("typedef MRtDeque mdeque_{index};\n"));
+            out.push_str(&format!("typedef MRtIter miter_{index};\n"));
         }
         let mut struct_lists = String::new();
         for index in &self.struct_emit_order() {
@@ -912,7 +1207,11 @@ static void m_assets_prepare(void) {
         if !struct_lists.is_empty() {
             out.push_str(&struct_lists);
         }
-        if !options.is_empty() || !lists.is_empty() || !self.structs.is_empty() {
+        if !options.is_empty()
+            || !results.is_empty()
+            || !lists.is_empty()
+            || !self.structs.is_empty()
+        {
             out.push('\n');
         }
     }
@@ -923,7 +1222,31 @@ static void m_assets_prepare(void) {
 
     fn format_supported_inner(&self, ty: CType, visiting: &mut Vec<CType>) -> bool {
         match ty {
-            CType::Unit | CType::Function(_) | CType::Pointer => false,
+            CType::Unit
+            | CType::Function(_)
+            | CType::Pointer
+            | CType::Capability(_)
+            | CType::Regex
+            | CType::File
+            | CType::ArgParser
+            | CType::ParsedArgs
+            | CType::Iterator(_) => false,
+            CType::Map(id) => {
+                let (k, v) = self.map_types.borrow()[id];
+                self.format_supported_inner(k, visiting) && self.format_supported_inner(v, visiting)
+            }
+            CType::Set(id) | CType::Queue(id) | CType::Stack(id) | CType::Deque(id) => {
+                let inner = self.elem_types.borrow()[id];
+                self.format_supported_inner(inner, visiting)
+            }
+            CType::Duration | CType::DateTime | CType::Json | CType::TextBuilder | CType::Range => {
+                true
+            }
+            CType::Result(id) => {
+                let (ok, err) = self.result_types.borrow()[id];
+                self.format_supported_inner(ok, visiting)
+                    && self.format_supported_inner(err, visiting)
+            }
             CType::Struct(index) => {
                 if visiting.contains(&ty) {
                     return true;
@@ -1190,7 +1513,47 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
         out.push('\n');
     }
 
-    fn emit_type_helpers(&self, out: &mut String) {
+    fn emit_result_typedefs(&self, out: &mut String) {
+        fn visit(
+            this: &Codegen<'_>,
+            id: usize,
+            results: &[(CType, CType)],
+            done: &mut [bool],
+            out: &mut String,
+        ) {
+            if done[id] {
+                return;
+            }
+            done[id] = true;
+            let (ok, err) = results[id];
+            if let CType::Result(dep) = ok {
+                visit(this, dep, results, done, out);
+            }
+            if let CType::Result(dep) = err {
+                visit(this, dep, results, done, out);
+            }
+            let ok_name = if ok == CType::Unit {
+                "char".to_string()
+            } else {
+                this.c_type_name(ok)
+            };
+            let err_name = if err == CType::Unit {
+                "char".to_string()
+            } else {
+                this.c_type_name(err)
+            };
+            out.push_str(&format!(
+                "typedef struct mres_{id} {{ bool ok; {ok_name} ok_value; {err_name} err_value; }} mres_{id};\n"
+            ));
+        }
+        let results = self.result_types.borrow().clone();
+        let mut done = vec![false; results.len()];
+        for id in 0..results.len() {
+            visit(self, id, &results, &mut done, out);
+        }
+    }
+
+    fn emit_type_helpers(&mut self, out: &mut String) {
         let option_count = self.option_types.borrow().len();
         let mut prototypes = String::new();
         for index in self.struct_emit_order() {
@@ -1201,12 +1564,49 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
         }
         for index in 0..self.enums.len() {
             let c_name = &self.enums[index].c_name;
-            prototypes.push_str(&format!("static MStr *m_fmt_enum_{c_name}({c_name});\n"));
+            if self.enums[index].is_payload {
+                if self.format_supported(CType::PayloadEnum(index)) {
+                    prototypes.push_str(&format!("static MStr *m_fmt_penum_{c_name}({c_name});\n"));
+                }
+            } else {
+                prototypes.push_str(&format!("static MStr *m_fmt_enum_{c_name}({c_name});\n"));
+            }
         }
         for id in 0..option_count {
             let inner = self.option_types.borrow()[id];
             if self.format_supported(inner) {
                 prototypes.push_str(&format!("static MStr *m_fmt_opt_{id}(mopt_{id});\n"));
+            }
+        }
+        let result_count = self.result_types.borrow().len();
+        for id in 0..result_count {
+            let (ok, err) = self.result_types.borrow()[id];
+            if self.format_supported(ok) && self.format_supported(err) {
+                prototypes.push_str(&format!("static MStr *m_fmt_res_{id}(mres_{id});\n"));
+            }
+        }
+        let map_len0 = self.map_types.borrow().len();
+        for id in 0..map_len0 {
+            if self.format_supported(CType::Map(id)) {
+                prototypes.push_str(&format!("static MStr *m_fmt_map_{id}(mmap_{id} *);\n"));
+            }
+        }
+        let elem_len0 = self.elem_types.borrow().len();
+        for id in 0..elem_len0 {
+            let inner = self.elem_types.borrow()[id];
+            if self.format_supported(inner) {
+                if matches!(CType::Set(id), CType::Set(_)) {
+                    prototypes.push_str(&format!("static MStr *m_fmt_set_{id}(mset_{id} *);\n"));
+                    prototypes
+                        .push_str(&format!("static MStr *m_fmt_queue_{id}(mqueue_{id} *);\n"));
+                    prototypes
+                        .push_str(&format!("static MStr *m_fmt_stack_{id}(mstack_{id} *);\n"));
+                    prototypes
+                        .push_str(&format!("static MStr *m_fmt_deque_{id}(mdeque_{id} *);\n"));
+                }
+                prototypes.push_str(&format!(
+                    "static bool m_eq_set_{id}(mset_{id} *, mset_{id} *);\n"
+                ));
             }
         }
         let mut list_kinds = vec![CType::TextList, CType::IntList];
@@ -1251,6 +1651,36 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 }
             }
         }
+        for id in 0..result_count {
+            let (ok, err) = self.result_types.borrow()[id];
+            let ok_name = if ok == CType::Unit {
+                "char".to_string()
+            } else {
+                self.c_type_name(ok)
+            };
+            let err_name = if err == CType::Unit {
+                "char".to_string()
+            } else {
+                self.c_type_name(err)
+            };
+            out.push_str(&format!(
+                "static mres_{id} m_res_{id}_ok({ok_name} value) {{\n    mres_{id} result;\n    result.ok = true;\n    result.ok_value = value;\n    memset(&result.err_value, 0, sizeof(result.err_value));\n    return result;\n}}\n\n"
+            ));
+            out.push_str(&format!(
+                "static mres_{id} m_res_{id}_err({err_name} value) {{\n    mres_{id} result;\n    result.ok = false;\n    result.err_value = value;\n    memset(&result.ok_value, 0, sizeof(result.ok_value));\n    return result;\n}}\n\n"
+            ));
+            if self.format_supported(ok) && self.format_supported(err) {
+                let ok_fmt = self
+                    .format_expr(ok, "value.ok_value")
+                    .unwrap_or_else(|| "m_text(\"\")".into());
+                let err_fmt = self
+                    .format_expr(err, "value.err_value")
+                    .unwrap_or_else(|| "m_text(\"\")".into());
+                out.push_str(&format!(
+                    "static MStr *m_fmt_res_{id}(mres_{id} value) {{\n    if (value.ok) return m_concat(m_text(\"Ok(\"), m_concat({ok_fmt}, m_text(\")\")));\n    return m_concat(m_text(\"Err(\"), m_concat({err_fmt}, m_text(\")\")));\n}}\n\n"
+                ));
+            }
+        }
         for ty in &list_kinds {
             self.emit_list_helpers(out, *ty);
         }
@@ -1292,22 +1722,379 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             }
             out.push_str(&body);
         }
-        for def in &self.enums {
+        for index in 0..self.enums.len() {
+            let def = &self.enums[index];
             let c_name = def.c_name.clone();
             let name = def.name.clone();
-            let mut body = format!(
-                "static MStr *m_fmt_enum_{c_name}({c_name} value) {{\n    switch (value) {{\n"
-            );
+            if def.is_payload {
+                let mut body = format!("static MStr *m_fmt_penum_{c_name}({c_name} value) {{\n    switch (value.tag) {{\n");
+                let mut variants: Vec<(&String, &i64)> = def.variants.iter().collect();
+                variants.sort_by_key(|(_, tag)| **tag);
+                for (variant, _) in variants {
+                    let Some(tag) = self.enum_tag_name(index, variant) else {
+                        continue;
+                    };
+                    let fields = def.variant_fields.get(variant).cloned().unwrap_or_default();
+                    if fields.is_empty() {
+                        body.push_str(&format!(
+                            "        case {tag}: return m_text(\"{name}.{variant}\");\n"
+                        ));
+                    } else {
+                        let mut piece = format!("m_text(\"{variant}(\")");
+                        for (position, (field_name, field_ty)) in fields.iter().enumerate() {
+                            if position > 0 {
+                                piece = format!("m_concat({piece}, m_text(\", \"))");
+                            }
+                            let mut access = format!(
+                                "value.u.v_{}.f_{}",
+                                sanitize(variant),
+                                sanitize(field_name)
+                            );
+                            if Self::enum_field_is_boxed(index, *field_ty) {
+                                access = format!("(*{access})");
+                            }
+                            let formatted = self
+                                .format_expr(*field_ty, &access)
+                                .unwrap_or_else(|| "m_text(\"\")".into());
+                            piece = format!("m_concat({piece}, {formatted})");
+                        }
+                        piece = format!("m_concat({piece}, m_text(\")\"))");
+                        body.push_str(&format!("        case {tag}: return {piece};\n"));
+                    }
+                }
+                body.push_str("        default: return m_text(\"?\");\n    }\n}\n\n");
+                out.push_str(&body);
+            } else {
+                let mut body = format!(
+                    "static MStr *m_fmt_enum_{c_name}({c_name} value) {{\n    switch (value) {{\n"
+                );
+                let mut variants: Vec<(&String, &i64)> = def.variants.iter().collect();
+                variants.sort_by_key(|(_, tag)| **tag);
+                for (variant, _) in variants {
+                    body.push_str(&format!(
+                        "        case {c_name}_{}: return m_text(\"{name}.{variant}\");\n",
+                        sanitize(variant)
+                    ));
+                }
+                body.push_str("        default: return m_text(\"?\");\n    }\n}\n\n");
+                out.push_str(&body);
+            }
+        }
+        for id in 0..map_len0 {
+            let (key_ty, value_ty) = self.map_types.borrow()[id];
+            let key_c = self.c_type_name(key_ty);
+            let value_c = self.c_type_name(value_ty);
+            let Some(kfmt) = self.format_expr(key_ty, "k") else {
+                continue;
+            };
+            let Some(vfmt) = self.format_expr(value_ty, "v") else {
+                continue;
+            };
+            out.push_str(&format!(
+                "static MStr *m_fmt_map_{id}(mmap_{id} *map) {{\n    MStr *out = m_text(\"{{\");\n    if (map) for (size_t i = 0; i < map->len; i++) {{\n        if (i) out = m_concat(out, m_text(\", \"));\n        {key_c} k = *({key_c} const *)m_rt_map_key_at(map, i);\n        {value_c} v = *({value_c} const *)m_rt_map_value_at(map, i);\n        out = m_concat(out, {kfmt});\n        out = m_concat(out, m_text(\": \"));\n        out = m_concat(out, {vfmt});\n    }}\n    return m_concat(out, m_text(\"}}\"));\n}}\n\n"
+            ));
+        }
+        for id in 0..elem_len0 {
+            let inner = self.elem_types.borrow()[id];
+            let inner_c = self.c_type_name(inner);
+            let hash = self.hash_helper(inner).unwrap_or_else(|_| "NULL".into());
+            let eq = self.eq_helper(inner).unwrap_or_else(|_| "NULL".into());
+            out.push_str(&format!(
+                "static bool m_eq_set_{id}(mset_{id} *a, mset_{id} *b) {{\n    if (a == b) return true;\n    if (!a || !b || a->len != b->len) return false;\n    for (size_t i = 0; i < a->len; i++) {{\n        const void *item = m_rt_set_item_at(a, i);\n        if (m_rt_set_find(b, item) == SIZE_MAX) return false;\n    }}\n    return true;\n}}\n"
+            ));
+            let _ = (hash, eq);
+            if let Some(fmt) = self.format_expr(inner, "item") {
+                out.push_str(&format!(
+                    "static MStr *m_fmt_set_{id}(mset_{id} *set) {{\n    MStr *out = m_text(\"{{\");\n    if (set) for (size_t i = 0; i < set->len; i++) {{\n        if (i) out = m_concat(out, m_text(\", \"));\n        {inner_c} item = *({inner_c} const *)m_rt_set_item_at(set, i);\n        out = m_concat(out, {fmt});\n    }}\n    return m_concat(out, m_text(\"}}\"));\n}}\n"
+                ));
+                for (kind, label, tyname) in [
+                    ("queue", "Queue", "mqueue"),
+                    ("stack", "Stack", "mstack"),
+                    ("deque", "Deque", "mdeque"),
+                ] {
+                    out.push_str(&format!(
+                        "static MStr *m_fmt_{kind}_{id}({tyname}_{id} *deque) {{\n    MStr *out = m_text(\"{label}[\");\n    if (deque) for (size_t i = 0; i < deque->len; i++) {{\n        if (i) out = m_concat(out, m_text(\", \"));\n        {inner_c} item = *({inner_c} const *)m_rt_deque_at(deque, i);\n        out = m_concat(out, {fmt});\n    }}\n    return m_concat(out, m_text(\"]\"));\n}}\n\n"
+                    ));
+                }
+            }
+        }
+        self.emit_error_codecs(out);
+        self.emit_error_converters(out);
+    }
+
+    fn value_pack_code(&self, ty: CType, expr: &str) -> String {
+        match ty {
+            CType::Int => format!("m_rt_value_int((int64_t)({expr}))"),
+            CType::Float => format!("m_rt_value_float((double)({expr}))"),
+            CType::Bool => format!("m_rt_value_bool((bool)({expr}))"),
+            CType::Text => format!("m_rt_value_text({expr})"),
+            CType::Enum(_) => format!("m_rt_value_enum((int64_t)({expr}))"),
+            CType::PayloadEnum(index) => format!(
+                "m_rt_value_error(m_pack_{}({expr}))",
+                self.enums[index].c_name
+            ),
+            _ => "m_rt_value_int(0)".to_string(),
+        }
+    }
+
+    fn value_unpack_expr(&self, ty: CType, expr: &str) -> String {
+        match ty {
+            CType::Int => format!("m_rt_value_as_int({expr})"),
+            CType::Float => format!("m_rt_value_as_float({expr})"),
+            CType::Bool => format!("m_rt_value_as_bool({expr})"),
+            CType::Text => format!("m_rt_value_as_text({expr})"),
+            CType::Enum(index) => {
+                format!("(({})m_rt_value_as_int({expr}))", self.enums[index].c_name)
+            }
+            CType::PayloadEnum(index) => format!(
+                "m_unpack_{}(m_rt_value_as_error({expr}))",
+                self.enums[index].c_name
+            ),
+            _ => format!("(({}){{0}})", self.c_type_name(ty)),
+        }
+    }
+
+    fn emit_error_codecs(&self, out: &mut String) {
+        for index in 0..self.enums.len() {
+            let def = self.enums[index].clone();
+            if def.name.is_empty() {
+                continue;
+            }
+            let c_name = def.c_name.clone();
+            let mut body = format!("static MRtError *m_pack_{c_name}({c_name} value);\nstatic {c_name} m_unpack_{c_name}(MRtError *error);\n");
             let mut variants: Vec<(&String, &i64)> = def.variants.iter().collect();
             variants.sort_by_key(|(_, tag)| **tag);
-            for (variant, _) in variants {
+            if def.is_payload {
+                body.push_str(&format!("static MRtError *m_pack_{c_name}({c_name} value) {{\n    switch (value.tag) {{\n"));
+                for (variant, _) in &variants {
+                    let Some(tag) = self.enum_tag_name(index, variant) else {
+                        continue;
+                    };
+                    let fields = def
+                        .variant_fields
+                        .get(*variant)
+                        .cloned()
+                        .unwrap_or_default();
+                    if fields.is_empty() {
+                        body.push_str(&format!("        case {tag}: return m_rt_error_new(m_text(\"{}\"), m_text(\"{}\"), {tag}, 0);\n", def.name, variant));
+                    } else {
+                        body.push_str(&format!("        case {tag}: {{\n            MRtError *error = m_rt_error_new(m_text(\"{}\"), m_text(\"{}\"), {tag}, {});\n", def.name, variant, fields.len()));
+                        for (fi, (field_name, field_ty)) in fields.iter().enumerate() {
+                            let mut access = format!(
+                                "value.u.v_{}.f_{}",
+                                sanitize(variant),
+                                sanitize(field_name)
+                            );
+                            if Self::enum_field_is_boxed(index, *field_ty) {
+                                access = format!("(*{access})");
+                            }
+                            body.push_str(&format!(
+                                "            error->values[{fi}] = {};\n",
+                                self.value_pack_code(*field_ty, &access)
+                            ));
+                        }
+                        body.push_str("            return error;\n        }\n");
+                    }
+                }
+                body.push_str(&format!("        default: return m_rt_error_new(m_text(\"{}\"), m_text(\"Unknown\"), 0, 0);\n    }}\n}}\n", def.name));
+                body.push_str(&format!("static {c_name} m_unpack_{c_name}(MRtError *error) {{\n    {c_name} out;\n    memset(&out, 0, sizeof(out));\n    if (!error) return out;\n    out.tag = error->tag;\n    switch (error->tag) {{\n"));
+                for (variant, _) in &variants {
+                    let Some(tag) = self.enum_tag_name(index, variant) else {
+                        continue;
+                    };
+                    let fields = def
+                        .variant_fields
+                        .get(*variant)
+                        .cloned()
+                        .unwrap_or_default();
+                    if fields.is_empty() {
+                        body.push_str(&format!("        case {tag}: break;\n"));
+                        continue;
+                    }
+                    body.push_str(&format!("        case {tag}: {{\n"));
+                    for (fi, (field_name, field_ty)) in fields.iter().enumerate() {
+                        let access =
+                            format!("out.u.v_{}.f_{}", sanitize(variant), sanitize(field_name));
+                        let value_expr =
+                            self.value_unpack_expr(*field_ty, &format!("error->values[{fi}]"));
+                        if Self::enum_field_is_boxed(index, *field_ty) {
+                            body.push_str(&format!("            {{ {c_name} tmp = {value_expr}; {c_name} *boxed = malloc(sizeof *boxed); if (!boxed) abort(); *boxed = tmp; {access} = boxed; }}\n"));
+                        } else {
+                            body.push_str(&format!("            {access} = {value_expr};\n"));
+                        }
+                    }
+                    body.push_str("            break;\n        }\n");
+                }
+                body.push_str("        default: break;\n    }\n    return out;\n}\n\n");
+            } else {
                 body.push_str(&format!(
-                    "        case {c_name}_{}: return m_text(\"{name}.{variant}\");\n",
-                    sanitize(variant)
+                    "static MRtError *m_pack_{c_name}({c_name} value) {{\n    switch (value) {{\n"
+                ));
+                for (variant, tag) in &variants {
+                    body.push_str(&format!("        case {c_name}_{}: return m_rt_error_new(m_text(\"{}\"), m_text(\"{}\"), {tag}, 0);\n", sanitize(variant), def.name, variant));
+                }
+                body.push_str(&format!("        default: return m_rt_error_new(m_text(\"{}\"), m_text(\"Unknown\"), 0, 0);\n    }}\n}}\n", def.name));
+                body.push_str(&format!("static {c_name} m_unpack_{c_name}(MRtError *error) {{\n    if (!error) return ({c_name})0;\n    switch (error->tag) {{\n"));
+                for (variant, tag) in &variants {
+                    body.push_str(&format!(
+                        "        case {tag}: return {c_name}_{};\n",
+                        sanitize(variant)
+                    ));
+                }
+                body.push_str(&format!(
+                    "        default: return ({c_name})0;\n    }}\n}}\n\n"
                 ));
             }
-            body.push_str("        default: return m_text(\"?\");\n    }\n}\n\n");
             out.push_str(&body);
+        }
+    }
+
+    fn emit_error_converters(&self, out: &mut String) {
+        if let Some(index) = self.main_enums.get("IOError").copied() {
+            let c_name = self.enums[index].c_name.clone();
+            let not_found = self
+                .enum_tag_name(index, "NotFound")
+                .unwrap_or_else(|| "0".into());
+            let denied = self
+                .enum_tag_name(index, "Denied")
+                .unwrap_or_else(|| "1".into());
+            let other = self
+                .enum_tag_name(index, "Other")
+                .unwrap_or_else(|| "2".into());
+            let field = format!("out.u.v_{}.f_message", sanitize("Other"));
+            out.push_str(&format!("static {c_name} m_rt_gen_io_error(MRtIoError error) {{\n    {c_name} out; memset(&out, 0, sizeof(out));\n    switch (error.kind) {{\n        case MR_RT_IO_NOT_FOUND: out.tag = {not_found}; break;\n        case MR_RT_IO_DENIED: out.tag = {denied}; break;\n        default: out.tag = {other}; {field} = error.message ? error.message : m_text(\"I/O error\"); break;\n    }}\n    return out;\n}}\n"));
+        }
+        if let Some(index) = self.main_enums.get("ParseError").copied() {
+            let c_name = self.enums[index].c_name.clone();
+            let tag = self
+                .enum_tag_name(index, "Invalid")
+                .unwrap_or_else(|| "0".into());
+            let field = format!("out.u.v_{}.f_message", sanitize("Invalid"));
+            out.push_str(&format!("static {c_name} m_rt_gen_parse_error(MStr *message) {{\n    {c_name} out; memset(&out, 0, sizeof(out));\n    out.tag = {tag}; {field} = message ? message : m_text(\"parse error\");\n    return out;\n}}\n"));
+        }
+        if let Some(index) = self.main_enums.get("JsonError").copied() {
+            let c_name = self.enums[index].c_name.clone();
+            let tag = self
+                .enum_tag_name(index, "InvalidSyntax")
+                .unwrap_or_else(|| "0".into());
+            let field = format!("out.u.v_{}.f_message", sanitize("InvalidSyntax"));
+            out.push_str(&format!("static {c_name} m_rt_gen_json_error(MStr *message) {{\n    {c_name} out; memset(&out, 0, sizeof(out));\n    out.tag = {tag}; {field} = message ? message : m_text(\"JSON error\");\n    return out;\n}}\n"));
+        }
+        out.push('\n');
+    }
+
+    fn raise_statement(&self, error_ty: CType, value: &str) -> String {
+        match error_ty {
+            CType::Enum(index) | CType::PayloadEnum(index) => {
+                format!("m_rt_raise(m_pack_{}({value}));", self.enums[index].c_name)
+            }
+            CType::Text => format!("m_rt_raise(m_rt_error_text({value}));"),
+            _ => "m_rt_raise(m_rt_error_text(m_text(\"error\")));".to_string(),
+        }
+    }
+
+    fn unpack_error_expr(&self, error_ty: CType, error: &str) -> String {
+        match error_ty {
+            CType::Enum(index) | CType::PayloadEnum(index) => {
+                format!("m_unpack_{}({error})", self.enums[index].c_name)
+            }
+            CType::Text => format!("m_rt_error_to_text({error})"),
+            _ => "0".to_string(),
+        }
+    }
+
+    fn method_throws(&self, receiver: CType, name: &str) -> Option<CType> {
+        if let CType::Struct(index) = receiver {
+            if let Some(signature) = self.methods.get(&(index, name.to_string())) {
+                return signature.throws;
+            }
+        }
+        if let CType::Enum(index) | CType::PayloadEnum(index) = receiver {
+            if let Some(signature) = self.enum_methods.get(&(index, name.to_string())) {
+                return signature.throws;
+            }
+        }
+        None
+    }
+
+    fn infer_throw_type(&self, expr: &Expr) -> Option<CType> {
+        if let Ok(ty) = self.ty(expr) {
+            if let CType::Result(id) = ty {
+                return Some(self.result_types.borrow()[id].1);
+            }
+        }
+        match &expr.kind {
+            ExprKind::Call { callee, .. } => {
+                let path = callee_path(callee)?;
+                self.resolve_function(&path).and_then(|sig| sig.throws)
+            }
+            ExprKind::MethodCall { receiver, name, .. } => {
+                let receiver_ty = self.ty(receiver).ok()?;
+                self.method_throws(receiver_ty, name)
+            }
+            ExprKind::Try(inner) => {
+                if let Ok(CType::Result(id)) = self.ty(inner) {
+                    return Some(self.result_types.borrow()[id].1);
+                }
+                self.infer_throw_type(inner)
+            }
+            ExprKind::Throw(value) => Some(self.ty(value).unwrap_or(CType::Text)),
+            ExprKind::Binary {
+                op: BinOp::Coalesce,
+                left,
+                right,
+            } => {
+                if let Ok(CType::Result(id)) = self.ty(left) {
+                    return Some(self.result_types.borrow()[id].1);
+                }
+                self.infer_throw_type(right)
+            }
+            ExprKind::Binary { left, right, .. } => self
+                .infer_throw_type(left)
+                .or_else(|| self.infer_throw_type(right)),
+            ExprKind::Block(block) => {
+                if let Some(tail) = &block.tail {
+                    if let Some(found) = self.infer_throw_type(tail) {
+                        return Some(found);
+                    }
+                }
+                for statement in block.statements.iter().rev() {
+                    if let StmtKind::Throw(value) = &statement.kind {
+                        return Some(self.ty(value).unwrap_or(CType::Text));
+                    }
+                    if let StmtKind::Expr(inner) = &statement.kind {
+                        if let Some(found) = self.infer_throw_type(inner) {
+                            return Some(found);
+                        }
+                    }
+                }
+                None
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                if let Some(found) = self.infer_throw_type(scrutinee) {
+                    return Some(found);
+                }
+                arms.iter().find_map(|arm| self.infer_throw_type(&arm.body))
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => self
+                .infer_throw_type(cond)
+                .or_else(|| {
+                    self.infer_throw_type(&Expr::new(
+                        ExprKind::Block((*then_block).clone()),
+                        then_block.span,
+                    ))
+                })
+                .or_else(|| {
+                    else_branch
+                        .as_ref()
+                        .and_then(|branch| self.infer_throw_type(branch))
+                }),
+            ExprKind::Catch { .. } => None,
+            _ => None,
         }
     }
 
@@ -1376,9 +2163,33 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             CType::Number => "MNum".into(),
             CType::Pointer => "void *".into(),
             CType::Option(index) => format!("mopt_{index}"),
+            CType::Result(index) => format!("mres_{index}"),
             CType::StructList(index) => format!("mlist_{}", self.structs[index].c_name),
-            CType::Enum(index) => self.enums[index].c_name.clone(),
+            CType::Enum(index) | CType::PayloadEnum(index) => self.enums[index].c_name.clone(),
             CType::List(index) => format!("mlist_{index}"),
+            CType::Duration => "int64_t".into(),
+            CType::Ext(ExtType::AtomicInt) => "MRtAtomic *".into(),
+            CType::Ext(ExtType::TaskQueue) => "MRtClosureQueue *".into(),
+            CType::Ext(ExtType::Channel(_)) => "MRtIntChannel *".into(),
+            CType::Ext(ExtType::Mutex(_)) => "MRtIntMutex *".into(),
+            CType::Ext(ExtType::Image) => "MRtImage *".into(),
+            CType::Ext(ExtType::Database) => "MRtDatabase *".into(),
+            CType::Ext(_) => "void *".into(),
+            CType::DateTime => "MDateTime".into(),
+            CType::Json => "MJson *".into(),
+            CType::Regex => "MRx *".into(),
+            CType::File => "MRFile *".into(),
+            CType::TextBuilder => "MRtTextBuilder *".into(),
+            CType::ArgParser => "MRtCliParser *".into(),
+            CType::ParsedArgs => "MRtCliParsed *".into(),
+            CType::Range => "MRange".into(),
+            CType::Capability(_) => "int".into(),
+            CType::Map(index) => format!("mmap_{index} *"),
+            CType::Set(index) => format!("mset_{index} *"),
+            CType::Queue(index) => format!("mqueue_{index} *"),
+            CType::Stack(index) => format!("mstack_{index} *"),
+            CType::Deque(index) => format!("mdeque_{index} *"),
+            CType::Iterator(index) => format!("miter_{index} *"),
         }
     }
 
@@ -1424,6 +2235,165 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
         }
     }
 
+    fn intern_map(&self, key: CType, value: CType) -> usize {
+        let mut types = self.map_types.borrow_mut();
+        if let Some(index) = types.iter().position(|pair| *pair == (key, value)) {
+            return index;
+        }
+        types.push((key, value));
+        types.len() - 1
+    }
+
+    fn intern_elem(&self, ty: CType) -> usize {
+        let mut types = self.elem_types.borrow_mut();
+        if let Some(index) = types.iter().position(|item| *item == ty) {
+            return index;
+        }
+        types.push(ty);
+        types.len() - 1
+    }
+
+    fn find_tuple_struct(&self, elements: &[CType]) -> Option<usize> {
+        self.structs.iter().position(|def| {
+            def.valid
+                && def.tuple_like
+                && def.fields.len() == elements.len()
+                && def
+                    .fields
+                    .iter()
+                    .zip(elements)
+                    .all(|((_, field_ty), wanted)| field_ty == wanted)
+        })
+    }
+
+    fn result_type(&self, ok: CType, err: CType) -> usize {
+        let mut types = self.result_types.borrow_mut();
+        if let Some(index) = types.iter().position(|pair| *pair == (ok, err)) {
+            return index;
+        }
+        types.push((ok, err));
+        types.len() - 1
+    }
+
+    fn error_ctype(&self, errors: &std::collections::BTreeSet<String>) -> CType {
+        if errors.len() == 1 {
+            let name = errors.iter().next().cloned().unwrap_or_default();
+            let path = vec![name];
+            if let Some(index) = self.resolve_enum_in(self.current_module, &path) {
+                return self.enum_ctype(index);
+            }
+            if let Some(index) = self.resolve_enum_in(None, &path) {
+                return self.enum_ctype(index);
+            }
+        }
+        CType::Text
+    }
+
+    fn hash_helper(&mut self, ty: CType) -> Cg<String> {
+        let key = format!("h:{}", self.c_type_name(ty));
+        if let Some(helper) = self.hash_helpers.get(&key) {
+            return Ok(helper.clone());
+        }
+        let c_ty = self.c_type_name(ty);
+        let body = match ty {
+            CType::Int | CType::Float | CType::Bool | CType::Enum(_) | CType::Duration | CType::Pointer => {
+                if ty == CType::Float {
+                    "    double v = *(const double *)key; uint64_t bits = 0; memcpy(&bits, &v, sizeof(bits)); bits ^= bits >> 33; bits *= UINT64_C(0xff51afd7ed558ccd); bits ^= bits >> 33; return (size_t)bits;".to_string()
+                } else if ty == CType::Int || ty == CType::Duration {
+                    "    uint64_t bits = (uint64_t)*(const int64_t *)key; bits ^= bits >> 33; bits *= UINT64_C(0xff51afd7ed558ccd); bits ^= bits >> 33; return (size_t)bits;".to_string()
+                } else {
+                    format!("    {c_ty} v = *({c_ty} const *)key; uint64_t bits = (uint64_t)v; bits ^= bits >> 33; bits *= UINT64_C(0xff51afd7ed558ccd); bits ^= bits >> 33; return (size_t)bits;")
+                }
+            }
+            CType::Text => "    MStr *s = *(MStr **)key; uint64_t h = UINT64_C(1469598103934665603); for (size_t i = 0; i < s->len; i++) { h ^= (unsigned char)s->data[i]; h *= UINT64_C(1099511628211); } return (size_t)h;".to_string(),
+            CType::Struct(index) => {
+                let fields = self.structs[index].fields.clone();
+                let mut lines = format!("    {c_ty} v = *({c_ty} const *)key; uint64_t h = UINT64_C(1469598103934665603);\n");
+                for (name, field_ty) in &fields {
+                    let helper = self.hash_helper(*field_ty)?;
+                    let field = c_field_name(name);
+                    lines.push_str(&format!("    h ^= (uint64_t){helper}(&v.{field}) + UINT64_C(0x9e3779b97f4a7c15) + (h << 6) + (h >> 2);\n"));
+                }
+                lines.push_str("    return (size_t)h;");
+                lines
+            }
+            CType::PayloadEnum(_) => "    (void)key; return 0;".to_string(),
+            CType::Number => "    MNum v = *(const MNum *)key; uint64_t bits = v.is_float ? (uint64_t)v.f : (uint64_t)v.i; return (size_t)(bits ^ (bits >> 33));".to_string(),
+            _ => return Err(self.unsupported("this map key type", Span::new(0, 0))),
+        };
+        let helper = self.add_helper(format!(
+            "static size_t @H@(const void *key) {{\n{body}\n}}\n"
+        ));
+        self.hash_helpers.insert(key, helper.clone());
+        Ok(helper)
+    }
+
+    fn eq_helper(&mut self, ty: CType) -> Cg<String> {
+        let key = format!("e:{}", self.c_type_name(ty));
+        if let Some(helper) = self.eq_helpers.get(&key) {
+            return Ok(helper.clone());
+        }
+        let c_ty = self.c_type_name(ty);
+        let expr = match ty {
+            CType::Struct(index) => {
+                let fields = self.structs[index].fields.clone();
+                let mut checks = Vec::new();
+                for (name, field_ty) in &fields {
+                    let field = c_field_name(name);
+                    checks.push(self.eq_code(
+                        *field_ty,
+                        &format!("a.{field}"),
+                        &format!("b.{field}"),
+                    ));
+                }
+                if checks.is_empty() {
+                    "true".into()
+                } else {
+                    checks.join(" && ")
+                }
+            }
+            CType::TextList | CType::IntList | CType::StructList(_) | CType::List(_) => {
+                let (_, prefix, _, _) = self.list_info(ty).unwrap();
+                format!("{prefix}_eq(a, b)")
+            }
+            _ => self.eq_code(ty, "a", "b"),
+        };
+        let helper = self.add_helper(format!("static bool @H@(const void *left, const void *right) {{\n    {c_ty} a = *({c_ty} const *)left; {c_ty} b = *({c_ty} const *)right;\n    return {expr};\n}}\n"));
+        self.eq_helpers.insert(key, helper.clone());
+        Ok(helper)
+    }
+
+    fn map_ctor_helper(&mut self, id: usize) -> Cg<String> {
+        let (key, value) = self.map_types.borrow()[id];
+        let key_c = self.c_type_name(key);
+        let value_c = self.c_type_name(value);
+        let hash = self.hash_helper(key)?;
+        let eq = self.eq_helper(key)?;
+        let helper = self.add_helper(format!("static mmap_{id} *@H@(void) {{\n    return (mmap_{id} *)m_rt_map_new(sizeof({key_c}), sizeof({value_c}), {hash}, {eq});\n}}\n"));
+        Ok(helper)
+    }
+
+    fn map_set_helper(&mut self, id: usize) -> Cg<String> {
+        let (key, value) = self.map_types.borrow()[id];
+        let key_c = self.c_type_name(key);
+        let value_c = self.c_type_name(value);
+        let helper = self.add_helper(format!("static void @H@(mmap_{id} *map, {key_c} key, {value_c} value) {{\n    m_rt_map_set(map, &key, &value);\n}}\n"));
+        Ok(helper)
+    }
+
+    fn map_get_helper(&mut self, id: usize) -> Cg<String> {
+        self.map_lookup_helper(id)
+    }
+
+    fn map_lookup_helper(&mut self, id: usize) -> Cg<String> {
+        let (key, value) = self.map_types.borrow()[id];
+        let key_c = self.c_type_name(key);
+        let value_c = self.c_type_name(value);
+        let opt = self.option_type(value);
+        let helper = self.add_helper(format!("static mopt_{opt} @H@(const mmap_{id} *map, {key_c} key) {{\n    {value_c} out; memset(&out, 0, sizeof(out));\n    if (m_rt_map_get(map, &key, &out)) return m_opt_{opt}_some(out);\n    return m_opt_{opt}_none();\n}}\n"));
+        Ok(helper)
+    }
+
     fn intern_fn_type(&self, params: Vec<CType>, ret: CType) -> usize {
         let mut types = self.fn_types.borrow_mut();
         if let Some(index) = types
@@ -1467,7 +2437,7 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 } else if let Some(ty) = self.resolve_alias_in(self.current_module, &path) {
                     Ok(ty)
                 } else if let Some(index) = self.resolve_enum_in(self.current_module, &path) {
-                    Ok(CType::Enum(index))
+                    Ok(self.enum_ctype(index))
                 } else {
                     Err(self.unsupported("this value type in the native backend", span))
                 }
@@ -1488,15 +2458,109 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                     Err(self.unsupported("this tuple type in the native backend", span))
                 }
             }
-            Ty::Set(_) => Err(self.unsupported("Set values in the native backend", span)),
+            Ty::Char => Ok(CType::Int),
+            Ty::Bytes => Ok(CType::IntList),
+            Ty::Range => Ok(CType::Range),
+            Ty::Json => Ok(CType::Json),
+            Ty::Regex => Ok(CType::Regex),
+            Ty::File => Ok(CType::File),
+            Ty::TextBuilder => Ok(CType::TextBuilder),
+            Ty::ArgParser => Ok(CType::ArgParser),
+            Ty::ParsedArgs => Ok(CType::ParsedArgs),
+            Ty::Duration => Ok(CType::Duration),
+            Ty::AtomicInt => Ok(CType::Ext(ExtType::AtomicInt)),
+            Ty::TaskQueue => Ok(CType::Ext(ExtType::TaskQueue)),
+            Ty::Channel(inner) => {
+                let inner = self.c_type_from_ty(inner, span)?;
+                Ok(CType::Ext(ExtType::Channel(self.intern_elem(inner))))
+            }
+            Ty::Mutex(inner) => {
+                let inner = self.c_type_from_ty(inner, span)?;
+                Ok(CType::Ext(ExtType::Mutex(self.intern_elem(inner))))
+            }
+            Ty::Image => Ok(CType::Ext(ExtType::Image)),
+            Ty::Database => Ok(CType::Ext(ExtType::Database)),
+            Ty::TcpStream => Ok(CType::Ext(ExtType::TcpStream)),
+            Ty::TcpListener => Ok(CType::Ext(ExtType::TcpListener)),
+            Ty::UdpSocket => Ok(CType::Ext(ExtType::UdpSocket)),
+            Ty::ChildProcess => Ok(CType::Ext(ExtType::ChildProcess)),
+            Ty::ProcessOutput => Ok(CType::Ext(ExtType::ProcessOutput)),
+            Ty::BufferedReader => Ok(CType::Ext(ExtType::BufferedReader)),
+            Ty::BufferedWriter => Ok(CType::Ext(ExtType::BufferedWriter)),
+            Ty::DateTime => Ok(CType::DateTime),
+            Ty::Capability(kind) => Ok(CType::Capability(match kind.as_str() {
+                "Fs" => CapKind::Fs,
+                "Assets" => CapKind::Assets,
+                "Args" => CapKind::Args,
+                "Env" => CapKind::Env,
+                "System" => CapKind::System,
+                "Clock" => CapKind::Clock,
+                "Stdin" => CapKind::Stdin,
+                "Stdout" => CapKind::Stdout,
+                "Stderr" => CapKind::Stderr,
+                _ => CapKind::Fs,
+            })),
+            Ty::Result(inner, errors) => {
+                let ok = self.c_type_from_ty(inner, span)?;
+                let err = self.error_ctype(errors);
+                Ok(CType::Result(self.result_type(ok, err)))
+            }
+            Ty::Map(key, value) => {
+                let key = self.c_type_from_ty(key, span)?;
+                let value = self.c_type_from_ty(value, span)?;
+                Ok(CType::Map(self.intern_map(key, value)))
+            }
+            Ty::Set(inner) => {
+                let inner = self.c_type_from_ty(inner, span)?;
+                Ok(CType::Set(self.intern_elem(inner)))
+            }
+            Ty::Queue(inner) => {
+                let inner = self.c_type_from_ty(inner, span)?;
+                Ok(CType::Queue(self.intern_elem(inner)))
+            }
+            Ty::Stack(inner) => {
+                let inner = self.c_type_from_ty(inner, span)?;
+                Ok(CType::Stack(self.intern_elem(inner)))
+            }
+            Ty::Deque(inner) => {
+                let inner = self.c_type_from_ty(inner, span)?;
+                Ok(CType::Deque(self.intern_elem(inner)))
+            }
+            Ty::Iterator(inner) => {
+                let inner = self.c_type_from_ty(inner, span)?;
+                Ok(CType::Iterator(self.intern_elem(inner)))
+            }
             Ty::TypeParam(_) => {
                 Err(self.unsupported("generic type parameters in the native backend", span))
             }
-            Ty::Queue(_) | Ty::Stack(_) | Ty::Deque(_) => {
-                Err(self.unsupported("Queue, Stack and Deque values in the native backend", span))
+            Ty::Generic(name, args) if args.is_empty() => {
+                let path: Vec<String> = name.split('.').map(str::to_string).collect();
+                if let Some(index) = self.resolve_struct_in(self.current_module, &path) {
+                    Ok(CType::Struct(index))
+                } else if let Some(ty) = self.resolve_alias_in(self.current_module, &path) {
+                    Ok(ty)
+                } else if let Some(index) = self.resolve_enum_in(self.current_module, &path) {
+                    Ok(self.enum_ctype(index))
+                } else {
+                    Err(self.unsupported("this value type in the native backend", span))
+                }
             }
-            Ty::TextBuilder => {
-                Err(self.unsupported("TextBuilder values in the native backend", span))
+            Ty::Generic(name, args) => {
+                if let Some(index) = self.generic_structs.get(name).map(|_| ()).and_then(|()| {
+                    let mut concrete = Vec::new();
+                    for arg in args {
+                        concrete.push(self.c_type_from_ty(arg, span).ok()?);
+                    }
+                    let key = self.generic_instance_key(name, &concrete);
+                    self.generic_struct_instances.get(&key).copied()
+                }) {
+                    Ok(CType::Struct(index))
+                } else {
+                    Err(self.unsupported(
+                        &format!("the generic type `{name}` in the native backend"),
+                        span,
+                    ))
+                }
             }
             Ty::Function(params, ret, errors) => {
                 if !errors.is_empty() {
@@ -1610,9 +2674,28 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                     CType::Struct(_) => self.c_to_morrow("mffi_result", ret),
                     CType::Number => "m_num_float(mffi_result)".to_string(),
                     CType::Pointer | CType::Enum(_) => "mffi_result".to_string(),
-                    CType::Option(_) | CType::StructList(_) | CType::List(_) => {
-                        "mffi_result".to_string()
-                    }
+                    CType::Option(_)
+                    | CType::StructList(_)
+                    | CType::List(_)
+                    | CType::Result(_)
+                    | CType::PayloadEnum(_)
+                    | CType::Capability(_)
+                    | CType::Duration
+                    | CType::DateTime
+                    | CType::Json
+                    | CType::Regex
+                    | CType::File
+                    | CType::TextBuilder
+                    | CType::ArgParser
+                    | CType::ParsedArgs
+                    | CType::Range
+                    | CType::Map(_)
+                    | CType::Set(_)
+                    | CType::Queue(_)
+                    | CType::Stack(_)
+                    | CType::Deque(_)
+                    | CType::Iterator(_)
+                    | CType::Ext(_) => "mffi_result".to_string(),
                     CType::Function(_) => unreachable!(),
                     CType::Unit => unreachable!(),
                 };
@@ -1750,6 +2833,14 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 continue;
             };
             if !matches!(decl.kind, StructKind::Product) || !decl.generics.is_empty() {
+                if module.is_none()
+                    && matches!(decl.kind, StructKind::Product)
+                    && !decl.generics.is_empty()
+                {
+                    self.generic_structs
+                        .insert(decl.name.clone(), (decl.clone(), None));
+                    continue;
+                }
                 if module.is_none() && !matches!(decl.kind, StructKind::Product) {
                     continue;
                 }
@@ -1773,6 +2864,9 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 defaults: HashMap::new(),
                 valid: false,
                 tuple_like: false,
+                constructors: Vec::new(),
+                init: None,
+                auto_params: Vec::new(),
             });
             match module {
                 Some(module) => {
@@ -1820,6 +2914,9 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 self.structs[index].fields = fields;
                 self.structs[index].defaults = defaults;
                 self.structs[index].valid = true;
+                self.structs[index].constructors = decl.constructors.clone();
+                self.structs[index].init = decl.init.clone();
+                self.structs[index].auto_params = decl.auto_params.clone();
             } else {
                 match module {
                     Some(module) => {
@@ -1861,35 +2958,181 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 Some(module) => format!("mst_m{}_{}", module, sanitize(&decl.name)),
                 None => format!("mst_{}", sanitize(&decl.name)),
             };
-            let mut variants = HashMap::new();
-            let mut ok = true;
-            for (tag, variant) in decl.variants.iter().enumerate() {
-                if !matches!(variant.fields, VariantFields::Unit) {
-                    ok = false;
-                    break;
-                }
-                variants.insert(variant.name.clone(), tag as i64);
-            }
-            if !ok {
-                continue;
-            }
             let index = self.enums.len();
+            let pre_payload = decl
+                .variants
+                .iter()
+                .any(|variant| !matches!(variant.fields, VariantFields::Unit));
             self.enums.push(EnumDef {
                 name: decl.name.clone(),
-                c_name,
-                variants,
+                c_name: c_name.clone(),
+                variants: HashMap::new(),
+                variant_fields: HashMap::new(),
+                is_payload: pre_payload,
+                boxed_fields: std::collections::HashSet::new(),
             });
             if module.is_none() {
                 self.main_enums.insert(decl.name.clone(), index);
             }
+            let mut variants = HashMap::new();
+            let mut variant_fields = HashMap::new();
+            let mut is_payload = false;
+            let mut ok = true;
+            for (tag, variant) in decl.variants.iter().enumerate() {
+                variants.insert(variant.name.clone(), tag as i64);
+                let mut fields = Vec::new();
+                match &variant.fields {
+                    VariantFields::Unit => {}
+                    VariantFields::Tuple(types) => {
+                        is_payload = true;
+                        for (position, ty) in types.iter().enumerate() {
+                            match self.resolve_type_in(module, ty) {
+                                Ok(field_ty) if field_ty != CType::Unit => {
+                                    fields.push((format!("f{position}"), field_ty));
+                                }
+                                _ => {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    VariantFields::Named(named) => {
+                        is_payload = true;
+                        for field in named {
+                            match self.resolve_type_in(module, &field.ty) {
+                                Ok(field_ty) if field_ty != CType::Unit => {
+                                    fields.push((field.name.clone(), field_ty));
+                                }
+                                _ => {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if !ok {
+                    break;
+                }
+                if !fields.is_empty() {
+                    variant_fields.insert(variant.name.clone(), fields);
+                }
+            }
+            if !ok || (module.is_some() && is_payload) {
+                self.enums.pop();
+                if module.is_none() {
+                    self.main_enums.remove(&decl.name);
+                }
+                continue;
+            }
+            let mut boxed_fields = std::collections::HashSet::new();
+            for (variant, fields) in &variant_fields {
+                for (name, field_ty) in fields {
+                    if *field_ty == CType::PayloadEnum(index) {
+                        boxed_fields.insert(format!("{variant}.{name}"));
+                    }
+                }
+            }
+            let def = &mut self.enums[index];
+            def.c_name = c_name;
+            def.variants = variants;
+            def.variant_fields = variant_fields;
+            def.is_payload = is_payload;
+            def.boxed_fields = boxed_fields;
         }
         Ok(())
+    }
+
+    fn register_builtin_error_enums(&mut self) {
+        let entries: &[(&str, &[(&str, Option<(&str, CType)>)])] = &[
+            (
+                "IOError",
+                &[
+                    ("NotFound", None),
+                    ("Denied", None),
+                    ("Other", Some(("message", CType::Text))),
+                ],
+            ),
+            ("ParseError", &[("Invalid", Some(("message", CType::Text)))]),
+            ("OutOfRange", &[("Index", Some(("index", CType::Int)))]),
+            (
+                "JsonError",
+                &[
+                    ("InvalidSyntax", Some(("message", CType::Text))),
+                    ("MissingField", Some(("message", CType::Text))),
+                    ("NotSerializable", Some(("message", CType::Text))),
+                ],
+            ),
+        ];
+        for error_name in ["MediaError", "DbError", "NetError"] {
+            if self.main_enums.contains_key(error_name) {
+                continue;
+            }
+            let c_name = format!("mst_{}", sanitize(error_name));
+            let mut variants = HashMap::new();
+            let mut variant_fields = HashMap::new();
+            for (tag, variant) in ["InvalidInput", "NotFound", "Conflict", "Unsupported"]
+                .into_iter()
+                .enumerate()
+            {
+                variants.insert(variant.to_string(), tag as i64);
+                variant_fields.insert(
+                    variant.to_string(),
+                    vec![("message".to_string(), CType::Text)],
+                );
+            }
+            let index = self.enums.len();
+            self.enums.push(EnumDef {
+                name: error_name.to_string(),
+                c_name,
+                variants,
+                variant_fields,
+                is_payload: true,
+                boxed_fields: std::collections::HashSet::new(),
+            });
+            self.main_enums.insert(error_name.to_string(), index);
+        }
+        for (name, variants) in entries {
+            if self.main_enums.contains_key(*name) {
+                continue;
+            }
+            let c_name = format!("mst_{}", sanitize(name));
+            let mut variant_map = HashMap::new();
+            let mut variant_fields = HashMap::new();
+            let mut is_payload = false;
+            for (tag, (variant, field)) in variants.iter().enumerate() {
+                variant_map.insert((*variant).to_string(), tag as i64);
+                if let Some((field_name, ty)) = field {
+                    is_payload = true;
+                    variant_fields.insert(
+                        (*variant).to_string(),
+                        vec![((*field_name).to_string(), *ty)],
+                    );
+                }
+            }
+            let index = self.enums.len();
+            self.enums.push(EnumDef {
+                name: (*name).to_string(),
+                c_name,
+                variants: variant_map,
+                variant_fields,
+                is_payload,
+                boxed_fields: std::collections::HashSet::new(),
+            });
+            self.main_enums.insert((*name).to_string(), index);
+        }
     }
 
     fn collect_main(&mut self, program: &Program) -> Cg<()> {
         for item in &program.items {
             match &item.kind {
                 ItemKind::Function(function) => {
+                    if !function.generics.is_empty() {
+                        self.generic_functions
+                            .insert(function.name.clone(), (function.clone(), None));
+                        continue;
+                    }
                     let signature = self.signature_for(function, None)?;
                     self.functions.insert(function.name.clone(), signature);
                 }
@@ -1952,6 +3195,38 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
     }
 
     fn collect_record_types(&mut self, _program: &Program) -> Cg<()> {
+        fn collect_tuples(this: &mut Codegen<'_>, ty: &Ty, span: Span) -> Cg<()> {
+            match ty {
+                Ty::Tuple(elements) => {
+                    this.register_tuple_type(elements, span)?;
+                    for element in elements {
+                        collect_tuples(this, element, span)?;
+                    }
+                }
+                Ty::List(inner)
+                | Ty::Set(inner)
+                | Ty::Queue(inner)
+                | Ty::Stack(inner)
+                | Ty::Deque(inner)
+                | Ty::Option(inner)
+                | Ty::Iterator(inner)
+                | Ty::Array(inner, _)
+                | Ty::Slice(inner) => collect_tuples(this, inner, span)?,
+                Ty::Map(k, v) => {
+                    collect_tuples(this, k, span)?;
+                    collect_tuples(this, v, span)?;
+                }
+                Ty::Result(ok, _) => collect_tuples(this, ok, span)?,
+                Ty::Function(params, ret, _) => {
+                    for param in params {
+                        collect_tuples(this, param, span)?;
+                    }
+                    collect_tuples(this, ret, span)?;
+                }
+                _ => {}
+            }
+            Ok(())
+        }
         let types: Vec<Ty> = self.types.values().cloned().collect();
         let span = Span::new(0, 0);
         for ty in &types {
@@ -1961,9 +3236,7 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             if let Ty::Record(fields) = ty {
                 self.register_record_type(fields, span)?;
             }
-            if let Ty::Tuple(elements) = ty {
-                self.register_tuple_type(elements, span)?;
-            }
+            collect_tuples(self, ty, span)?;
         }
         Ok(())
     }
@@ -1982,6 +3255,9 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             defaults: HashMap::new(),
             valid: false,
             tuple_like: true,
+            constructors: Vec::new(),
+            init: None,
+            auto_params: Vec::new(),
         });
         self.tuple_structs.insert(key, index);
         let mut resolved = Vec::new();
@@ -2047,6 +3323,9 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             defaults: HashMap::new(),
             valid: false,
             tuple_like: false,
+            constructors: Vec::new(),
+            init: None,
+            auto_params: Vec::new(),
         });
         self.record_structs.insert(key, index);
         let mut resolved = Vec::new();
@@ -2087,6 +3366,22 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
         for item in &program.items {
             match &item.kind {
                 ItemKind::Struct(decl) if !decl.methods.is_empty() => {
+                    if !decl.generics.is_empty() {
+                        let instances: Vec<(usize, HashMap<String, CType>)> = self
+                            .generic_struct_substs
+                            .iter()
+                            .filter(|(index, _)| self.structs[**index].name == decl.name)
+                            .map(|(index, subst)| (*index, subst.clone()))
+                            .collect();
+                        for (index, subst) in instances {
+                            let saved = std::mem::replace(&mut self.type_subst, subst);
+                            for method in &decl.methods {
+                                self.collect_method(index, method, module, pending);
+                            }
+                            self.type_subst = saved;
+                        }
+                        continue;
+                    }
                     let index = match module {
                         Some(module) => self.modules[module].structs.get(&decl.name).copied(),
                         None => self.main_structs.get(&decl.name).copied(),
@@ -2098,11 +3393,72 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                     }
                 }
                 ItemKind::Extend(decl) => {
-                    let TypeKind::Path { path, .. } = &decl.target.kind else {
+                    let TypeKind::Path { path, args } = &decl.target.kind else {
                         continue;
                     };
+                    if !args.is_empty() {
+                        let Some(target_name) = path.last() else {
+                            continue;
+                        };
+                        let instances: Vec<(usize, HashMap<String, CType>)> = self
+                            .generic_struct_substs
+                            .iter()
+                            .filter(|(index, _)| self.structs[**index].name == *target_name)
+                            .map(|(index, subst)| (*index, subst.clone()))
+                            .collect();
+                        for (index, subst) in instances {
+                            let saved = std::mem::replace(&mut self.type_subst, subst);
+                            for method in &decl.methods {
+                                self.collect_method(index, method, module, pending);
+                            }
+                            for trait_ty in &decl.traits {
+                                let TypeKind::Path {
+                                    path: trait_path, ..
+                                } = &trait_ty.kind
+                                else {
+                                    continue;
+                                };
+                                let Some(trait_name) = trait_path.last() else {
+                                    continue;
+                                };
+                                let Some(defaults) = trait_defaults.get(trait_name).cloned() else {
+                                    continue;
+                                };
+                                for default in defaults {
+                                    if decl
+                                        .methods
+                                        .iter()
+                                        .any(|method| method.name == default.name)
+                                    {
+                                        continue;
+                                    }
+                                    let mut adapted = default.clone();
+                                    for param in &mut adapted.params {
+                                        param.ty =
+                                            substitute_self_with_target(&param.ty, &decl.target);
+                                    }
+                                    if let Some(ret) = &mut adapted.ret {
+                                        *ret = substitute_self_with_target(ret, &decl.target);
+                                    }
+                                    if !adapted.params.is_empty()
+                                        && adapted.params[0].name == "self"
+                                    {
+                                        adapted.params[0].ty = decl.target.clone();
+                                    }
+                                    self.collect_method(index, &adapted, module, pending);
+                                }
+                            }
+                            self.type_subst = saved;
+                        }
+                        continue;
+                    }
                     let index = self.resolve_struct_in(module, path);
                     let Some(index) = index else {
+                        if let Some(enum_index) = self.resolve_enum_in(module, path) {
+                            for method in &decl.methods {
+                                self.collect_enum_method(enum_index, method, module, pending);
+                            }
+                        }
                         continue;
                     };
                     for method in &decl.methods {
@@ -2154,9 +3510,14 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
         module: Option<usize>,
         pending: &mut Vec<PendingBody>,
     ) {
-        if !method.generics.is_empty()
-            || !method.throws.is_empty()
-            || !method.requires.is_empty()
+        if !method.generics.is_empty() {
+            self.generic_methods.insert(
+                (struct_index, method.name.clone()),
+                (method.clone(), module),
+            );
+            return;
+        }
+        if !method.requires.is_empty()
             || !method.ensures.is_empty()
             || method.is_unsafe
             || method.is_comptime
@@ -2164,23 +3525,38 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             return;
         }
         let mut params = Vec::new();
+        let mut param_names = Vec::new();
+        let mut defaults = Vec::new();
+        let mut variadic = false;
         let mut mut_self = false;
         for (param_index, param) in method.params.iter().enumerate() {
             if param_index == 0 && param.name == "self" {
                 mut_self = param.mode == ParamMode::Write;
                 params.push(CType::Struct(struct_index));
+                param_names.push(param.name.clone());
+                defaults.push(None);
                 continue;
             }
-            if param.default.is_some() || param.variadic || param.mode == ParamMode::Write {
+            if param.mode == ParamMode::Write {
                 return;
             }
             let Ok(ty) = self.resolve_type_in(module, &param.ty) else {
                 return;
             };
+            if param.variadic {
+                let list = self.intern_list(ty);
+                params.push(list);
+                param_names.push(param.name.clone());
+                defaults.push(None);
+                variadic = true;
+                continue;
+            }
             if ty == CType::Unit {
                 return;
             }
             params.push(ty);
+            param_names.push(param.name.clone());
+            defaults.push(param.default.clone());
         }
         if method.params.is_empty() || method.params[0].name != "self" {
             return;
@@ -2192,6 +3568,10 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             },
             None => CType::Unit,
         };
+        let throws = method
+            .throws
+            .first()
+            .and_then(|ty| self.resolve_type_in(module, ty).ok());
         let c_name = format!(
             "mfn_{}_{}",
             sanitize(&self.structs[struct_index].c_name),
@@ -2202,6 +3582,10 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             ret,
             c_name: c_name.clone(),
             mut_self,
+            throws,
+            param_names: param_names.clone(),
+            defaults: defaults.clone(),
+            variadic,
         };
         self.methods.insert(
             (struct_index, method.name.clone()),
@@ -2210,12 +3594,120 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 ret,
                 c_name,
                 mut_self,
+                throws,
+                param_names,
+                defaults,
+                variadic,
             },
         );
         pending.push(PendingBody {
             module,
             function: method.clone(),
             signature,
+            subst: self.type_subst.clone(),
+        });
+    }
+
+    fn collect_enum_method(
+        &mut self,
+        enum_index: usize,
+        method: &FnDecl,
+        module: Option<usize>,
+        pending: &mut Vec<PendingBody>,
+    ) {
+        if !method.generics.is_empty() {
+            self.generic_enum_methods
+                .insert((enum_index, method.name.clone()), (method.clone(), module));
+            return;
+        }
+        if !method.requires.is_empty()
+            || !method.ensures.is_empty()
+            || method.is_unsafe
+            || method.is_comptime
+        {
+            return;
+        }
+        if method.params.is_empty() || method.params[0].name != "self" {
+            return;
+        }
+        let mut params = Vec::new();
+        let mut param_names = Vec::new();
+        let mut defaults = Vec::new();
+        let mut variadic = false;
+        let mut mut_self = false;
+        for (param_index, param) in method.params.iter().enumerate() {
+            if param_index == 0 && param.name == "self" {
+                mut_self = param.mode == ParamMode::Write;
+                params.push(self.enum_ctype(enum_index));
+                param_names.push(param.name.clone());
+                defaults.push(None);
+                continue;
+            }
+            if param.mode == ParamMode::Write {
+                return;
+            }
+            let Ok(ty) = self.resolve_type_in(module, &param.ty) else {
+                return;
+            };
+            if param.variadic {
+                let list = self.intern_list(ty);
+                params.push(list);
+                param_names.push(param.name.clone());
+                defaults.push(None);
+                variadic = true;
+                continue;
+            }
+            if ty == CType::Unit {
+                return;
+            }
+            params.push(ty);
+            param_names.push(param.name.clone());
+            defaults.push(param.default.clone());
+        }
+        let ret = match &method.ret {
+            Some(ty) => match self.resolve_type_in(module, ty) {
+                Ok(ty) => ty,
+                Err(_) => return,
+            },
+            None => CType::Unit,
+        };
+        let throws = method
+            .throws
+            .first()
+            .and_then(|ty| self.resolve_type_in(module, ty).ok());
+        let c_name = format!(
+            "mfn_enum_{}_{}",
+            sanitize(&self.enums[enum_index].c_name),
+            sanitize(&method.name)
+        );
+        let signature = FnSig {
+            params: params.clone(),
+            ret,
+            c_name: c_name.clone(),
+            mut_self,
+            throws,
+            param_names: param_names.clone(),
+            defaults: defaults.clone(),
+            variadic,
+        };
+        self.enum_methods.insert(
+            (enum_index, method.name.clone()),
+            MethodSig {
+                params,
+                ret,
+                c_name,
+                mut_self,
+                throws,
+                param_names,
+                defaults,
+                variadic,
+            },
+        );
+        pending.push(PendingBody {
+            module,
+            function: method.clone(),
+            signature,
+            subst: self.type_subst.clone(),
         });
     }
 
@@ -2293,6 +3785,7 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                         module: Some(module_index),
                         function: function.clone(),
                         signature,
+                        subst: HashMap::new(),
                     });
                 }
                 _ => {}
@@ -2483,12 +3976,6 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
     }
 
     fn signature_for(&self, function: &FnDecl, module: Option<usize>) -> Cg<FnSig> {
-        if !function.generics.is_empty() {
-            return Err(self.unsupported("generic functions", function.span));
-        }
-        if !function.throws.is_empty() {
-            return Err(self.unsupported("throwing functions in the native backend", function.span));
-        }
         if !function.requires.is_empty() || !function.ensures.is_empty() {
             return Err(self.unsupported("contracts in the native backend", function.span));
         }
@@ -2498,47 +3985,48 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 function.span,
             ));
         }
-        if function.name == "main" && !function.params.is_empty() {
-            let names: Vec<String> = function
-                .params
-                .iter()
-                .map(|param| param.name.clone())
-                .collect();
-            return Err(self
-                .unsupported("`main` parameters in the native backend", function.span)
-                .with_note(&format!(
-                    "`{}` capabilities need `morrow run`, `morrow vm` or `--fused`",
-                    names.join("`, `")
-                )));
-        }
         let mut params = Vec::new();
+        let mut param_names = Vec::new();
+        let mut defaults = Vec::new();
+        let mut variadic = false;
         for param in &function.params {
             if param.mode == ParamMode::Write {
                 return Err(
                     self.unsupported("`mut` parameters in the native backend", param.ty.span)
                 );
             }
-            if param.default.is_some() || param.variadic {
-                return Err(self.unsupported(
-                    "default or variadic parameters in the native backend",
-                    param.ty.span,
-                ));
-            }
             let ty = self.resolve_type_in(module, &param.ty)?;
+            if param.variadic {
+                params.push(self.intern_list(ty));
+                param_names.push(param.name.clone());
+                defaults.push(None);
+                variadic = true;
+                continue;
+            }
             if ty == CType::Unit {
                 return Err(self.unsupported("`Unit` parameters", param.ty.span));
             }
             params.push(ty);
+            param_names.push(param.name.clone());
+            defaults.push(param.default.clone());
         }
         let ret = match &function.ret {
             Some(ty) => self.resolve_type_in(module, ty)?,
             None => CType::Unit,
+        };
+        let throws = match function.throws.first() {
+            Some(ty) => Some(self.resolve_type_in(module, ty)?),
+            None => None,
         };
         Ok(FnSig {
             params,
             ret,
             c_name: c_function_name(&function.name),
             mut_self: false,
+            throws,
+            param_names,
+            defaults,
+            variadic,
         })
     }
 
@@ -2590,6 +4078,14 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
         }
     }
 
+    fn enum_ctype(&self, index: usize) -> CType {
+        if self.enums.get(index).is_some_and(|def| def.is_payload) {
+            CType::PayloadEnum(index)
+        } else {
+            CType::Enum(index)
+        }
+    }
+
     fn enum_constant(&self, enum_index: usize, variant: &str) -> Option<String> {
         let def = self.enums.get(enum_index)?;
         def.variants
@@ -2597,16 +4093,156 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             .then(|| format!("{}_{}", def.c_name, sanitize(variant)))
     }
 
+    fn enum_tag_name(&self, enum_index: usize, variant: &str) -> Option<String> {
+        let def = self.enums.get(enum_index)?;
+        def.variants
+            .contains_key(variant)
+            .then(|| format!("{}_tag_{}", def.c_name, sanitize(variant)))
+    }
+
+    fn enum_unit_value(&self, enum_index: usize, variant: &str) -> Option<String> {
+        let def = self.enums.get(enum_index)?;
+        if def.is_payload {
+            let tag = self.enum_tag_name(enum_index, variant)?;
+            Some(format!("(({}){{ .tag = {tag} }})", def.c_name))
+        } else {
+            self.enum_constant(enum_index, variant)
+        }
+    }
+
+    fn enum_constant_direct(&self, expr: &Expr) -> Option<String> {
+        let ExprKind::Path(path) = &expr.kind else {
+            return None;
+        };
+        if path.len() == 2 {
+            if let Some(index) = self.main_enums.get(&path[0]).copied() {
+                return self.enum_unit_value(index, &path[1]);
+            }
+        }
+        None
+    }
+
+    fn enum_field_is_boxed(enum_index: usize, field_ty: CType) -> bool {
+        field_ty == CType::PayloadEnum(enum_index)
+    }
+
+    fn enum_variant_value(
+        &self,
+        enum_index: usize,
+        variant: &str,
+        fields: &[(String, String)],
+    ) -> String {
+        let def = &self.enums[enum_index];
+        let Some(tag) = self.enum_tag_name(enum_index, variant) else {
+            return format!("({}){{0}}", def.c_name);
+        };
+        if !def.is_payload {
+            return self
+                .enum_unit_value(enum_index, variant)
+                .unwrap_or_else(|| format!("({})0", def.c_name));
+        }
+        let mut parts = Vec::new();
+        for (name, code) in fields {
+            parts.push(format!(".f_{} = {code}", sanitize(name)));
+        }
+        format!(
+            "({}){{ .tag = {tag}, .u = {{ .v_{} = {{ {} }} }} }}",
+            def.c_name,
+            sanitize(variant),
+            parts.join(", ")
+        )
+    }
+
+    fn payload_enum_value(
+        &mut self,
+        enum_index: usize,
+        variant: &str,
+        fields: &[(String, Expr)],
+        span: Span,
+    ) -> Cg<String> {
+        let Some(def) = self.enums.get(enum_index).cloned() else {
+            return Err(self.unsupported("this enum variant", span));
+        };
+        let Some(tag) = self.enum_tag_name(enum_index, variant) else {
+            return Err(self.unsupported(&format!("the enum variant `.{variant}`"), span));
+        };
+        if def.is_payload {
+            let variant_fields = def.variant_fields.get(variant).cloned().unwrap_or_default();
+            let mut parts = Vec::new();
+            for (position, (field_name, field_ty)) in variant_fields.iter().enumerate() {
+                let given = fields
+                    .iter()
+                    .find(|(name, _)| name == field_name)
+                    .or_else(|| {
+                        fields
+                            .iter()
+                            .find(|(name, _)| name == &format!("f{position}"))
+                    })
+                    .or_else(|| fields.get(position).filter(|(name, _)| name.is_empty()));
+                let value = match given {
+                    Some((_, value)) => self.coerce_expr(value, *field_ty)?,
+                    None => {
+                        return Err(self.unsupported(
+                            &format!("the payload field `{field_name}` of `{}`", def.name),
+                            span,
+                        ))
+                    }
+                };
+                if Self::enum_field_is_boxed(enum_index, *field_ty) {
+                    let c_ty = self.c_type_name(*field_ty);
+                    let temp = self.bind("box", *field_ty);
+                    self.line(&format!(
+                        "{c_ty} *{temp} = ({c_ty} *)malloc(sizeof({c_ty})); *{temp} = {value};"
+                    ));
+                    parts.push(format!(".f_{} = {temp}", sanitize(field_name)));
+                } else {
+                    parts.push(format!(".f_{} = {value}", sanitize(field_name)));
+                }
+            }
+            Ok(format!(
+                "({}){{ .tag = {tag}, .u = {{ .v_{} = {{ {} }} }} }}",
+                def.c_name,
+                sanitize(variant),
+                parts.join(", ")
+            ))
+        } else if fields.is_empty() {
+            self.enum_unit_value(enum_index, variant)
+                .ok_or_else(|| self.unsupported("this enum variant", span))
+        } else {
+            Err(self.unsupported("payload fields on a unit enum", span))
+        }
+    }
+
     fn convert_code(&self, code: &str, from: CType, to: CType) -> Cg<String> {
         if from == to {
             return Ok(code.to_string());
         }
         match (from, to) {
+            (CType::Struct(a), CType::Struct(b))
+                if self.structs[a].fields.len() == self.structs[b].fields.len()
+                    && self.structs[a]
+                        .fields
+                        .iter()
+                        .zip(&self.structs[b].fields)
+                        .all(|((_, left), (_, right))| left == right) =>
+            {
+                let fields = self.structs[a]
+                    .fields
+                    .iter()
+                    .zip(&self.structs[b].fields)
+                    .map(|((from_name, _), (to_name, _))| {
+                        format!(".{to_name} = ({code}).{from_name}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Ok(format!("(({}){{ {fields} }})", self.c_type_name(to)))
+            }
             (CType::Int, CType::Number) => Ok(format!("m_num_int({code})")),
             (CType::Float, CType::Number) => Ok(format!("m_num_float({code})")),
             (CType::Number, CType::Int) => Ok(format!("m_num_to_int({code})")),
             (CType::Number, CType::Float) => Ok(format!("m_num_to_float({code})")),
             (CType::Int, CType::Float) => Ok(format!("((double)({code}))")),
+            (CType::Int, CType::Text) => Ok(format!("m_rt_char_to_text({code})")),
             (CType::Float, CType::Int) => Ok(format!("((int64_t)({code}))")),
             (CType::Option(id), other) => {
                 let inner = self.option_types.borrow()[id];
@@ -2637,6 +4273,77 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
         }
     }
 
+    fn variant_by_type(&mut self, ty: CType, name: &str, args: &[Expr], span: Span) -> Cg<String> {
+        match ty {
+            CType::Option(id) => {
+                if name == "None" && args.is_empty() {
+                    return Ok(format!("m_opt_{id}_none()"));
+                }
+                if name == "Some" && args.len() == 1 {
+                    let inner = self.option_types.borrow()[id];
+                    let value = self.coerce_expr(&args[0], inner)?;
+                    return Ok(format!("m_opt_{id}_some({value})"));
+                }
+                Err(self.unsupported("this Option variant", span))
+            }
+            CType::Result(id) => {
+                let (ok_ty, err_ty) = self.result_types.borrow()[id];
+                if name == "Ok" && args.len() == 1 {
+                    let value = self.coerce_expr(&args[0], ok_ty)?;
+                    return Ok(format!("m_res_{id}_ok({value})"));
+                }
+                if name == "Err" && args.len() == 1 {
+                    let value = self.coerce_expr(&args[0], err_ty)?;
+                    return Ok(format!("m_res_{id}_err({value})"));
+                }
+                Err(self.unsupported("this Result variant", span))
+            }
+            CType::Enum(enum_index) | CType::PayloadEnum(enum_index) => {
+                if !self.enums[enum_index].variants.contains_key(name) {
+                    return Err(self.unsupported(&format!("the enum variant `.{name}`"), span));
+                }
+                let variant_fields = self.enums[enum_index]
+                    .variant_fields
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_default();
+                let is_payload = self.enums[enum_index].is_payload;
+                let c_name = self.enums[enum_index].c_name.clone();
+                if !is_payload && variant_fields.is_empty() {
+                    if args.is_empty() {
+                        if let Some(value) = self.enum_constant(enum_index, name) {
+                            return Ok(value);
+                        }
+                    }
+                }
+                if is_payload || !variant_fields.is_empty() {
+                    if args.len() != variant_fields.len() {
+                        return Err(self
+                            .unsupported(&format!("the enum variant `.{name}` arguments"), span));
+                    }
+                    let tag = self
+                        .enum_tag_name(enum_index, name)
+                        .ok_or_else(|| self.unsupported("this enum variant tag", span))?;
+                    let mut assigns = Vec::new();
+                    for (arg, (field_name, field_ty)) in args.iter().zip(&variant_fields) {
+                        let value = self.coerce_expr(arg, *field_ty)?;
+                        let access =
+                            format!("out.u.v_{}.f_{}", sanitize(name), sanitize(field_name));
+                        if Self::enum_field_is_boxed(enum_index, *field_ty) {
+                            assigns.push(format!("{{ {c_name}_field_tmp = {value}; {c_name} *boxed = malloc(sizeof *boxed); if (!boxed) abort(); *boxed = {c_name}_field_tmp; {access} = boxed; }}"));
+                        } else {
+                            assigns.push(format!("{access} = {value};"));
+                        }
+                    }
+                    let helper = self.add_helper(format!("static {c_name} @H@(void) {{\n    {c_name} out; memset(&out, 0, sizeof(out));\n    out.tag = {tag};\n    {}\n    return out;\n}}\n", assigns.join(" ")));
+                    return Ok(format!("{helper}()"));
+                }
+                Err(self.unsupported(&format!("the enum variant `.{name}`"), span))
+            }
+            _ => Err(self.unsupported("this variant", span)),
+        }
+    }
+
     fn coerce_expr(&mut self, expr: &Expr, expected: CType) -> Cg<String> {
         match &expr.kind {
             ExprKind::Object(fields) if matches!(expected, CType::Struct(_)) => {
@@ -2646,13 +4353,91 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 return self.struct_literal(fields, Some(expected), expr.span);
             }
             ExprKind::Array(items) => {
+                if expected == CType::Json {
+                    let code = self.emit_array(items, None, expr.span)?;
+                    let elem = match items.first() {
+                        Some(first) => self.ty(first)?,
+                        None => CType::Text,
+                    };
+                    let actual = self.intern_list(elem);
+                    let encoder = self.json_encode_helper(actual)?;
+                    return Ok(format!("{encoder}({code})"));
+                }
                 return self.emit_array(items, Some(expected), expr.span);
+            }
+            ExprKind::Tuple(items) => {
+                if let CType::Struct(index) = expected {
+                    if self.structs[index].tuple_like {
+                        let fields = self.structs[index].fields.clone();
+                        if fields.len() == items.len() {
+                            let c_name = self.c_type_name(expected);
+                            let mut parts = Vec::new();
+                            for ((field_name, field_ty), item) in fields.iter().zip(items) {
+                                let value = self.coerce_expr(item, *field_ty)?;
+                                parts.push(format!(".{field_name} = {value}"));
+                            }
+                            return Ok(format!("({c_name}){{ {} }}", parts.join(", ")));
+                        }
+                    }
+                }
+                let code = self.expr(expr)?;
+                let actual = self.ty(expr)?;
+                return self.coerce_code_dynamic(&code, actual, expected, expr.span);
+            }
+            ExprKind::Variant { name, args }
+                if matches!(
+                    expected,
+                    CType::Option(_) | CType::Result(_) | CType::Enum(_) | CType::PayloadEnum(_)
+                ) =>
+            {
+                let args = args.clone();
+                return self.variant_by_type(expected, &name.clone(), &args, expr.span);
             }
             _ => {}
         }
         let code = self.expr(expr)?;
         let actual = self.ty(expr)?;
-        self.convert_code(&code, actual, expected)
+        self.coerce_code_dynamic(&code, actual, expected, expr.span)
+    }
+
+    fn coerce_code_dynamic(
+        &mut self,
+        code: &str,
+        actual: CType,
+        expected: CType,
+        span: Span,
+    ) -> Cg<String> {
+        if expected == CType::Json && actual != CType::Json {
+            let encoder = self.json_encode_helper(actual)?;
+            return Ok(format!("{encoder}({code})"));
+        }
+        if actual == CType::Json
+            && expected != CType::Json
+            && matches!(
+                expected,
+                CType::Int
+                    | CType::Float
+                    | CType::Bool
+                    | CType::Text
+                    | CType::Struct(_)
+                    | CType::List(_)
+                    | CType::TextList
+                    | CType::IntList
+                    | CType::Option(_)
+            )
+        {
+            let decoder = self.json_decode_helper(expected)?;
+            let temp = self.bind("dyn_value", expected);
+            let init = self.default_code(expected)?;
+            let c_ty = self.c_type_name(expected);
+            self.line(&format!("{c_ty} {temp} = {init};"));
+            self.line(&format!(
+                "{{ MStr *dyn_error = NULL; (void){decoder}({code}, &{temp}, &dyn_error); }}"
+            ));
+            let _ = span;
+            return Ok(temp);
+        }
+        self.convert_code(code, actual, expected)
     }
 
     fn default_code(&mut self, ty: CType) -> Cg<String> {
@@ -2660,8 +4445,35 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             CType::Number => "m_num_int(0)".into(),
             CType::Pointer => "NULL".into(),
             CType::Option(id) => format!("m_opt_{id}_none()"),
-            CType::Enum(id) => format!("(({})0)", self.enums[id].c_name),
-            CType::StructList(index) => format!("m_list_{}_empty()", self.structs[index].c_name),
+            CType::Result(id) => {
+                let (_, err) = self.result_types.borrow()[id];
+                let fallback = if err == CType::Unit {
+                    "0".to_string()
+                } else {
+                    self.default_code(err)?
+                };
+                format!("m_res_{id}_err({fallback})")
+            }
+            CType::Enum(id) | CType::PayloadEnum(id) => {
+                format!("(({}){{0}})", self.enums[id].c_name)
+            }
+            CType::Duration => "0".into(),
+            CType::DateTime => "m_rt_datetime_epoch()".into(),
+            CType::Json => "m_rt_json_null()".into(),
+            CType::Range => "(MRange){0, 0, false}".into(),
+            CType::Capability(_) => "0".into(),
+            CType::Map(_)
+            | CType::Set(_)
+            | CType::Queue(_)
+            | CType::Stack(_)
+            | CType::Deque(_)
+            | CType::Iterator(_)
+            | CType::Regex
+            | CType::File
+            | CType::TextBuilder
+            | CType::ArgParser
+            | CType::ParsedArgs => "NULL".into(),
+            CType::StructList(index) => format!("m_lstruct_{}_empty()", self.structs[index].c_name),
             CType::List(index) => format!("m_list_{index}_empty()"),
             CType::Struct(index) => {
                 let fields = self.structs[index].fields.clone();
@@ -2726,6 +4538,7 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                     code = format!("({code}).{}", c_field_name(name));
                     ty = field_ty;
                 }
+
                 CType::Option(id) => {
                     let inner = self.option_types.borrow()[id];
                     if let CType::Struct(index) = inner {
@@ -2809,7 +4622,7 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
 
     fn lvalue_or_value(&mut self, expr: &Expr) -> Cg<(String, CType)> {
         match &expr.kind {
-            ExprKind::Path(_) | ExprKind::Field { .. } => {
+            ExprKind::Path(_) | ExprKind::Field { .. } | ExprKind::Index { .. } => {
                 if let Ok(value) = self.lvalue_code(expr) {
                     return Ok(value);
                 }
@@ -2822,7 +4635,28 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
     }
 
     fn resolve_type_in(&self, module: Option<usize>, ty: &TypeExpr) -> Cg<CType> {
+        if let TypeKind::Path { path, args } = &ty.kind {
+            if args.is_empty() && path.len() == 1 {
+                if let Some(concrete) = self.type_subst.get(&path[0]) {
+                    return Ok(*concrete);
+                }
+            }
+        }
         match &ty.kind {
+            TypeKind::Tuple(elements) => {
+                let mut concrete = Vec::new();
+                for element in elements {
+                    let ty = self.resolve_type_in(module, element)?;
+                    if ty == CType::Unit {
+                        return Err(self.unsupported("a `Unit` tuple element", element.span));
+                    }
+                    concrete.push(ty);
+                }
+                if let Some(index) = self.find_tuple_struct(&concrete) {
+                    return Ok(CType::Struct(index));
+                }
+                Err(self.unsupported("this tuple type in the native backend", ty.span))
+            }
             TypeKind::Path { path, args } if args.is_empty() => {
                 match path.last().map(String::as_str) {
                     Some("Int") | Some("Integer") => Ok(CType::Int),
@@ -2832,13 +4666,37 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                     Some("Number") => Ok(CType::Number),
                     Some("Any") => Ok(CType::Pointer),
                     Some("Unit") => Ok(CType::Unit),
+                    Some("Char") => Ok(CType::Int),
+                    Some("Bytes") => Ok(CType::IntList),
+                    Some("Duration") => Ok(CType::Duration),
+                    Some("DateTime") => Ok(CType::DateTime),
+                    Some("Json") => Ok(CType::Json),
+                    Some("Regex") => Ok(CType::Regex),
+                    Some("File")
+                    | Some("Reader")
+                    | Some("Writer")
+                    | Some("BufferedReader")
+                    | Some("BufferedWriter") => Ok(CType::File),
+                    Some("TextBuilder") => Ok(CType::TextBuilder),
+                    Some("ArgParser") => Ok(CType::ArgParser),
+                    Some("ParsedArgs") => Ok(CType::ParsedArgs),
+                    Some("Range") => Ok(CType::Range),
+                    Some("Fs") => Ok(CType::Capability(CapKind::Fs)),
+                    Some("Assets") => Ok(CType::Capability(CapKind::Assets)),
+                    Some("Args") => Ok(CType::Capability(CapKind::Args)),
+                    Some("Env") => Ok(CType::Capability(CapKind::Env)),
+                    Some("System") => Ok(CType::Capability(CapKind::System)),
+                    Some("Clock") => Ok(CType::Capability(CapKind::Clock)),
+                    Some("Stdin") => Ok(CType::Capability(CapKind::Stdin)),
+                    Some("Stdout") => Ok(CType::Capability(CapKind::Stdout)),
+                    Some("Stderr") => Ok(CType::Capability(CapKind::Stderr)),
                     Some(_) => {
                         if let Some(index) = self.resolve_struct_in(module, path) {
                             Ok(CType::Struct(index))
                         } else if let Some(ty) = self.resolve_alias_in(module, path) {
                             Ok(ty)
                         } else if let Some(index) = self.resolve_enum_in(module, path) {
-                            Ok(CType::Enum(index))
+                            Ok(self.enum_ctype(index))
                         } else {
                             Err(self.unsupported(
                                 &format!("the type `{}` in the native backend", path.join(".")),
@@ -2873,6 +4731,61 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 let inner = self.resolve_type_in(module, inner)?;
                 Ok(CType::Option(self.option_type(inner)))
             }
+            TypeKind::Path { path, args }
+                if path.last().is_some_and(|name| name == "Map") && args.len() == 2 =>
+            {
+                let key = self.resolve_type_in(module, &args[0])?;
+                let value = self.resolve_type_in(module, &args[1])?;
+                Ok(CType::Map(self.intern_map(key, value)))
+            }
+            TypeKind::Path { path, args }
+                if path.last().is_some_and(|name| name == "Set") && args.len() == 1 =>
+            {
+                let inner = self.resolve_type_in(module, &args[0])?;
+                Ok(CType::Set(self.intern_elem(inner)))
+            }
+            TypeKind::Path { path, args }
+                if path.last().is_some_and(|name| name == "Queue") && args.len() == 1 =>
+            {
+                let inner = self.resolve_type_in(module, &args[0])?;
+                Ok(CType::Queue(self.intern_elem(inner)))
+            }
+            TypeKind::Path { path, args }
+                if path.last().is_some_and(|name| name == "Stack") && args.len() == 1 =>
+            {
+                let inner = self.resolve_type_in(module, &args[0])?;
+                Ok(CType::Stack(self.intern_elem(inner)))
+            }
+            TypeKind::Path { path, args }
+                if path.last().is_some_and(|name| name == "Deque") && args.len() == 1 =>
+            {
+                let inner = self.resolve_type_in(module, &args[0])?;
+                Ok(CType::Deque(self.intern_elem(inner)))
+            }
+            TypeKind::Path { path, args }
+                if path.last().is_some_and(|name| name == "Iterator") && args.len() == 1 =>
+            {
+                let inner = self.resolve_type_in(module, &args[0])?;
+                Ok(CType::Iterator(self.intern_elem(inner)))
+            }
+            TypeKind::Map(key, value) => {
+                let key = self.resolve_type_in(module, key)?;
+                let value = self.resolve_type_in(module, value)?;
+                Ok(CType::Map(self.intern_map(key, value)))
+            }
+            TypeKind::Path { path, args }
+                if path.last().is_some_and(|name| name == "Option") && args.len() == 1 =>
+            {
+                let inner = self.resolve_type_in(module, &args[0])?;
+                Ok(CType::Option(self.option_type(inner)))
+            }
+            TypeKind::Path { path, args }
+                if path.last().is_some_and(|name| name == "Result") && args.len() == 2 =>
+            {
+                let ok = self.resolve_type_in(module, &args[0])?;
+                let err = self.resolve_type_in(module, &args[1])?;
+                Ok(CType::Result(self.result_type(ok, err)))
+            }
             TypeKind::Function {
                 params,
                 ret,
@@ -2894,6 +4807,31 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 Ok(CType::Function(self.intern_fn_type(params, ret)))
             }
             TypeKind::Read(inner) | TypeKind::Write(inner) => self.resolve_type_in(module, inner),
+            TypeKind::Path { path, args } if !args.is_empty() => {
+                let name = path.last().map(String::as_str).unwrap_or("");
+                if !self.generic_structs.contains_key(name) {
+                    return Err(self.unsupported(
+                        &format!(
+                            "the generic type `{}` in the native backend",
+                            path.join(".")
+                        ),
+                        ty.span,
+                    ));
+                }
+                let mut concrete = Vec::new();
+                for arg in args {
+                    concrete.push(self.resolve_type_in(module, arg)?);
+                }
+                let key = self.generic_instance_key(name, &concrete);
+                if let Some(index) = self.generic_struct_instances.get(&key) {
+                    Ok(CType::Struct(*index))
+                } else {
+                    Err(self.unsupported(
+                        &format!("the generic instance `{key}` in the native backend"),
+                        ty.span,
+                    ))
+                }
+            }
             _ => Err(self.unsupported("this type in the native backend", ty.span)),
         }
     }
@@ -3250,6 +5188,27 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 ));
             }
             StmtKind::Assign { place, op, value } => {
+                if let ExprKind::Index { base, index } = &place.kind {
+                    if let CType::Map(id) = self.ty(base)? {
+                        let (key_ty, value_ty) = self.map_types.borrow()[id];
+                        let key = self.coerce_expr(index, key_ty)?;
+                        let base_code = self.expr(base)?;
+                        let setter = self.map_set_helper(id)?;
+                        let new_value = match op {
+                            AssignOp::Assign => self.coerce_expr(value, value_ty)?,
+                            _ => {
+                                let lookup = self.map_lookup_helper(id)?;
+                                let opt = self.option_type(value_ty);
+                                let current =
+                                    format!("m_opt_{opt}_unwrap({lookup}({base_code}, {key}))");
+                                let right = self.coerce_expr(value, value_ty)?;
+                                self.binary_from_codes(*op, &current, &right, value_ty, place.span)?
+                            }
+                        };
+                        self.line(&format!("{setter}({base_code}, {key}, {new_value});"));
+                        return Ok(());
+                    }
+                }
                 let (current, ty) = self.lvalue_code(place)?;
                 let value_code = match op {
                     AssignOp::Assign => self.coerce_expr(value, ty)?,
@@ -3387,7 +5346,14 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 }
             }
             StmtKind::Expr(expr) => self.expr_statement(expr, ret)?,
+            StmtKind::Throw(value) => {
+                let ty = self.ty(value)?;
+                let code = self.expr(value)?;
+                let statement = self.raise_statement(ty, &code);
+                self.line(&statement);
+            }
             StmtKind::Return(value) => {
+                let ret = self.return_types.last().copied().unwrap_or(ret);
                 let code = match (value, ret) {
                     (Some(value), CType::Unit) => {
                         let code = self.expr(value)?;
@@ -3485,6 +5451,13 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 self.emit_match(scrutinee, arms, ret, expr.span)?;
                 return Ok(());
             }
+            ExprKind::Throw(value) => {
+                let ty = self.ty(value)?;
+                let code = self.expr(value)?;
+                let statement = self.raise_statement(ty, &code);
+                self.line(&statement);
+                return Ok(());
+            }
             ExprKind::Return(value) => {
                 let return_ty = self.return_types.last().copied().unwrap_or(ret);
                 let code = match (value.as_deref(), return_ty) {
@@ -3523,6 +5496,10 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             }
             ExprKind::Break { label: Some(_), .. } | ExprKind::Continue { label: Some(_) } => {
                 return Err(self.unsupported("labelled loops in the native backend", expr.span))
+            }
+            ExprKind::Block(block) => {
+                self.emit_scoped_block(block, ret)?;
+                return Ok(());
             }
             _ => {}
         }
@@ -3619,9 +5596,17 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
         if label.is_some() {
             return Err(self.unsupported("labelled loops in the native backend", expr.span));
         }
-        let PatternKind::Binding { name, sub: None } = &pattern.kind else {
-            return Err(self.unsupported("this `for` pattern in the native backend", pattern.span));
+        let (name, sub_none) = match &pattern.kind {
+            PatternKind::Binding { name, sub: None } => (name.clone(), true),
+            PatternKind::Tuple(_) => (String::new(), false),
+            _ => {
+                return Err(
+                    self.unsupported("this `for` pattern in the native backend", pattern.span)
+                )
+            }
         };
+        let name = &name;
+        let _ = sub_none;
         if let ExprKind::Range {
             start,
             end,
@@ -3648,7 +5633,220 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             self.line("}");
             return Ok(());
         }
+        // Maps and `map.sorted()` iterate key/value entries.
+        let mut map_iter: Option<(Expr, bool)> = None;
+        if let ExprKind::Path(_) = &iter.kind {
+            if let Ok(CType::Map(_)) = self.ty(iter) {
+                map_iter = Some(((**iter).clone(), false));
+            }
+        }
+        if let ExprKind::MethodCall {
+            receiver,
+            name,
+            args: margs,
+            ..
+        } = &iter.kind
+        {
+            if name == "sorted" && margs.is_empty() {
+                if let Ok(CType::Map(_)) = self.ty(receiver) {
+                    map_iter = Some(((**receiver).clone(), true));
+                }
+            }
+        }
+        if let Some((map_expr, sorted)) = map_iter {
+            let CType::Map(id) = self.ty(&map_expr)? else {
+                unreachable!()
+            };
+            let (key_ty, value_ty) = self.map_types.borrow()[id];
+            let key_c = self.c_type_name(key_ty);
+            let value_c = self.c_type_name(value_ty);
+            let map_code = self.expr(&map_expr)?;
+            self.counter += 1;
+            let count = format!("mv_mc_{}", self.counter);
+            let keys = format!("mv_mk_{}", self.counter);
+            let vals = format!("mv_mv_{}", self.counter);
+            self.line(&format!(
+                "size_t {count} = (size_t)m_rt_map_len({map_code});"
+            ));
+            self.line(&format!(
+                "{key_c} *{keys} = ({key_c} *)malloc(({count} ? {count} : 1) * sizeof({key_c}));"
+            ));
+            self.line(&format!("{value_c} *{vals} = ({value_c} *)malloc(({count} ? {count} : 1) * sizeof({value_c}));"));
+            self.line(&format!("for (size_t mv_i = 0; mv_i < {count}; mv_i++) {{ {keys}[mv_i] = *({key_c} const *)m_rt_map_key_at({map_code}, mv_i); {vals}[mv_i] = *({value_c} const *)m_rt_map_value_at({map_code}, mv_i); }}"));
+            if sorted {
+                let gt = self.order_gt(
+                    key_ty,
+                    &format!("{keys}[mv_j - 1]"),
+                    &format!("{keys}[mv_j]"),
+                );
+                self.line(&format!("for (size_t mv_i = 1; mv_i < {count}; mv_i++) {{ size_t mv_j = mv_i; while (mv_j > 0 && ({gt})) {{ {key_c} tk = {keys}[mv_j - 1]; {keys}[mv_j - 1] = {keys}[mv_j]; {keys}[mv_j] = tk; {value_c} tv = {vals}[mv_j - 1]; {vals}[mv_j - 1] = {vals}[mv_j]; {vals}[mv_j] = tv; mv_j--; }} }}"));
+            }
+            self.scopes.push(HashMap::new());
+            let mut bindings: Vec<(String, CType)> = Vec::new();
+            match &pattern.kind {
+                PatternKind::Tuple(patterns) if patterns.len() == 2 => {
+                    for (pos, sub) in patterns.iter().enumerate() {
+                        if let PatternKind::Binding {
+                            name: bname,
+                            sub: None,
+                        } = &sub.kind
+                        {
+                            bindings
+                                .push((bname.clone(), if pos == 0 { key_ty } else { value_ty }));
+                        } else if !matches!(sub.kind, PatternKind::Wildcard) {
+                            return Err(self.unsupported("this map iteration pattern", sub.span));
+                        }
+                    }
+                }
+                PatternKind::Binding {
+                    name: bname,
+                    sub: None,
+                } => {
+                    bindings.push((bname.clone(), key_ty));
+                }
+                _ => return Err(self.unsupported("this map iteration pattern", pattern.span)),
+            }
+            let idx = self.bind(&format!("{name}_idx"), CType::Int);
+            self.line(&format!(
+                "for (size_t {idx} = 0; {idx} < {count}; {idx}++) {{"
+            ));
+            self.indent += 1;
+            let mut pair_pos = 0;
+            if let PatternKind::Tuple(patterns) = &pattern.kind {
+                for sub in patterns {
+                    if let PatternKind::Binding { name: bname, .. } = &sub.kind {
+                        let ty = if pair_pos == 0 { key_ty } else { value_ty };
+                        let arr = if pair_pos == 0 { &keys } else { &vals };
+                        let c_name = self.bind(bname, ty);
+                        self.line(&format!(
+                            "{} {} = {}[{idx}];",
+                            self.c_type_name(ty),
+                            c_name,
+                            arr
+                        ));
+                    }
+                    pair_pos += 1;
+                }
+                // Source order is key then value; handle reversed by checking names.
+                if patterns.first().and_then(|p| match &p.kind {
+                    PatternKind::Binding { name, .. } => Some(name.as_str()),
+                    _ => None,
+                }) == Some(name.as_str())
+                {
+                    // already bound in source order
+                }
+            } else {
+                let c_name = self.bind(name, key_ty);
+                self.line(&format!(
+                    "{} {} = {}[{idx}];",
+                    self.c_type_name(key_ty),
+                    c_name,
+                    keys
+                ));
+            }
+            self.continue_steps.push(None);
+            let result = self.emit_scoped_block(body, CType::Unit);
+            self.continue_steps.pop();
+            result?;
+            self.scopes.pop();
+            self.indent -= 1;
+            self.line("}");
+            self.line(&format!("free({keys}); free({vals});"));
+            return Ok(());
+        }
         let iter_ty = self.ty(iter)?;
+        let loop_name = match &pattern.kind {
+            PatternKind::Binding { name, sub: None } => Some(name.clone()),
+            _ => None,
+        };
+        if let CType::Set(id) = iter_ty {
+            let elem = self.elem_types.borrow()[id];
+            let elem_c = self.c_type_name(elem);
+            let set_code = self.expr(iter)?;
+            let count = format!("mv_sc_{}", {
+                let old = self.counter;
+                self.counter += 1;
+                old
+            });
+            self.line(&format!(
+                "size_t {count} = (size_t)m_rt_set_len({set_code});"
+            ));
+            self.scopes.push(HashMap::new());
+            let idx = self.bind(&format!("{name}_idx"), CType::Int);
+            self.line(&format!(
+                "for (size_t {idx} = 0; {idx} < {count}; {idx}++) {{"
+            ));
+            self.indent += 1;
+            let c_name = self.bind(loop_name.as_deref().unwrap_or("_item"), elem);
+            self.line(&format!(
+                "{elem_c} {c_name} = *({elem_c} const *)m_rt_set_item_at({set_code}, {idx});"
+            ));
+            self.continue_steps.push(None);
+            let result = self.emit_scoped_block(body, CType::Unit);
+            self.continue_steps.pop();
+            result?;
+            self.scopes.pop();
+            self.indent -= 1;
+            self.line("}");
+            return Ok(());
+        }
+        if let CType::Queue(id) | CType::Stack(id) | CType::Deque(id) = iter_ty {
+            let elem = self.elem_types.borrow()[id];
+            let elem_c = self.c_type_name(elem);
+            let deque_code = self.expr(iter)?;
+            let count = format!("mv_dc_{}", {
+                let old = self.counter;
+                self.counter += 1;
+                old
+            });
+            self.line(&format!(
+                "size_t {count} = (size_t)m_rt_deque_len({deque_code});"
+            ));
+            self.scopes.push(HashMap::new());
+            let idx = self.bind(&format!("{name}_idx"), CType::Int);
+            self.line(&format!(
+                "for (size_t {idx} = 0; {idx} < {count}; {idx}++) {{"
+            ));
+            self.indent += 1;
+            let c_name = self.bind(loop_name.as_deref().unwrap_or("_item"), elem);
+            self.line(&format!(
+                "{elem_c} {c_name} = *({elem_c} const *)m_rt_deque_at({deque_code}, {idx});"
+            ));
+            self.continue_steps.push(None);
+            let result = self.emit_scoped_block(body, CType::Unit);
+            self.continue_steps.pop();
+            result?;
+            self.scopes.pop();
+            self.indent -= 1;
+            self.line("}");
+            return Ok(());
+        }
+        if let CType::Iterator(id) = iter_ty {
+            let elem = self.elem_types.borrow()[id];
+            let elem_c = self.c_type_name(elem);
+            let iter_code = self.expr(iter)?;
+            self.scopes.push(HashMap::new());
+            self.line("{");
+            self.indent += 1;
+            let iter_var = self.bind("iter_loop", iter_ty);
+            self.line(&format!("miter_{id} *{iter_var} = {iter_code};"));
+            let item_var = self.bind(loop_name.as_deref().unwrap_or("_item"), elem);
+            self.line(&format!("{elem_c} {item_var};"));
+            self.line(&format!(
+                "while (m_rt_iter_next({iter_var}, &{item_var})) {{"
+            ));
+            self.indent += 1;
+            self.continue_steps.push(None);
+            let result = self.emit_scoped_block(body, CType::Unit);
+            self.continue_steps.pop();
+            result?;
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+            self.scopes.pop();
+            return Ok(());
+        }
         let Some((item_ty, _, _, _)) = self.list_info(iter_ty) else {
             return Err(
                 self.unsupported("iterating over this value in the native backend", iter.span)
@@ -3709,7 +5907,7 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 self.c_type_name(item_ty),
                 item_c
             ));
-            self.continue_steps.push(None);
+            self.continue_steps.push(Some(format!("{idx_name}++;")));
             let result = self.emit_scoped_block(body, CType::Unit);
             self.continue_steps.pop();
             result?;
@@ -3728,65 +5926,324 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
         ret: CType,
         span: Span,
     ) -> Cg<()> {
+        self.emit_match_inner(scrutinee, arms, ret, span, None)
+    }
+
+    fn emit_value_block_into(&mut self, block: &Block, ty: CType, dest: &str) -> Cg<()> {
+        let function_ret = self.return_types.last().copied().unwrap_or(CType::Unit);
+        for statement in &block.statements {
+            self.statement(statement, function_ret)?;
+        }
+        if let Some(tail) = &block.tail {
+            match &tail.kind {
+                ExprKind::Return(_)
+                | ExprKind::Break { .. }
+                | ExprKind::Continue { .. }
+                | ExprKind::Throw(_) => {
+                    self.expr_statement(tail, function_ret)?;
+                }
+                ExprKind::While { .. } | ExprKind::For { .. } | ExprKind::Loop { .. } => {
+                    self.expr_statement(tail, function_ret)?;
+                }
+                _ => {
+                    if ty == CType::Unit {
+                        self.expr_statement(tail, ty)?;
+                    } else {
+                        let value = self.coerce_expr(tail, ty)?;
+                        self.line(&format!("{dest} = {value};"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Emit the condition and binding aliases for a pattern against `access`.
+    fn pattern_condition(
+        &mut self,
+        pattern: &Pattern,
+        access: &str,
+        ty: CType,
+        bindings: &mut Vec<(String, Local)>,
+        conds: &mut Vec<String>,
+    ) -> Cg<()> {
+        match &pattern.kind {
+            PatternKind::Wildcard => Ok(()),
+            PatternKind::Binding { name, sub } => {
+                if name != "_" {
+                    bindings.push((
+                        name.clone(),
+                        Local {
+                            c_name: format!("({access})"),
+                            ty,
+                        },
+                    ));
+                }
+                if let Some(sub) = sub {
+                    self.pattern_condition(sub, access, ty, bindings, conds)?;
+                }
+                Ok(())
+            }
+            PatternKind::Literal(literal) => {
+                let condition = match literal {
+                    PatternLiteral::Int(value) => {
+                        format!("(({access}) == INT64_C({value}))")
+                    }
+                    PatternLiteral::Bool(value) => {
+                        format!("(({access}) == {})", if *value { "true" } else { "false" })
+                    }
+                    PatternLiteral::Float(value) => {
+                        format!("(({access}) == ({value:?}))")
+                    }
+                    PatternLiteral::Text(value) => {
+                        format!("m_text_eq(({access}), m_text({}))", c_string(value))
+                    }
+                    PatternLiteral::Char(value) => {
+                        format!("(({access}) == {})", *value as i64)
+                    }
+                };
+                conds.push(condition);
+                Ok(())
+            }
+            PatternKind::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                let (PatternLiteral::Int(lo), PatternLiteral::Int(hi)) = (start, end) else {
+                    return Err(self.unsupported("this range pattern", pattern.span));
+                };
+                let op = if *inclusive { "<=" } else { "<" };
+                conds.push(format!(
+                    "(({access}) >= INT64_C({lo}) && ({access}) {op} INT64_C({hi}))"
+                ));
+                Ok(())
+            }
+            PatternKind::Tuple(patterns) => {
+                let CType::Struct(index) = ty else {
+                    return Err(self.unsupported("this tuple pattern", pattern.span));
+                };
+                let fields = self.structs[index].fields.clone();
+                for (position, sub) in patterns.iter().enumerate() {
+                    let Some((field, field_ty)) = fields.get(position).cloned() else {
+                        return Err(self.unsupported("this tuple pattern", sub.span));
+                    };
+                    let child = format!("({access}).{field}");
+                    self.pattern_condition(sub, &child, field_ty, bindings, conds)?;
+                }
+                Ok(())
+            }
+            PatternKind::Struct { fields, path, .. } => {
+                if let Some(index) = self.resolve_struct_in(self.current_module, path) {
+                    let struct_fields = self.structs[index].fields.clone();
+                    for (name, sub) in fields {
+                        let Some((_, field_ty)) = struct_fields
+                            .iter()
+                            .find(|(field, _)| field == name)
+                            .cloned()
+                        else {
+                            return Err(self.unsupported(
+                                &format!("the field `{name}` in this pattern"),
+                                sub.span,
+                            ));
+                        };
+                        let child = format!("({access}).{}", c_field_name(name));
+                        self.pattern_condition(sub, &child, field_ty, bindings, conds)?;
+                    }
+                    return Ok(());
+                }
+                let CType::Struct(index) = ty else {
+                    return Err(self.unsupported("this struct pattern", pattern.span));
+                };
+                let struct_fields = self.structs[index].fields.clone();
+                for (name, sub) in fields {
+                    let Some((_, field_ty)) = struct_fields
+                        .iter()
+                        .find(|(field, _)| field == name)
+                        .cloned()
+                    else {
+                        return Err(self.unsupported(
+                            &format!("the field `{name}` in this pattern"),
+                            sub.span,
+                        ));
+                    };
+                    let child = format!("({access}).{}", c_field_name(name));
+                    self.pattern_condition(sub, &child, field_ty, bindings, conds)?;
+                }
+                Ok(())
+            }
+            PatternKind::Enum {
+                variant,
+                path,
+                fields,
+                named,
+                ..
+            } => {
+                let mut variant_owned = variant.clone();
+                if variant_owned.is_empty() {
+                    if let Some(last) = path.as_ref().and_then(|p| p.last()) {
+                        variant_owned = last.clone();
+                    }
+                }
+                let variant = &variant_owned;
+                match ty {
+                    CType::Option(id) => {
+                        let inner = self.option_types.borrow()[id];
+                        match variant.as_str() {
+                            "Some" => {
+                                conds.push(format!("(({access}).present)"));
+                                if let Some(sub) = fields.first() {
+                                    let child = format!("(*({access}).value)");
+                                    self.pattern_condition(sub, &child, inner, bindings, conds)?;
+                                }
+                            }
+                            "None" => conds.push(format!("(!({access}).present)")),
+                            _ => {
+                                return Err(self.unsupported(
+                                    &format!("the option variant `.{variant}`"),
+                                    pattern.span,
+                                ))
+                            }
+                        }
+                        Ok(())
+                    }
+                    CType::Result(id) => {
+                        let (ok_ty, err_ty) = self.result_types.borrow()[id];
+                        match variant.as_str() {
+                            "Ok" => {
+                                conds.push(format!("(({access}).ok)"));
+                                if let Some(sub) = fields.first() {
+                                    let child = format!("(({access}).ok_value)");
+                                    self.pattern_condition(sub, &child, ok_ty, bindings, conds)?;
+                                }
+                            }
+                            "Err" => {
+                                conds.push(format!("(!({access}).ok)"));
+                                if let Some(sub) = fields.first() {
+                                    let child = format!("(({access}).err_value)");
+                                    self.pattern_condition(sub, &child, err_ty, bindings, conds)?;
+                                }
+                            }
+                            _ => {
+                                return Err(self.unsupported(
+                                    &format!("the result variant `.{variant}`"),
+                                    pattern.span,
+                                ))
+                            }
+                        }
+                        Ok(())
+                    }
+                    CType::PayloadEnum(index) => {
+                        let Some(tag) = self.enum_tag_name(index, variant) else {
+                            return Err(self.unsupported(
+                                &format!("unknown enum variant `{variant}`"),
+                                pattern.span,
+                            ));
+                        };
+                        conds.push(format!("(({access}).tag == {tag})"));
+                        let variant_fields = self.enums[index]
+                            .variant_fields
+                            .get(variant)
+                            .cloned()
+                            .unwrap_or_default();
+                        for (position, sub) in fields.iter().enumerate() {
+                            let Some((name, field_ty)) = variant_fields.get(position).cloned()
+                            else {
+                                return Err(
+                                    self.unsupported("this payload pattern arity", sub.span)
+                                );
+                            };
+                            let child = if Self::enum_field_is_boxed(index, field_ty) {
+                                format!(
+                                    "(*(({access}).u.v_{}.f_{}))",
+                                    sanitize(variant),
+                                    sanitize(&name)
+                                )
+                            } else {
+                                format!(
+                                    "({access}).u.v_{}.f_{}",
+                                    sanitize(variant),
+                                    sanitize(&name)
+                                )
+                            };
+                            self.pattern_condition(sub, &child, field_ty, bindings, conds)?;
+                        }
+                        for (name, sub) in named {
+                            let Some((field_name, field_ty)) = variant_fields
+                                .iter()
+                                .find(|(candidate, _)| candidate == name)
+                                .cloned()
+                            else {
+                                return Err(self.unsupported(
+                                    &format!("the field `{name}` in this pattern"),
+                                    sub.span,
+                                ));
+                            };
+                            let child = if Self::enum_field_is_boxed(index, field_ty) {
+                                format!(
+                                    "(*(({access}).u.v_{}.f_{}))",
+                                    sanitize(variant),
+                                    sanitize(&field_name)
+                                )
+                            } else {
+                                format!(
+                                    "({access}).u.v_{}.f_{}",
+                                    sanitize(variant),
+                                    sanitize(&field_name)
+                                )
+                            };
+                            self.pattern_condition(sub, &child, field_ty, bindings, conds)?;
+                        }
+                        Ok(())
+                    }
+                    CType::Enum(index) => {
+                        let Some(constant) = self.enum_constant(index, variant) else {
+                            return Err(self.unsupported(
+                                &format!("unknown enum variant `{variant}`"),
+                                pattern.span,
+                            ));
+                        };
+                        conds.push(format!("(({access}) == {constant})"));
+                        Ok(())
+                    }
+                    _ => Err(self
+                        .unsupported("this `match` pattern in the native backend", pattern.span)),
+                }
+            }
+        }
+    }
+
+    fn emit_match_inner(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        ret: CType,
+        span: Span,
+        dest: Option<String>,
+    ) -> Cg<()> {
         let ty = self.ty(scrutinee)?;
         let code = self.expr(scrutinee)?;
-        let option_inner = match ty {
-            CType::Enum(_) => None,
-            CType::Option(id) => Some(self.option_types.borrow()[id]),
-            _ => return Err(self.unsupported("`match` on this value in the native backend", span)),
-        };
         let temp = self.bind("match_value", ty);
         self.line(&format!("{} {temp} = {code};", self.c_type_name(ty)));
         let mut first = true;
         for arm in arms {
-            if arm.guard.is_some() {
-                return Err(self.unsupported("match guards in the native backend", arm.span));
+            let mut bindings: Vec<(String, Local)> = Vec::new();
+            let mut conds: Vec<String> = Vec::new();
+            self.pattern_condition(&arm.pattern, &temp, ty, &mut bindings, &mut conds)?;
+            self.scopes.push(HashMap::new());
+            if let Some(scope) = self.scopes.last_mut() {
+                for (name, local) in bindings {
+                    scope.insert(name, local);
+                }
             }
-            let mut option_binding: Option<(String, CType)> = None;
-            let condition = match (&arm.pattern.kind, option_inner, ty) {
-                (
-                    PatternKind::Enum {
-                        variant, fields, ..
-                    },
-                    Some(inner),
-                    _,
-                ) => {
-                    if variant == "Some" {
-                        if let Some(Pattern {
-                            kind: PatternKind::Binding { name, sub: None },
-                            ..
-                        }) = fields.first()
-                        {
-                            option_binding = Some((name.clone(), inner));
-                        }
-                        format!("{temp}.present")
-                    } else if variant == "None" {
-                        format!("!{temp}.present")
-                    } else {
-                        return Err(self.unsupported(
-                            &format!("the option variant `.{}`", variant),
-                            arm.pattern.span,
-                        ));
-                    }
-                }
-                (PatternKind::Enum { variant, .. }, None, CType::Enum(enum_index)) => {
-                    let Some(constant) = self.enum_constant(enum_index, variant) else {
-                        return Err(self.unsupported(
-                            &format!("unknown enum variant `{variant}`"),
-                            arm.pattern.span,
-                        ));
-                    };
-                    format!("{temp} == {constant}")
-                }
-                (PatternKind::Wildcard, _, _) | (PatternKind::Binding { sub: None, .. }, _, _) => {
-                    "true".to_string()
-                }
-                _ => {
-                    return Err(self.unsupported(
-                        "this `match` pattern in the native backend",
-                        arm.pattern.span,
-                    ))
-                }
+            if let Some(guard) = &arm.guard {
+                let guard_code = self.expr(guard)?;
+                conds.push(format!("({guard_code})"));
+            }
+            let condition = if conds.is_empty() {
+                "true".to_string()
+            } else {
+                conds.join(" && ")
             };
             if first {
                 self.line(&format!("if ({condition}) {{"));
@@ -3795,39 +6252,50 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 self.line(&format!("}} else if ({condition}) {{"));
             }
             self.indent += 1;
-            self.scopes.push(HashMap::new());
             self.defers.push(Vec::new());
-            if let Some((name, inner)) = option_binding {
-                if let Some(scope) = self.scopes.last_mut() {
-                    scope.insert(
-                        name,
-                        Local {
-                            c_name: format!("(*{temp}.value)"),
-                            ty: inner,
-                        },
-                    );
+            let body = &arm.body;
+            let is_control = matches!(
+                body.kind,
+                ExprKind::If { .. }
+                    | ExprKind::While { .. }
+                    | ExprKind::For { .. }
+                    | ExprKind::Loop { .. }
+                    | ExprKind::Match { .. }
+                    | ExprKind::Return(_)
+                    | ExprKind::Throw(_)
+                    | ExprKind::Break { .. }
+                    | ExprKind::Continue { .. }
+            );
+            if let Some(dest) = &dest {
+                match &body.kind {
+                    ExprKind::Block(block) => {
+                        let dest = dest.clone();
+                        self.emit_value_block_into(block, ret, &dest)?;
+                    }
+                    _ if is_control => {
+                        let function_ret = self.return_types.last().copied().unwrap_or(CType::Unit);
+                        self.expr_statement(body, function_ret)?;
+                    }
+                    _ => {
+                        if ret == CType::Unit {
+                            self.expr_statement(body, ret)?;
+                        } else {
+                            let value = self.coerce_expr(body, ret)?;
+                            self.line(&format!("{dest} = {value};"));
+                        }
+                    }
                 }
-            }
-            match &arm.body.kind {
-                ExprKind::Block(block) => self.emit_block_contents(block, ret)?,
-                other
-                    if matches!(
-                        other,
-                        ExprKind::If { .. }
-                            | ExprKind::While { .. }
-                            | ExprKind::For { .. }
-                            | ExprKind::Loop { .. }
-                            | ExprKind::Match { .. }
-                    ) =>
-                {
-                    self.expr_statement(&arm.body, ret)?
-                }
-                _ => {
-                    if ret == CType::Unit {
-                        self.expr_statement(&arm.body, ret)?;
-                    } else {
-                        let value = self.coerce_expr(&arm.body, ret)?;
-                        self.line(&format!("return {value};"));
+            } else {
+                match &body.kind {
+                    ExprKind::Block(block) => self.emit_block_contents(block, ret)?,
+                    _ if is_control => self.expr_statement(body, ret)?,
+                    _ => {
+                        if ret == CType::Unit {
+                            self.expr_statement(body, ret)?;
+                        } else {
+                            let value = self.coerce_expr(body, ret)?;
+                            self.line(&format!("return {value};"));
+                        }
                     }
                 }
             }
@@ -3841,6 +6309,140 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             self.line("}");
         }
         Ok(())
+    }
+
+    fn emit_catch_body(
+        &mut self,
+        block: &Block,
+        ty: CType,
+        dest: Option<String>,
+        binding: Option<(&str, CType, String)>,
+    ) -> Cg<()> {
+        self.scopes.push(HashMap::new());
+        self.defers.push(Vec::new());
+        if let Some((name, error_ty, code)) = binding {
+            let c_name = self.bind(name, error_ty);
+            self.line(&format!(
+                "{} {} = {};",
+                self.c_type_name(error_ty),
+                c_name,
+                code
+            ));
+        }
+        let result = if ty == CType::Unit {
+            self.emit_block_contents(block, ty)
+        } else {
+            let dest = dest.unwrap_or_default();
+            self.emit_value_block_into(block, ty, &dest)
+        };
+        if result.is_ok() {
+            self.emit_current_defers()?;
+        }
+        self.defers.pop();
+        self.scopes.pop();
+        result
+    }
+
+    fn emit_catch(&mut self, inner: &Expr, binding: &str, block: &Block, span: Span) -> Cg<String> {
+        let inner_ty = self.ty(inner)?;
+        let (result_ty, err_ty, inner_result) = match inner_ty {
+            CType::Result(id) => {
+                let (ok, err) = self.result_types.borrow()[id];
+                (ok, Some(err), Some(id))
+            }
+            other => (other, self.infer_throw_type(inner), None),
+        };
+        self.counter += 1;
+        let id = self.counter;
+        let frame = format!("mframe_{id}");
+        let temp = format!("mv_catch_{id}");
+        let has_binding = !binding.is_empty() && binding != "_";
+        if result_ty != CType::Unit {
+            let initial = self.default_code(result_ty)?;
+            self.line(&format!(
+                "{} {temp} = {initial};",
+                self.c_type_name(result_ty)
+            ));
+        }
+        self.line("{");
+        self.indent += 1;
+        self.line(&format!("MRtTryFrame {frame};"));
+        self.line(&format!("{frame}.prev = m_rt_try_top;"));
+        self.line(&format!("m_rt_try_top = &{frame};"));
+        self.line(&format!("if (setjmp({frame}.env) == 0) {{"));
+        self.indent += 1;
+        if let Some(result_id) = inner_result {
+            let (ok_ty, err_value_ty) = self.result_types.borrow()[result_id];
+            let code = self.expr(inner)?;
+            let value = format!("mval_{id}");
+            self.line(&format!("mres_{result_id} {value} = {code};"));
+            self.line(&format!("if ({value}.ok) {{"));
+            self.indent += 1;
+            self.line(&format!("m_rt_try_top = {frame}.prev;"));
+            if result_ty != CType::Unit {
+                let ok_code = self.convert_code(&format!("{value}.ok_value"), ok_ty, result_ty)?;
+                self.line(&format!("{temp} = {ok_code};"));
+            }
+            self.indent -= 1;
+            self.line("} else {");
+            self.indent += 1;
+            self.line(&format!("m_rt_try_top = {frame}.prev;"));
+            let bind = has_binding.then(|| (binding, err_value_ty, format!("{value}.err_value")));
+            self.emit_catch_body(
+                block,
+                result_ty,
+                (result_ty != CType::Unit).then(|| temp.clone()),
+                bind,
+            )?;
+            self.indent -= 1;
+            self.line("}");
+        } else {
+            let code = self.expr(inner)?;
+            let inner_temp = format!("minner_{id}");
+            if inner_ty == CType::Unit {
+                self.line(&format!("(void)({code});"));
+                self.line(&format!("m_rt_try_top = {frame}.prev;"));
+            } else {
+                self.line(&format!(
+                    "{} {inner_temp} = {code};",
+                    self.c_type_name(inner_ty)
+                ));
+                self.line(&format!("m_rt_try_top = {frame}.prev;"));
+                let converted = self.convert_code(&inner_temp, inner_ty, result_ty)?;
+                if result_ty != CType::Unit {
+                    self.line(&format!("{temp} = {converted};"));
+                } else {
+                    self.line(&format!("(void)({converted});"));
+                }
+            }
+        }
+        self.indent -= 1;
+        self.line("} else {");
+        self.indent += 1;
+        let bind = if has_binding {
+            let error_ty = err_ty.ok_or_else(|| {
+                self.unsupported("this `catch` binding type in the native backend", span)
+            })?;
+            let unpacked = self.unpack_error_expr(error_ty, "m_rt_cur_error");
+            Some((binding, error_ty, unpacked))
+        } else {
+            None
+        };
+        self.emit_catch_body(
+            block,
+            result_ty,
+            (result_ty != CType::Unit).then(|| temp.clone()),
+            bind,
+        )?;
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        if result_ty == CType::Unit {
+            Ok("0".to_string())
+        } else {
+            Ok(temp)
+        }
     }
 
     fn expr(&mut self, expr: &Expr) -> Cg<String> {
@@ -3860,8 +6462,22 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             }
             ExprKind::Bool(value) => Ok(if *value { "true" } else { "false" }.into()),
             ExprKind::Text(parts) => self.emit_text(parts),
-            ExprKind::Char(_) | ExprKind::Bytes(_) => {
-                Err(self.unsupported("`Char` and `Bytes` in the native backend", expr.span))
+            ExprKind::Char(value) => Ok(format!("INT64_C({})", *value as u32)),
+            ExprKind::Bytes(bytes) => {
+                if bytes.is_empty() {
+                    Ok("m_int_list(0, NULL)".into())
+                } else {
+                    let items = bytes
+                        .iter()
+                        .map(|b| b.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    Ok(format!(
+                        "m_int_list({}, (int64_t[]){{{}}})",
+                        bytes.len(),
+                        items
+                    ))
+                }
             }
             ExprKind::Array(items) => self.emit_array(items, None, expr.span),
             ExprKind::Tuple(items) => {
@@ -3886,12 +6502,39 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                     parts.join(", ")
                 ))
             }
-            ExprKind::MapLit(_) => {
-                Err(self.unsupported("map literals in the native backend", expr.span))
+            ExprKind::MapLit(entries) => {
+                let ty = self.ty(expr)?;
+                let CType::Map(id) = ty else {
+                    return Err(self.unsupported("this map literal", expr.span));
+                };
+                let (key_ty, value_ty) = self.map_types.borrow()[id];
+                let ctor = self.map_ctor_helper(id)?;
+                let setter = self.map_set_helper(id)?;
+                let temp = self.bind("map_lit", ty);
+                let c_name = self.c_type_name(ty);
+                self.line(&format!("{c_name} {temp} = {ctor}();"));
+                for (key, value) in entries {
+                    let key_code = self.coerce_expr(key, key_ty)?;
+                    let value_code = self.coerce_expr(value, value_ty)?;
+                    self.line(&format!("{setter}({temp}, {key_code}, {value_code});"));
+                }
+                Ok(temp)
             }
             ExprKind::Object(fields) => self.struct_literal(fields, None, expr.span),
             ExprKind::Path(path) => self.path_expr(path, expr.span),
             ExprKind::Variant { name, args } => {
+                if let Ok(CType::Result(id)) = self.ty(expr) {
+                    let (ok_ty, err_ty) = self.result_types.borrow()[id];
+                    if name == "Ok" && args.len() == 1 {
+                        let value = self.coerce_expr(&args[0], ok_ty)?;
+                        return Ok(format!("m_res_{id}_ok({value})"));
+                    }
+                    if name == "Err" && args.len() == 1 {
+                        let value = self.coerce_expr(&args[0], err_ty)?;
+                        return Ok(format!("m_res_{id}_err({value})"));
+                    }
+                    return Err(self.unsupported("this Result variant", expr.span));
+                }
                 if let Ok(CType::Option(id)) = self.ty(expr) {
                     if name == "None" && args.is_empty() {
                         return Ok(format!("m_opt_{id}_none()"));
@@ -3902,23 +6545,75 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                         return Ok(format!("m_opt_{id}_some({value})"));
                     }
                 }
-                if !args.is_empty() {
-                    return Err(
-                        self.unsupported("payload enum variants in the native backend", expr.span)
-                    );
-                }
                 let ty = self.ty(expr)?;
-                let CType::Enum(enum_index) = ty else {
-                    return Err(self.unsupported("this enum variant", expr.span));
-                };
-                let Some(constant) = self.enum_constant(enum_index, name) else {
-                    return Err(self.unsupported(&format!("the enum variant `.{name}`"), expr.span));
-                };
-                Ok(constant)
+                match ty {
+                    CType::Enum(enum_index) | CType::PayloadEnum(enum_index) => {
+                        if !self.enums[enum_index].variants.contains_key(name) {
+                            return Err(
+                                self.unsupported(&format!("the enum variant `.{name}`"), expr.span)
+                            );
+                        }
+                        let variant_fields = self.enums[enum_index]
+                            .variant_fields
+                            .get(name)
+                            .cloned()
+                            .unwrap_or_default();
+                        let mut fields = Vec::new();
+                        for (position, arg) in args.iter().enumerate() {
+                            let key = variant_fields
+                                .get(position)
+                                .map(|(field, _)| field.clone())
+                                .unwrap_or_else(|| format!("f{position}"));
+                            fields.push((key, arg.clone()));
+                        }
+                        if !variant_fields.is_empty() {
+                            return self.payload_enum_value(enum_index, name, &fields, expr.span);
+                        }
+                        if args.is_empty() {
+                            return self
+                                .enum_unit_value(enum_index, name)
+                                .ok_or_else(|| self.unsupported("this enum variant", expr.span));
+                        }
+                        Err(self.unsupported("payload enum variants with arguments", expr.span))
+                    }
+                    _ => {
+                        if args.is_empty() {
+                            if let Some(constant) = self.enum_constant_direct(expr) {
+                                return Ok(constant);
+                            }
+                        }
+                        Err(self.unsupported("this enum variant", expr.span))
+                    }
+                }
             }
-            ExprKind::StructLit { fields, .. } => self.struct_literal(fields, None, expr.span),
+            ExprKind::StructLit { path, fields } => {
+                if path.len() == 2 {
+                    if let Some(enum_index) = self.resolve_enum_in(self.current_module, &path[..1])
+                    {
+                        let variant = &path[1];
+                        if self.enums[enum_index].variants.contains_key(variant) {
+                            return self.payload_enum_value(enum_index, variant, fields, expr.span);
+                        }
+                    }
+                }
+                self.struct_literal(fields, None, expr.span)
+            }
             ExprKind::Index { base, index } => {
                 let base_ty = self.ty(base)?;
+                if let CType::Map(id) = base_ty {
+                    let (key_ty, _) = self.map_types.borrow()[id];
+                    let key = self.coerce_expr(index, key_ty)?;
+                    let base_code = self.expr(base)?;
+                    let lookup = self.map_lookup_helper(id)?;
+                    return Ok(format!("{lookup}({base_code}, {key})"));
+                }
+                if base_ty == CType::Json {
+                    let key = self.coerce_expr(index, CType::Text)?;
+                    let base_code = self.expr(base)?;
+                    let opt = self.option_type(CType::Json);
+                    let helper = self.add_helper(format!("static mopt_{opt} @H@(MJson *json, MStr *key) {{\n    MJson *found = m_rt_json_get_key(json, key);\n    if (!found) return m_opt_{opt}_none();\n    return m_opt_{opt}_some(found);\n}}\n"));
+                    return Ok(format!("{helper}({base_code}, {key})"));
+                }
                 if let CType::Struct(struct_index) = base_ty {
                     if let ExprKind::Text(parts) = &index.kind {
                         if parts.len() == 1 {
@@ -3954,7 +6649,7 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             ExprKind::Field { base, name } => {
                 if let ExprKind::Path(path) = &base.kind {
                     if let Some(enum_index) = self.resolve_enum_in(self.current_module, path) {
-                        if let Some(constant) = self.enum_constant(enum_index, name) {
+                        if let Some(constant) = self.enum_unit_value(enum_index, name) {
                             return Ok(constant);
                         }
                     }
@@ -3981,6 +6676,43 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                                 expr.span,
                             ))
                         }
+                    }
+                    CType::PayloadEnum(index) => {
+                        let def = self.enums[index].clone();
+                        let mut arms = Vec::new();
+                        let mut field_ty = None;
+                        for (variant, fields) in &def.variant_fields {
+                            if let Some((_, ty)) = fields.iter().find(|(field, _)| field == name) {
+                                field_ty = Some(*ty);
+                                let Some(tag) = self.enum_tag_name(index, variant) else {
+                                    continue;
+                                };
+                                let access = if Self::enum_field_is_boxed(index, *ty) {
+                                    format!(
+                                        "(*value.u.v_{}.f_{})",
+                                        sanitize(variant),
+                                        sanitize(name)
+                                    )
+                                } else {
+                                    format!("value.u.v_{}.f_{}", sanitize(variant), sanitize(name))
+                                };
+                                arms.push(format!("        case {tag}: return {access};\n"));
+                            }
+                        }
+                        let Some(ty) = field_ty else {
+                            return Err(self.unsupported(
+                                &format!("the field `{name}` in the native backend"),
+                                expr.span,
+                            ));
+                        };
+                        let ret_c = self.c_type_name(ty);
+                        let source = format!(
+                            "static {ret_c} @H@({} value) {{\n    switch (value.tag) {{\n{}        default: m_panic(m_text(\"field access on wrong enum variant\"));\n    }}\n    return ({ret_c}){{0}};\n}}\n",
+                            def.c_name,
+                            arms.join("")
+                        );
+                        let helper = self.add_helper(source);
+                        Ok(format!("{helper}({base_code})"))
                     }
                     CType::Option(id) => {
                         let inner = self.option_types.borrow()[id];
@@ -4036,15 +6768,17 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 }
             }
             ExprKind::Call { callee, args } => self.call(callee, args, expr),
-            ExprKind::GenericCall { .. } => {
-                Err(self.unsupported("generic calls in the native backend", expr.span))
-            }
+            ExprKind::GenericCall {
+                path,
+                type_args,
+                args,
+            } => self.generic_call(path, type_args, args, expr),
             ExprKind::MethodCall {
                 receiver,
                 name,
+                type_args,
                 args,
-                ..
-            } => self.method_call(receiver, name, args, expr.span),
+            } => self.method_call(receiver, name, type_args, args, expr.span),
             ExprKind::Unary { op, expr: inner } => {
                 let code = self.expr(inner)?;
                 let ty = self.ty(inner)?;
@@ -4058,10 +6792,18 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 })
             }
             ExprKind::Binary { op, left, right } => self.binary(*op, left, right, expr.span),
-            ExprKind::Range { .. } => Err(self.unsupported(
-                "a range outside a `for` loop in the native backend",
-                expr.span,
-            )),
+            ExprKind::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                let start_code = self.coerce_expr(start, CType::Int)?;
+                let end_code = self.coerce_expr(end, CType::Int)?;
+                Ok(format!(
+                    "((MRange){{{start_code}, {end_code}, {}}} )",
+                    if *inclusive { "true" } else { "false" }
+                ))
+            }
             ExprKind::If {
                 cond,
                 then_block,
@@ -4092,14 +6834,40 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             ExprKind::IfLet { .. } => {
                 Err(self.unsupported("`if let` in the native backend", expr.span))
             }
-            ExprKind::Match { .. } => {
-                Err(self.unsupported("`match` in the native backend", expr.span))
+            ExprKind::Match { scrutinee, arms } => {
+                let ty = self.ty(expr)?;
+                if ty == CType::Unit {
+                    self.emit_match_inner(scrutinee, arms, ty, expr.span, None)?;
+                    return Ok("((void)0)".into());
+                }
+                let dest = self.bind("match_result", ty);
+                let init = self.default_code(ty)?;
+                self.line(&format!("{} {dest} = {init};", self.c_type_name(ty)));
+                self.emit_match_inner(scrutinee, arms, ty, expr.span, Some(dest.clone()))?;
+                Ok(dest)
             }
             ExprKind::Loop { .. } | ExprKind::While { .. } | ExprKind::For { .. } => {
                 Err(self.unsupported("a loop used as a value in the native backend", expr.span))
             }
-            ExprKind::Block(_) => {
-                Err(self.unsupported("a block expression in the native backend", expr.span))
+            ExprKind::Block(block) => {
+                let ty = self.ty(expr)?;
+                if ty == CType::Unit {
+                    self.emit_scoped_block(
+                        block,
+                        self.return_types.last().copied().unwrap_or(CType::Unit),
+                    )?;
+                    return Ok("((void)0)".into());
+                }
+                let dest = self.bind("block_value", ty);
+                let init = self.default_code(ty)?;
+                self.line(&format!("{} {dest} = {init};", self.c_type_name(ty)));
+                self.line("{");
+                self.indent += 1;
+                let result = self.emit_value_block_into(block, ty, &dest);
+                self.indent -= 1;
+                self.line("}");
+                result?;
+                Ok(dest)
             }
             ExprKind::Closure { params, body, .. } => {
                 let CType::Function(id) = self.ty(expr)? else {
@@ -4110,10 +6878,32 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                     "(MClosure){{ .invoke = (void (*)(void)){name}, .env = {env} }}"
                 ))
             }
-            ExprKind::Try(_) => Err(self.unsupported("`?` in the native backend", expr.span)),
-            ExprKind::Catch { .. } => {
-                Err(self.unsupported("`catch` in the native backend", expr.span))
+            ExprKind::Try(inner) => {
+                let inner_ty = self.ty(inner)?;
+                if let CType::Result(id) = inner_ty {
+                    let (ok_ty, err_ty) = self.result_types.borrow()[id];
+                    let code = self.expr(inner)?;
+                    self.counter += 1;
+                    let temp = format!("mv_try_{}", self.counter);
+                    self.line(&format!("mres_{id} {temp} = {code};"));
+                    self.line(&format!(
+                        "if (!{temp}.ok) {{ {} }}",
+                        self.raise_statement(err_ty, &format!("{temp}.err_value"))
+                    ));
+                    if ok_ty == CType::Unit {
+                        Ok("0".to_string())
+                    } else {
+                        Ok(format!("({temp}.ok_value)"))
+                    }
+                } else {
+                    self.expr(inner)
+                }
             }
+            ExprKind::Catch {
+                expr: inner,
+                binding,
+                block,
+            } => self.emit_catch(inner, binding, block, expr.span),
             ExprKind::Return(_) => Err(self.unsupported("`return` here", expr.span)),
             ExprKind::Throw(_) => Err(self.unsupported("`throw` in the native backend", expr.span)),
             ExprKind::Break { .. } | ExprKind::Continue { .. } => {
@@ -4307,8 +7097,28 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                         ));
                     }
                 } else {
-                    let first = self.ty(&items[0])?;
-                    self.intern_list(first)
+                    let item_types: Vec<CType> = items
+                        .iter()
+                        .map(|item| self.ty(item))
+                        .collect::<Cg<Vec<_>>>()?;
+                    if !item_types.is_empty()
+                        && item_types
+                            .iter()
+                            .all(|ty| matches!(ty, CType::Int | CType::Float | CType::Number))
+                    {
+                        let promoted = if item_types
+                            .iter()
+                            .any(|ty| matches!(ty, CType::Float | CType::Number))
+                        {
+                            CType::Number
+                        } else {
+                            CType::Int
+                        };
+                        self.intern_list(promoted)
+                    } else {
+                        let first = self.ty(&items[0])?;
+                        self.intern_list(first)
+                    }
                 }
             }
         };
@@ -4329,6 +7139,16 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 codes.join(", ")
             ))
         }
+    }
+
+    fn add_res_helper(&mut self, id: usize, params: &str, body: &str) -> String {
+        self.add_helper(format!("static mres_{id} @H@({params}) {{\n{body}\n}}\n"))
+    }
+
+    fn io_error_ty(&self) -> Option<CType> {
+        self.main_enums
+            .get("IOError")
+            .map(|index| self.enum_ctype(*index))
     }
 
     fn add_helper(&mut self, source: String) -> String {
@@ -4361,16 +7181,115 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
         self.expr(&arg.value)
     }
 
-    fn method_call(&mut self, receiver: &Expr, name: &str, args: &[Arg], span: Span) -> Cg<String> {
-        let receiver_ty = self.ty(receiver)?;
-        if let CType::Struct(index) = receiver_ty {
-            if let Some(signature) = self.methods.get(&(index, name.to_string())).cloned() {
-                if args.len() + 1 != signature.params.len() {
-                    return Err(self.unsupported(
-                        &format!("method `{name}` with this argument count in the native backend"),
-                        span,
-                    ));
+    fn expr_type_robust(&self, expr: &Expr) -> Option<CType> {
+        match &expr.kind {
+            ExprKind::Int(_) | ExprKind::Char(_) => Some(CType::Int),
+            ExprKind::Float(_) => Some(CType::Float),
+            ExprKind::Bool(_) => Some(CType::Bool),
+            ExprKind::Text(_) => Some(CType::Text),
+            ExprKind::Call { callee, args } => {
+                if let Some(path) = callee_path(callee) {
+                    if path.len() == 2
+                        && matches!(
+                            path[0].as_str(),
+                            "List" | "Set" | "Queue" | "Stack" | "Deque" | "Iterator" | "Map"
+                        )
+                        && (path[1] == "new" || path[1] == "of")
+                    {
+                        let elem = args
+                            .first()
+                            .and_then(|a| self.expr_type_robust(&a.value))
+                            .unwrap_or(CType::Int);
+                        return Some(match path[0].as_str() {
+                            "List" => self.intern_list(elem),
+                            "Map" => {
+                                let value = args
+                                    .get(1)
+                                    .and_then(|a| self.expr_type_robust(&a.value))
+                                    .unwrap_or(elem);
+                                CType::Map(self.intern_map(elem, value))
+                            }
+                            "Set" => CType::Set(self.intern_elem(elem)),
+                            "Queue" => CType::Queue(self.intern_elem(elem)),
+                            "Stack" => CType::Stack(self.intern_elem(elem)),
+                            "Deque" => CType::Deque(self.intern_elem(elem)),
+                            _ => CType::Iterator(self.intern_elem(elem)),
+                        });
+                    }
                 }
+                if let Some(path) = callee_path(callee) {
+                    if path.len() == 3 && path[0] == "std" {
+                        if let Some(ty) = self.std_call_result_type(&path[1], &path[2], args) {
+                            return Some(ty);
+                        }
+                    }
+                    if path.len() == 2 {
+                        if let Some(ty) = self.static_ext_result_type(&path, args) {
+                            return Some(ty);
+                        }
+                    }
+                    if let Some(sig) = self.resolve_function(&path) {
+                        return Some(sig.ret);
+                    }
+                }
+                self.ty(expr).ok()
+            }
+            ExprKind::MethodCall {
+                receiver,
+                name,
+                args,
+                ..
+            } => {
+                let rt = self
+                    .expr_type_robust(receiver)
+                    .or_else(|| self.ty(receiver).ok())?;
+                self.method_result_type(rt, name, args)
+                    .or_else(|| self.ty(expr).ok())
+            }
+            _ => self.ty(expr).ok(),
+        }
+    }
+
+    fn method_call(
+        &mut self,
+        receiver: &Expr,
+        name: &str,
+        type_args: &[TypeExpr],
+        args: &[Arg],
+        span: Span,
+    ) -> Cg<String> {
+        let receiver_ty = self
+            .expr_type_robust(receiver)
+            .or_else(|| self.ty(receiver).ok())
+            .ok_or_else(|| self.unsupported("the receiver type of this method call", span))?;
+        if let CType::Struct(index) = receiver_ty {
+            if !self.methods.contains_key(&(index, name.to_string())) {
+                if let Some((decl, module)) = self
+                    .generic_methods
+                    .get(&(index, name.to_string()))
+                    .cloned()
+                {
+                    return self.call_generic_method(
+                        receiver,
+                        receiver_ty,
+                        &decl,
+                        module,
+                        type_args,
+                        args,
+                        span,
+                    );
+                }
+            }
+            if let Some(signature) = self.methods.get(&(index, name.to_string())).cloned() {
+                let prepared = self.prepare_call_args(
+                    name,
+                    &signature.params[1..],
+                    &signature.defaults[1..],
+                    signature.variadic,
+                    &signature.param_names[1..],
+                    args,
+                    span,
+                )?;
                 let mut values = Vec::new();
                 if signature.mut_self {
                     let (place, _) = self.lvalue_code(receiver)?;
@@ -4378,15 +7297,91 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 } else {
                     values.push(self.expr(receiver)?);
                 }
-                for (index, arg) in args.iter().enumerate() {
-                    if arg.name.is_some() {
-                        return Err(self
-                            .unsupported("named arguments in the native backend", arg.value.span));
-                    }
-                    values.push(self.coerce_expr(&arg.value, signature.params[index + 1])?);
-                }
+                values.extend(prepared);
                 return Ok(format!("{}({})", signature.c_name, values.join(", ")));
             }
+        }
+        if let CType::Enum(index) | CType::PayloadEnum(index) = receiver_ty {
+            if !self.enum_methods.contains_key(&(index, name.to_string())) {
+                if let Some((decl, module)) = self
+                    .generic_enum_methods
+                    .get(&(index, name.to_string()))
+                    .cloned()
+                {
+                    return self.call_generic_method(
+                        receiver,
+                        receiver_ty,
+                        &decl,
+                        module,
+                        type_args,
+                        args,
+                        span,
+                    );
+                }
+            }
+            if let Some(signature) = self.enum_methods.get(&(index, name.to_string())).cloned() {
+                let prepared = self.prepare_call_args(
+                    name,
+                    &signature.params[1..],
+                    &signature.defaults[1..],
+                    signature.variadic,
+                    &signature.param_names[1..],
+                    args,
+                    span,
+                )?;
+                let mut values = Vec::new();
+                if signature.mut_self {
+                    let (place, _) = self.lvalue_code(receiver)?;
+                    values.push(format!("&({place})"));
+                } else {
+                    values.push(self.expr(receiver)?);
+                }
+                values.extend(prepared);
+                return Ok(format!("{}({})", signature.c_name, values.join(", ")));
+            }
+        }
+        if let CType::Capability(kind) = receiver_ty {
+            return self.capability_method_call(kind, name, args, span);
+        }
+        if receiver_ty == CType::File {
+            return self.file_method_call(receiver, name, args, span);
+        }
+        if receiver_ty == CType::TextBuilder {
+            return self.text_builder_method_call(receiver, name, args, span);
+        }
+        if receiver_ty == CType::Regex {
+            return self.regex_method_call(receiver, name, args, span);
+        }
+        if receiver_ty == CType::Json {
+            return self.json_method_call(receiver, name, args, span);
+        }
+        if receiver_ty == CType::Range {
+            return self.range_method_call(receiver, name, args, span);
+        }
+        if receiver_ty == CType::Duration {
+            return self.duration_method_call(receiver, name, args, span);
+        }
+        if receiver_ty == CType::DateTime {
+            return self.datetime_method_call(receiver, name, args, span);
+        }
+        if matches!(receiver_ty, CType::Ext(_)) {
+            return self.ext_pointer_method_call(receiver, receiver_ty, name, args, span);
+        }
+        if matches!(receiver_ty, CType::ArgParser | CType::ParsedArgs) {
+            return self.cli_method_call(receiver, receiver_ty, name, args, span);
+        }
+        if let CType::Map(id) = receiver_ty {
+            return self.map_method_call(receiver, id, name, args, span);
+        }
+        if matches!(
+            receiver_ty,
+            CType::Set(_)
+                | CType::Queue(_)
+                | CType::Stack(_)
+                | CType::Deque(_)
+                | CType::Iterator(_)
+        ) {
+            return self.collection_method_call(receiver, receiver_ty, name, args, span);
         }
         if let Some((element, prefix, c_name, _)) = self.list_info(receiver_ty) {
             return self.list_method_call(
@@ -4427,9 +7422,35 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 _ => self.text_method_call(receiver, name, args, span),
             },
             CType::Option(id) => self.option_method_call(receiver, id, name, args, span),
+            CType::Result(id) => self.result_method_call(receiver, id, name, args, span),
             CType::Int => match name {
                 "toText" => Ok(format!("m_text_of_int({})", self.expr(receiver)?)),
+                "toUpper" => Ok(format!(
+                    "m_text_upper(m_rt_char_to_text({}))",
+                    self.expr(receiver)?
+                )),
+                "toLower" => Ok(format!(
+                    "m_text_lower(m_rt_char_to_text({}))",
+                    self.expr(receiver)?
+                )),
                 "clone" | "hash" => Ok(self.expr(receiver)?),
+                "min" | "max" if args.len() == 1 => {
+                    let left = self.expr(receiver)?;
+                    let right = self.coerce_expr(&args[0].value, CType::Int)?;
+                    let func = if name == "min" {
+                        "m_math_min_i"
+                    } else {
+                        "m_math_max_i"
+                    };
+                    Ok(format!("{func}({left}, {right})"))
+                }
+                "clamp" if args.len() == 2 => {
+                    let value = self.expr(receiver)?;
+                    let min = self.coerce_expr(&args[0].value, CType::Int)?;
+                    let max = self.coerce_expr(&args[1].value, CType::Int)?;
+                    let helper = self.add_helper("static int64_t @H@(int64_t value, int64_t min, int64_t max) {\n    if (min > max) m_panic(m_text(\"Int.clamp needs min <= max\"));\n    return m_math_clamp_i(value, min, max);\n}\n".into());
+                    Ok(format!("{helper}({value}, {min}, {max})"))
+                }
                 "equals" | "compare" | "lessThan" | "lessThanOrEqual" | "greaterThan"
                 | "greaterThanOrEqual"
                     if args.len() == 1 =>
@@ -4455,6 +7476,26 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 "toText" => Ok(format!("m_text_of_float({})", self.expr(receiver)?)),
                 "clone" => Ok(self.expr(receiver)?),
                 "hash" => Ok(format!("((int64_t)({}))", self.expr(receiver)?)),
+                "isFinite" => Ok(format!("isfinite({})", self.expr(receiver)?)),
+                "toInt" | "roundToInt" => {
+                    let value = self.expr(receiver)?;
+                    let opt = self.option_type(CType::Int);
+                    let helper = self.add_helper(format!("static mopt_{opt} @H@(double value) {{\n    double {name} = {}(value);\n    if (isfinite({name}) && {name} >= -9223372036854775808.0 && {name} < 9223372036854775808.0) return m_opt_{opt}_some((int64_t){name});\n    return m_opt_{opt}_none();\n}}\n", if name == "toInt" { "trunc" } else { "round" }));
+                    Ok(format!("{helper}({value})"))
+                }
+                "min" | "max" if args.len() == 1 => {
+                    let left = self.expr(receiver)?;
+                    let right = self.coerce_expr(&args[0].value, CType::Float)?;
+                    let func = if name == "min" { "fmin" } else { "fmax" };
+                    Ok(format!("{func}({left}, {right})"))
+                }
+                "clamp" if args.len() == 2 => {
+                    let value = self.expr(receiver)?;
+                    let min = self.coerce_expr(&args[0].value, CType::Float)?;
+                    let max = self.coerce_expr(&args[1].value, CType::Float)?;
+                    let helper = self.add_helper("static double @H@(double value, double min, double max) {\n    if (min > max) m_panic(m_text(\"Float.clamp needs min <= max\"));\n    return m_math_clamp(value, min, max);\n}\n".into());
+                    Ok(format!("{helper}({value}, {min}, {max})"))
+                }
                 "equals" | "compare" | "lessThan" | "lessThanOrEqual" | "greaterThan"
                 | "greaterThanOrEqual"
                     if args.len() == 1 =>
@@ -4492,7 +7533,10 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                         _ => format!("(({left}) || !({right}))"),
                     })
                 }
-                _ => Err(self.unsupported("this boolean method in the native backend", span)),
+                _ => Err(self.unsupported(
+                    &format!("the boolean method `{name}` in the native backend"),
+                    span,
+                )),
             },
             _ => Err(self.unsupported("method calls on this value in the native backend", span)),
         }
@@ -4858,7 +7902,1608 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                     ))
                 }
             }
+            "iter" | "iterate" => {
+                expect_args(0, self)?;
+                let recv = self.expr(receiver)?;
+                let iter_id = self.intern_elem(element);
+                let helper = self.add_helper(format!(
+                    "static miter_{iter_id} *@H@({c_name} list) {{\n    miter_{iter_id} *it = (miter_{iter_id} *)m_rt_iter_new(sizeof({elem}));\n    for (size_t i = 0; i < list.len; i++) m_rt_iter_push(it, &list.items[i]);\n    return it;\n}}\n"
+                ));
+                Ok(format!("{helper}({recv})"))
+            }
+            "toSet" => {
+                expect_args(0, self)?;
+                let recv = self.expr(receiver)?;
+                let set_ty = self.intern_elem(element);
+                let hash = self.hash_helper(element)?;
+                let eq = self.eq_helper(element)?;
+                let helper = self.add_helper(format!(
+                    "static mset_{set_ty} *@H@({c_name} list) {{\n    mset_{set_ty} *set = (mset_{set_ty} *)m_rt_set_new(sizeof({elem}), {hash}, {eq});\n    for (size_t i = 0; i < list.len; i++) m_rt_set_add(set, &list.items[i]);\n    return set;\n}}\n"
+                ));
+                Ok(format!("{helper}({recv})"))
+            }
+            "toQueue" | "toStack" | "toDeque" => {
+                expect_args(0, self)?;
+                let recv = self.expr(receiver)?;
+                let elem_id = self.intern_elem(element);
+                let (kind_name, out_c) = match name {
+                    "toQueue" => ("mqueue", format!("mqueue_{elem_id} *")),
+                    "toStack" => ("mstack", format!("mstack_{elem_id} *")),
+                    _ => ("mdeque", format!("mdeque_{elem_id} *")),
+                };
+                let helper = self.add_helper(format!(
+                    "static {out_c}@H@({c_name} list) {{\n    {out_c}out = ({out_c})m_rt_deque_new(sizeof({elem}));\n    for (size_t i = 0; i < list.len; i++) m_rt_deque_push_back(out, &list.items[i]);\n    return out;\n}}\n"
+                ));
+                let _ = kind_name;
+                Ok(format!("{helper}({recv})"))
+            }
+            "each" | "iterateEach" => {
+                expect_args(1, self)?;
+                let recv = self.expr(receiver)?;
+                let closure = self.closure_arg(&args[0], span)?;
+                let helper = self.add_helper(format!(
+                    "static void @H@({c_name} list, MClosure function) {{\n    void (*fn)(void *, {elem}) = (void (*)(void *, {elem}))function.invoke;\n    for (size_t i = 0; i < list.len; i++) fn(function.env, list.items[i]);\n}}\n"
+                ));
+                Ok(format!("{helper}({recv}, {closure})"))
+            }
             _ => Err(self.unsupported(&format!("the list method `{name}`"), span)),
+        }
+    }
+
+    fn collection_method_call(
+        &mut self,
+        receiver: &Expr,
+        receiver_ty: CType,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> Cg<String> {
+        match receiver_ty {
+            CType::Set(id) => self.set_method_call(receiver, id, name, args, span),
+            CType::Queue(id) | CType::Stack(id) | CType::Deque(id) => {
+                self.deque_method_call(receiver, receiver_ty, id, name, args, span)
+            }
+            CType::Iterator(id) => self.iterator_method_call(receiver, id, name, args, span),
+            _ => Err(self.unsupported(&format!("the method `{name}` on this value"), span)),
+        }
+    }
+
+    fn set_method_call(
+        &mut self,
+        receiver: &Expr,
+        id: usize,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> Cg<String> {
+        let receiver_ty = CType::Set(id);
+        let elem = self.elem_types.borrow()[id];
+        let elem_c = self.c_type_name(elem);
+        let recv = self.expr(receiver)?;
+        match name {
+            "len" | "count" => Ok(format!("m_rt_set_len({recv})")),
+            "isEmpty" => Ok(format!("(m_rt_set_len({recv}) == 0)")),
+            "clear" => Ok(format!("(m_rt_set_clear({recv}), 0)")),
+            "insert" | "add" => {
+                let value = match args.get(0) {
+                    Some(a) => self.coerce_expr(&a.value, elem)?,
+                    None => return Err(self.unsupported("Set.insert without a value", span)),
+                };
+                let helper = self.add_helper(format!("static bool @H@(mset_{id} *set, {elem_c} value) {{\n    return m_rt_set_add(set, &value);\n}}\n"));
+                Ok(format!("{helper}({recv}, {value})"))
+            }
+            "contains" => {
+                let value = match args.get(0) {
+                    Some(a) => self.coerce_expr(&a.value, elem)?,
+                    None => return Err(self.unsupported("Set.contains without a value", span)),
+                };
+                let helper = self.add_helper(format!("static bool @H@(const mset_{id} *set, {elem_c} value) {{\n    return m_rt_set_contains(set, &value);\n}}\n"));
+                Ok(format!("{helper}({recv}, {value})"))
+            }
+            "remove" => {
+                let value = match args.get(0) {
+                    Some(a) => self.coerce_expr(&a.value, elem)?,
+                    None => return Err(self.unsupported("Set.remove without a value", span)),
+                };
+                let helper = self.add_helper(format!("static bool @H@(mset_{id} *set, {elem_c} value) {{\n    return m_rt_set_remove(set, &value);\n}}\n"));
+                Ok(format!("{helper}({recv}, {value})"))
+            }
+            "values" | "toList" | "sorted" => {
+                let list_ty = self.intern_list(elem);
+                let (_, prefix, list_c, _) = self.list_info(list_ty).unwrap();
+                let helper = self.add_helper(format!("static {list_c} @H@(const mset_{id} *set) {{\n    {list_c} list = {prefix}_empty();\n    for (size_t i = 0; i < set->len; i++) {{\n        {elem_c} item = *({elem_c} const *)m_rt_set_item_at(set, i);\n        {prefix}_push(&list, item);\n    }}\n    return list;\n}}\n"));
+                if name == "sorted" {
+                    if !self.orderable(elem) {
+                        return Err(self.unsupported("sorting this set element type", span));
+                    }
+                    Ok(format!("{prefix}_sorted({helper}({recv}))"))
+                } else {
+                    Ok(format!("{helper}({recv})"))
+                }
+            }
+            "first" => {
+                let opt = self.option_type(elem);
+                let helper = self.add_helper(format!("static mopt_{opt} @H@(const mset_{id} *set) {{\n    if (!set || set->len == 0) return m_opt_{opt}_none();\n    {elem_c} item = *({elem_c} const *)m_rt_set_item_at(set, 0);\n    return m_opt_{opt}_some(item);\n}}\n"));
+                Ok(format!("{helper}({recv})"))
+            }
+            "union" | "intersection" | "difference" | "symmetricDifference" => {
+                let other = match args.get(0) {
+                    Some(a) => self.expr(&a.value)?,
+                    None => return Err(self.unsupported("Set operation without a set", span)),
+                };
+                let hash = self.hash_helper(elem)?;
+                let eq = self.eq_helper(elem)?;
+                let first_op = match name {
+                    "intersection" => {
+                        "if (m_rt_set_find(b, item) != SIZE_MAX) m_rt_set_add(out, item);"
+                    }
+                    "difference" => {
+                        "if (m_rt_set_find(b, item) == SIZE_MAX) m_rt_set_add(out, item);"
+                    }
+                    "symmetricDifference" => {
+                        "if (m_rt_set_find(b, item) == SIZE_MAX) m_rt_set_add(out, item);"
+                    }
+                    _ => "m_rt_set_add(out, item);",
+                };
+                let second_op = if name == "union" || name == "symmetricDifference" {
+                    "if (m_rt_set_find(a, item) != SIZE_MAX) continue; m_rt_set_add(out, item);"
+                } else {
+                    ""
+                };
+                let helper = self.add_helper(format!("static mset_{id} *@H@(mset_{id} *a, mset_{id} *b) {{\n    mset_{id} *out = (mset_{id} *)m_rt_set_new(sizeof({elem_c}), {hash}, {eq});\n    for (size_t i = 0; i < a->len; i++) {{ const void *item = m_rt_set_item_at(a, i); {first_op} }}\n    for (size_t i = 0; i < b->len; i++) {{ const void *item = m_rt_set_item_at(b, i); {second_op} }}\n    return out;\n}}\n"));
+                Ok(format!("{helper}({recv}, {other})"))
+            }
+            "isSubsetOf" | "isSupersetOf" => {
+                let other = match args.get(0) {
+                    Some(a) => self.expr(&a.value)?,
+                    None => return Err(self.unsupported("Set comparison without a set", span)),
+                };
+                let (left, right) = if name == "isSubsetOf" {
+                    (recv.clone(), other)
+                } else {
+                    (other, recv.clone())
+                };
+                let helper = self.add_helper(format!("static bool @H@(const mset_{id} *a, const mset_{id} *b) {{\n    if (!a || !b) return true;\n    for (size_t i = 0; i < a->len; i++) if (m_rt_set_find(b, m_rt_set_item_at(a, i)) == SIZE_MAX) return false;\n    return true;\n}}\n"));
+                Ok(format!("{helper}({left}, {right})"))
+            }
+            "iter" | "iterate" => {
+                let iter_ty = self.intern_elem(elem);
+                let (_, prefix, list_c, _) = self.list_info(self.intern_list(elem)).unwrap();
+                let _ = prefix;
+                let _ = list_c;
+                let helper = self.add_helper(format!("static miter_{iter_ty} *@H@(const mset_{id} *set) {{\n    miter_{iter_ty} *it = (miter_{iter_ty} *)m_rt_iter_new(sizeof({elem_c}));\n    for (size_t i = 0; i < set->len; i++) m_rt_iter_push(it, m_rt_set_item_at(set, i));\n    return it;\n}}\n"));
+                Ok(format!("{helper}({recv})"))
+            }
+            "any" | "all" | "filter" => {
+                let closure = match args.get(0) {
+                    Some(a) => self.closure_arg(a, span)?,
+                    None => return Err(self.unsupported("Set predicate without a closure", span)),
+                };
+                if name == "filter" {
+                    let iter_ty = self.intern_elem(elem);
+                    let helper = self.add_helper(format!("static mset_{id} *@H@(const mset_{id} *set, MClosure function) {{\n    bool (*fn)(void *, {elem_c}) = (bool (*)(void *, {elem_c}))function.invoke;\n    mset_{id} *out = (mset_{id} *)m_rt_set_new(sizeof({elem_c}), NULL, NULL);\n    for (size_t i = 0; i < set->len; i++) {{ {elem_c} item = *({elem_c} const *)m_rt_set_item_at(set, i); if (fn(function.env, item)) m_rt_set_add(out, &item); }}\n    (void)sizeof(miter_{iter_ty});\n    return out;\n}}\n"));
+                    Ok(format!("{helper}({recv}, {closure})"))
+                } else {
+                    let helper = self.add_helper(format!("static bool @H@(const mset_{id} *set, MClosure function) {{\n    bool (*fn)(void *, {elem_c}) = (bool (*)(void *, {elem_c}))function.invoke;\n    for (size_t i = 0; i < set->len; i++) {{ {elem_c} item = *({elem_c} const *)m_rt_set_item_at(set, i); bool ok = fn(function.env, item); if ({}) return ok; }}\n    return {};\n}}\n", if name == "any" { "ok" } else { "!ok" }, if name == "any" { "false" } else { "true" }));
+                    Ok(format!("{helper}({recv}, {closure})"))
+                }
+            }
+            "fold" => {
+                let init_ty = args
+                    .get(0)
+                    .and_then(|a| self.ty(&a.value).ok())
+                    .unwrap_or(elem);
+                let init_c = self.c_type_name(init_ty);
+                let init = match args.get(0) {
+                    Some(a) => self.coerce_expr(&a.value, init_ty)?,
+                    None => return Err(self.unsupported("Set.fold without an initial value", span)),
+                };
+                let closure = match args.get(1) {
+                    Some(a) => self.closure_arg(a, span)?,
+                    None => return Err(self.unsupported("Set.fold without a closure", span)),
+                };
+                let helper = self.add_helper(format!("static {init_c} @H@(const mset_{id} *set, {init_c} acc, MClosure function) {{\n    {init_c} (*fn)(void *, {init_c}, {elem_c}) = ({init_c} (*)(void *, {init_c}, {elem_c}))function.invoke;\n    for (size_t i = 0; i < set->len; i++) {{ {elem_c} item = *({elem_c} const *)m_rt_set_item_at(set, i); acc = fn(function.env, acc, item); }}\n    return acc;\n}}\n"));
+                Ok(format!("{helper}({recv}, {init}, {closure})"))
+            }
+            "map" => {
+                let CType::Function(fid) = self.ty(&args[0].value)? else {
+                    return Err(self.unsupported("this Set.map callback", span));
+                };
+                let ret_elem = self.fn_type(fid).ret;
+                let ret_c = self.c_type_name(ret_elem);
+                let out_id = self.intern_elem(ret_elem);
+                let closure = self.closure_arg(&args[0], span)?;
+                let helper = self.add_helper(format!("static miter_{out_id} *@H@(const mset_{id} *set, MClosure function) {{\n    {ret_c} (*fn)(void *, {elem_c}) = ({ret_c} (*)(void *, {elem_c}))function.invoke;\n    miter_{out_id} *it = (miter_{out_id} *)m_rt_iter_new(sizeof({ret_c}));\n    for (size_t i = 0; i < set->len; i++) {{ {elem_c} item = *({elem_c} const *)m_rt_set_item_at(set, i); {ret_c} mapped = fn(function.env, item); m_rt_iter_push(it, &mapped); }}\n    return it;\n}}\n"));
+                Ok(format!("{helper}({recv}, {closure})"))
+            }
+            _ => Err(self.unsupported(&format!("the Set method `{name}`"), span)),
+        }
+    }
+
+    fn deque_method_call(
+        &mut self,
+        receiver: &Expr,
+        receiver_ty: CType,
+        id: usize,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> Cg<String> {
+        let elem = self.elem_types.borrow()[id];
+        let elem_c = self.c_type_name(elem);
+        let kind_c = match receiver_ty {
+            CType::Queue(_) => format!("mqueue_{id}"),
+            CType::Stack(_) => format!("mstack_{id}"),
+            _ => format!("mdeque_{id}"),
+        };
+        let recv = self.expr(receiver)?;
+        let opt = self.option_type(elem);
+        match name {
+            "len" | "count" => Ok(format!("m_rt_deque_len({recv})")),
+            "isEmpty" => Ok(format!("(m_rt_deque_len({recv}) == 0)")),
+            "clear" => Ok(format!("(m_rt_deque_clear({recv}), 0)")),
+            "enqueue" | "push" | "pushBack" | "pushFront" => {
+                let value = match args.get(0) {
+                    Some(a) => self.coerce_expr(&a.value, elem)?,
+                    None => return Err(self.unsupported("collection push without a value", span)),
+                };
+                let func = if name == "pushFront" {
+                    "m_rt_deque_push_front"
+                } else {
+                    "m_rt_deque_push_back"
+                };
+                let helper = self.add_helper(format!("static void @H@({kind_c} *deque, {elem_c} value) {{\n    {func}(deque, &value);\n}}\n"));
+                Ok(format!("({helper}({recv}, {value}), 0)"))
+            }
+            "dequeue" | "pop" | "popFront" | "popBack" => {
+                let func = match name {
+                    "popBack" | "pop" => "m_rt_deque_pop_back",
+                    _ => "m_rt_deque_pop_front",
+                };
+                let helper = self.add_helper(format!("static mopt_{opt} @H@({kind_c} *deque) {{\n    {elem_c} out; memset(&out, 0, sizeof(out));\n    if ({func}(deque, &out)) return m_opt_{opt}_some(out);\n    return m_opt_{opt}_none();\n}}\n"));
+                Ok(format!("{helper}({recv})"))
+            }
+            "front" | "back" | "peek" => {
+                let from_back =
+                    name == "back" || (name == "peek" && matches!(receiver_ty, CType::Stack(_)));
+                let index = if from_back {
+                    "(m_rt_deque_len(deque) - 1)".to_string()
+                } else {
+                    "0".to_string()
+                };
+                let helper = self.add_helper(format!("static mopt_{opt} @H@({kind_c} *deque) {{\n    if (m_rt_deque_len(deque) == 0) return m_opt_{opt}_none();\n    {elem_c} out; memset(&out, 0, sizeof(out));\n    m_rt_deque_get(deque, (size_t)({index}), &out);\n    return m_opt_{opt}_some(out);\n}}\n"));
+                Ok(format!("{helper}({recv})"))
+            }
+            "contains" => {
+                let value = match args.get(0) {
+                    Some(a) => self.coerce_expr(&a.value, elem)?,
+                    None => {
+                        return Err(self.unsupported("collection contains without a value", span))
+                    }
+                };
+                let eq = self.eq_helper(elem)?;
+                let helper = self.add_helper(format!("static bool @H@(const {kind_c} *deque, {elem_c} wanted) {{\n    for (size_t i = 0; i < m_rt_deque_len(deque); i++) {{ const void *at = m_rt_deque_at(deque, i); if ({eq}(at, &wanted)) return true; }}\n    return false;\n}}\n"));
+                Ok(format!("{helper}({recv}, {value})"))
+            }
+            "values" | "toList" => {
+                let list_ty = self.intern_list(elem);
+                let (_, prefix, list_c, _) = self.list_info(list_ty).unwrap();
+                let helper = self.add_helper(format!("static {list_c} @H@(const {kind_c} *deque) {{\n    {list_c} list = {prefix}_empty();\n    for (size_t i = 0; i < m_rt_deque_len(deque); i++) {{ {elem_c} item = *({elem_c} const *)m_rt_deque_at(deque, i); {prefix}_push(&list, item); }}\n    return list;\n}}\n"));
+                Ok(format!("{helper}({recv})"))
+            }
+            "iter" | "iterate" => {
+                let iter_ty = self.intern_elem(elem);
+                let helper = self.add_helper(format!("static miter_{iter_ty} *@H@(const {kind_c} *deque) {{\n    miter_{iter_ty} *it = (miter_{iter_ty} *)m_rt_iter_new(sizeof({elem_c}));\n    for (size_t i = 0; i < m_rt_deque_len(deque); i++) m_rt_iter_push(it, m_rt_deque_at(deque, i));\n    return it;\n}}\n"));
+                Ok(format!("{helper}({recv})"))
+            }
+            _ => Err(self.unsupported(&format!("the collection method `{name}`"), span)),
+        }
+    }
+
+    fn iterator_method_call(
+        &mut self,
+        receiver: &Expr,
+        id: usize,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> Cg<String> {
+        let elem = self.elem_types.borrow()[id];
+        let elem_c = self.c_type_name(elem);
+        let opt = self.option_type(elem);
+        let recv = self.expr(receiver)?;
+        let closure_fn = |this: &mut Self, args: &[Arg], index: usize| -> Cg<(String, String)> {
+            let closure = match args.get(index) {
+                Some(a) => this.closure_arg(a, span)?,
+                None => return Err(this.unsupported("iterator callback without a closure", span)),
+            };
+            Ok((closure, String::new()))
+        };
+        match name {
+            "iter" | "iterate" => Ok(recv),
+            "next" | "peek" => {
+                let func = if name == "next" {
+                    "m_rt_iter_next"
+                } else {
+                    "m_rt_iter_peek"
+                };
+                let helper = self.add_helper(format!("static mopt_{opt} @H@(miter_{id} *it) {{\n    {elem_c} out; memset(&out, 0, sizeof(out));\n    if ({func}(it, &out)) return m_opt_{opt}_some(out);\n    return m_opt_{opt}_none();\n}}\n"));
+                Ok(format!("{helper}({recv})"))
+            }
+            "toList" | "collect" => {
+                let list_ty = self.intern_list(elem);
+                let (_, prefix, list_c, _) = self.list_info(list_ty).unwrap();
+                let helper = self.add_helper(format!("static {list_c} @H@(miter_{id} *it) {{\n    {list_c} list = {prefix}_empty();\n    for (size_t i = it->cursor; i < it->len; i++) {{ {elem_c} item = *({elem_c} const *)m_rt_iter_item_at(it, i); {prefix}_push(&list, item); }}\n    it->cursor = it->len;\n    return list;\n}}\n"));
+                Ok(format!("{helper}({recv})"))
+            }
+            "sum" => {
+                let zero = match elem {
+                    CType::Float => "0.0",
+                    _ => "0",
+                };
+                let helper = self.add_helper(format!("static {elem_c} @H@(miter_{id} *it) {{\n    {elem_c} total = {zero};\n    {elem_c} item;\n    while (m_rt_iter_next(it, &item)) total += item;\n    return total;\n}}\n"));
+                Ok(format!("{helper}({recv})"))
+            }
+            "count" => {
+                let helper = self.add_helper(format!("static int64_t @H@(miter_{id} *it) {{\n    int64_t count = m_rt_iter_remaining(it);\n    it->cursor = it->len;\n    return count;\n}}\n"));
+                Ok(format!("{helper}({recv})"))
+            }
+            "toSet" => {
+                let set_id = self.intern_elem(elem);
+                let hash = self.hash_helper(elem)?;
+                let eq = self.eq_helper(elem)?;
+                let helper = self.add_helper(format!("static mset_{set_id} *@H@(miter_{id} *it) {{\n    mset_{set_id} *set = (mset_{set_id} *)m_rt_set_new(sizeof({elem_c}), {hash}, {eq});\n    {elem_c} item;\n    while (m_rt_iter_next(it, &item)) m_rt_set_add(set, &item);\n    return set;\n}}\n"));
+                Ok(format!("{helper}({recv})"))
+            }
+            "join" => {
+                let sep = match args.get(0) {
+                    Some(a) => self.coerce_expr(&a.value, CType::Text)?,
+                    None => return Err(self.unsupported("Iterator.join without a separator", span)),
+                };
+                let fmt = self
+                    .format_expr(elem, "item")
+                    .ok_or_else(|| self.unsupported("joining this iterator element type", span))?;
+                let helper = self.add_helper(format!("static MStr *@H@(miter_{id} *it, MStr *separator) {{\n    MStr *out = m_text(\"\"); bool first = true; {elem_c} item;\n    while (m_rt_iter_next(it, &item)) {{ if (!first) out = m_concat(out, separator); out = m_concat(out, {fmt}); first = false; }}\n    return out;\n}}\n"));
+                Ok(format!("{helper}({recv}, {sep})"))
+            }
+            "map" => {
+                let CType::Function(fid) = self.ty(&args[0].value)? else {
+                    return Err(self.unsupported("this iterator map callback", span));
+                };
+                let ret = self.fn_type(fid).ret;
+                let ret_c = self.c_type_name(ret);
+                let out_id = self.intern_elem(ret);
+                let closure = self.closure_arg(&args[0], span)?;
+                let helper = self.add_helper(format!("static miter_{out_id} *@H@(miter_{id} *it, MClosure function) {{\n    {ret_c} (*fn)(void *, {elem_c}) = ({ret_c} (*)(void *, {elem_c}))function.invoke;\n    miter_{out_id} *out = (miter_{out_id} *)m_rt_iter_new(sizeof({ret_c}));\n    {elem_c} item;\n    while (m_rt_iter_next(it, &item)) {{ {ret_c} mapped = fn(function.env, item); m_rt_iter_push(out, &mapped); }}\n    return out;\n}}\n"));
+                Ok(format!("{helper}({recv}, {closure})"))
+            }
+            "filter" | "takeWhile" => {
+                let closure = self.closure_arg(&args[0], span)?;
+                let stop_condition = if name == "filter" {
+                    "if (keep)"
+                } else {
+                    "if (!keep) break;"
+                };
+                let action = if name == "filter" {
+                    "if (keep) m_rt_iter_push(out, &item);"
+                } else {
+                    "m_rt_iter_push(out, &item);"
+                };
+                let helper = self.add_helper(format!("static miter_{id} *@H@(miter_{id} *it, MClosure function) {{\n    bool (*fn)(void *, {elem_c}) = (bool (*)(void *, {elem_c}))function.invoke;\n    miter_{id} *out = (miter_{id} *)m_rt_iter_new(sizeof({elem_c}));\n    {elem_c} item;\n    while (m_rt_iter_next(it, &item)) {{ bool keep = fn(function.env, item); {stop_condition} {action} }}\n    return out;\n}}\n"));
+                Ok(format!("{helper}({recv}, {closure})"))
+            }
+            "take" => {
+                let n = match args.get(0) {
+                    Some(a) => self.coerce_expr(&a.value, CType::Int)?,
+                    None => return Err(self.unsupported("Iterator.take without a count", span)),
+                };
+                let helper = self.add_helper(format!("static miter_{id} *@H@(miter_{id} *it, int64_t count) {{\n    miter_{id} *out = (miter_{id} *)m_rt_iter_new(sizeof({elem_c}));\n    {elem_c} item; int64_t taken = 0;\n    while (taken < count && m_rt_iter_next(it, &item)) {{ m_rt_iter_push(out, &item); taken++; }}\n    return out;\n}}\n"));
+                Ok(format!("{helper}({recv}, {n})"))
+            }
+            "skip" => {
+                let n = match args.get(0) {
+                    Some(a) => self.coerce_expr(&a.value, CType::Int)?,
+                    None => return Err(self.unsupported("Iterator.skip without a count", span)),
+                };
+                let helper = self.add_helper(format!("static miter_{id} *@H@(miter_{id} *it, int64_t count) {{\n    miter_{id} *out = (miter_{id} *)m_rt_iter_new(sizeof({elem_c}));\n    {elem_c} item; int64_t skipped = 0;\n    while (m_rt_iter_next(it, &item)) {{ if (skipped < count) {{ skipped++; continue; }} m_rt_iter_push(out, &item); }}\n    return out;\n}}\n"));
+                Ok(format!("{helper}({recv}, {n})"))
+            }
+            "fold" => {
+                let init_ty = args
+                    .get(0)
+                    .and_then(|a| self.ty(&a.value).ok())
+                    .unwrap_or(elem);
+                let init_c = self.c_type_name(init_ty);
+                let init = match args.get(0) {
+                    Some(a) => self.coerce_expr(&a.value, init_ty)?,
+                    None => {
+                        return Err(self.unsupported("Iterator.fold without an initial value", span))
+                    }
+                };
+                let closure = match args.get(1) {
+                    Some(a) => self.closure_arg(a, span)?,
+                    None => return Err(self.unsupported("Iterator.fold without a closure", span)),
+                };
+                let helper = self.add_helper(format!("static {init_c} @H@(miter_{id} *it, {init_c} acc, MClosure function) {{\n    {init_c} (*fn)(void *, {init_c}, {elem_c}) = ({init_c} (*)(void *, {init_c}, {elem_c}))function.invoke;\n    {elem_c} item;\n    while (m_rt_iter_next(it, &item)) acc = fn(function.env, acc, item);\n    return acc;\n}}\n"));
+                Ok(format!("{helper}({recv}, {init}, {closure})"))
+            }
+            "reduce" => {
+                let closure = match args.get(0) {
+                    Some(a) => self.closure_arg(a, span)?,
+                    None => return Err(self.unsupported("Iterator.reduce without a closure", span)),
+                };
+                let helper = self.add_helper(format!("static mopt_{opt} @H@(miter_{id} *it, MClosure function) {{\n    {elem_c} (*fn)(void *, {elem_c}, {elem_c}) = ({elem_c} (*)(void *, {elem_c}, {elem_c}))function.invoke;\n    {elem_c} item;\n    if (!m_rt_iter_next(it, &item)) return m_opt_{opt}_none();\n    {elem_c} acc = item;\n    while (m_rt_iter_next(it, &item)) acc = fn(function.env, acc, item);\n    return m_opt_{opt}_some(acc);\n}}\n"));
+                Ok(format!("{helper}({recv}, {closure})"))
+            }
+            "any" | "all" | "find" => {
+                let closure = self.closure_arg(&args[0], span)?;
+                if name == "find" {
+                    let helper = self.add_helper(format!("static mopt_{opt} @H@(miter_{id} *it, MClosure function) {{\n    bool (*fn)(void *, {elem_c}) = (bool (*)(void *, {elem_c}))function.invoke;\n    {elem_c} item;\n    while (m_rt_iter_next(it, &item)) if (fn(function.env, item)) return m_opt_{opt}_some(item);\n    return m_opt_{opt}_none();\n}}\n"));
+                    Ok(format!("{helper}({recv}, {closure})"))
+                } else {
+                    let helper = self.add_helper(format!("static bool @H@(miter_{id} *it, MClosure function) {{\n    bool (*fn)(void *, {elem_c}) = (bool (*)(void *, {elem_c}))function.invoke;\n    {elem_c} item;\n    while (m_rt_iter_next(it, &item)) {{ bool ok = fn(function.env, item); if ({}) return ok; }}\n    return {};\n}}\n", if name == "any" { "ok" } else { "!ok" }, if name == "any" { "false" } else { "true" }));
+                    Ok(format!("{helper}({recv}, {closure})"))
+                }
+            }
+            "findIndex" => {
+                let closure = self.closure_arg(&args[0], span)?;
+                let opti = self.option_type(CType::Int);
+                let helper = self.add_helper(format!("static mopt_{opti} @H@(miter_{id} *it, MClosure function) {{\n    bool (*fn)(void *, {elem_c}) = (bool (*)(void *, {elem_c}))function.invoke;\n    int64_t index = 0; {elem_c} item;\n    while (m_rt_iter_next(it, &item)) {{ if (fn(function.env, item)) return m_opt_{opti}_some(index); index++; }}\n    return m_opt_{opti}_none();\n}}\n"));
+                Ok(format!("{helper}({recv}, {closure})"))
+            }
+            "each" | "forEach" => {
+                let closure = self.closure_arg(&args[0], span)?;
+                let helper = self.add_helper(format!("static void @H@(miter_{id} *it, MClosure function) {{\n    void (*fn)(void *, {elem_c}) = (void (*)(void *, {elem_c}))function.invoke;\n    {elem_c} item;\n    while (m_rt_iter_next(it, &item)) fn(function.env, item);\n}}\n"));
+                Ok(format!("{helper}({recv}, {closure})"))
+            }
+            "enumerate" => {
+                let idx = self
+                    .find_tuple_struct(&[CType::Int, elem])
+                    .ok_or_else(|| self.unsupported("the enumerate tuple type", span))?;
+                let tuple_c = self.structs[idx].c_name.clone();
+                let tuple_ty = CType::Struct(idx);
+                let out_id = self.intern_elem(tuple_ty);
+                let helper = self.add_helper(format!("static miter_{out_id} *@H@(miter_{id} *it) {{\n    miter_{out_id} *out = (miter_{out_id} *)m_rt_iter_new(sizeof({tuple_c}));\n    {elem_c} item; int64_t index = 0;\n    while (m_rt_iter_next(it, &item)) {{ {tuple_c} tuple; memset(&tuple, 0, sizeof(tuple)); tuple.f0 = index++; tuple.f1 = item; m_rt_iter_push(out, &tuple); }}\n    return out;\n}}\n"));
+                Ok(format!("{helper}({recv})"))
+            }
+            "zip" => {
+                let other_ty = match args.get(0) {
+                    Some(a) => self.expr(&a.value)?,
+                    None => return Err(self.unsupported("Iterator.zip without an iterator", span)),
+                };
+                let CType::Iterator(other_id) = self
+                    .expr_type_robust(&args[0].value)
+                    .or_else(|| self.ty(&args[0].value).ok())
+                    .ok_or_else(|| {
+                        self.unsupported("Iterator.zip needs an iterator argument", span)
+                    })?
+                else {
+                    return Err(self.unsupported("Iterator.zip needs an iterator argument", span));
+                };
+                let other_elem = self.elem_types.borrow()[other_id];
+                let other_c = self.c_type_name(other_elem);
+                let idx = self
+                    .find_tuple_struct(&[elem, other_elem])
+                    .ok_or_else(|| self.unsupported("the zip tuple type", span))?;
+                let tuple_c = self.structs[idx].c_name.clone();
+                let tuple_ty = CType::Struct(idx);
+                let out_id = self.intern_elem(tuple_ty);
+                let helper = self.add_helper(format!("static miter_{out_id} *@H@(miter_{id} *a, miter_{other_id} *b) {{\n    miter_{out_id} *out = (miter_{out_id} *)m_rt_iter_new(sizeof({tuple_c}));\n    {elem_c} left; {other_c} right;\n    while (m_rt_iter_next(a, &left) && m_rt_iter_next(b, &right)) {{ {tuple_c} tuple; memset(&tuple, 0, sizeof(tuple)); tuple.f0 = left; tuple.f1 = right; m_rt_iter_push(out, &tuple); }}\n    return out;\n}}\n"));
+                Ok(format!("{helper}({recv}, {other_ty})"))
+            }
+            "chain" => {
+                let other_ty = match args.get(0) {
+                    Some(a) => self.expr(&a.value)?,
+                    None => {
+                        return Err(self.unsupported("Iterator.chain without an iterator", span))
+                    }
+                };
+                let CType::Iterator(other_id) = self
+                    .expr_type_robust(&args[0].value)
+                    .or_else(|| self.ty(&args[0].value).ok())
+                    .ok_or_else(|| {
+                        self.unsupported("Iterator.chain needs an iterator argument", span)
+                    })?
+                else {
+                    return Err(self.unsupported("Iterator.chain needs an iterator argument", span));
+                };
+                let helper = self.add_helper(format!("static miter_{id} *@H@(miter_{id} *a, miter_{other_id} *b) {{\n    miter_{id} *out = (miter_{id} *)m_rt_iter_new(sizeof({elem_c}));\n    {elem_c} item;\n    while (m_rt_iter_next(a, &item)) m_rt_iter_push(out, &item);\n    while (m_rt_iter_next(b, &item)) m_rt_iter_push(out, &item);\n    return out;\n}}\n"));
+                Ok(format!("{helper}({recv}, {other_ty})"))
+            }
+            "flatMap" => {
+                let CType::Function(fid) = self.ty(&args[0].value)? else {
+                    return Err(self.unsupported("this iterator flatMap callback", span));
+                };
+                let ret = self.fn_type(fid).ret;
+                let (inner_elem, list_c, list_prefix) =
+                    if let Some((inner, pre, cn, _)) = self.list_info(ret) {
+                        (inner, cn, pre)
+                    } else {
+                        (elem, String::new(), String::new())
+                    };
+                let inner_id = self.intern_elem(inner_elem);
+                let closure = self.closure_arg(&args[0], span)?;
+                let helper = self.add_helper(format!("static miter_{inner_id} *@H@(miter_{id} *it, MClosure function) {{\n    {list_c} (*fn)(void *, {elem_c}) = ({list_c} (*)(void *, {elem_c}))function.invoke;\n    miter_{inner_id} *out = (miter_{inner_id} *)m_rt_iter_new(sizeof({}));\n    {elem_c} item;\n    while (m_rt_iter_next(it, &item)) {{ {list_c} part = fn(function.env, item); for (size_t i = 0; i < part.len; i++) m_rt_iter_push(out, &part.items[i]); }}\n    return out;\n}}\n", self.c_type_name(inner_elem)));
+                Ok(format!("{helper}({recv}, {closure})"))
+            }
+            _ => Err(self.unsupported(&format!("the Iterator method `{name}`"), span)),
+        }
+    }
+
+    fn capability_method_call(
+        &mut self,
+        kind: CapKind,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> Cg<String> {
+        let text_arg = |this: &mut Self, index: usize| -> Cg<String> {
+            match args.get(index) {
+                Some(arg) => this.coerce_expr(&arg.value, CType::Text),
+                None => Err(this.unsupported(
+                    &format!("capability method `{name}` argument {index}"),
+                    span,
+                )),
+            }
+        };
+        let int_arg = |this: &mut Self, index: usize| -> Cg<String> {
+            match args.get(index) {
+                Some(arg) => this.coerce_expr(&arg.value, CType::Int),
+                None => Err(this.unsupported(
+                    &format!("capability method `{name}` argument {index}"),
+                    span,
+                )),
+            }
+        };
+        let io = self.io_error_ty().unwrap();
+        let io_from = "m_rt_gen_io_error(error)".to_string();
+        match kind {
+            CapKind::Args => match name {
+                "len" => Ok("m_rt_args_len()".into()),
+                "all" => Ok("m_rt_args_all()".into()),
+                "isEmpty" => Ok("m_rt_args_is_empty()".into()),
+                "contains" => {
+                    let needle = text_arg(self, 0)?;
+                    Ok(format!("m_rt_args_contains({needle})"))
+                }
+                "get" | "first" | "elementsFirst" => {
+                    let opt = self.option_type(CType::Text);
+                    let source = format!(
+                        "static mopt_{opt} @H@(int64_t index) {{\n    MStr *out = NULL;\n    if (m_rt_args_get(index, &out)) return m_opt_{opt}_some(out);\n    return m_opt_{opt}_none();\n}}\n"
+                    );
+                    let helper = self.add_helper(source);
+                    if name == "get" {
+                        let index = int_arg(self, 0)?;
+                        Ok(format!("{helper}({index})"))
+                    } else {
+                        Ok(format!("{helper}(0)"))
+                    }
+                }
+                _ => Err(self.unsupported(&format!("the Args method `{name}`"), span)),
+            },
+            CapKind::Assets => match name {
+                "entries" => Ok("m_rt_assets_entries()".into()),
+                "exists" => {
+                    let path = text_arg(self, 0)?;
+                    Ok(format!("m_rt_assets_exists({path})"))
+                }
+                "readText" => {
+                    let path = text_arg(self, 0)?;
+                    let id = self.result_type(CType::Text, io);
+                    let helper = self.add_res_helper(
+                        id,
+                        "MStr *path",
+                        &format!("    MRtIoError error = {{0}}; MStr *out = NULL;\n    if (m_rt_assets_read_text(path, &out, &error)) return m_res_{id}_ok(out);\n    return m_res_{id}_err({io_from});"),
+                    );
+                    Ok(format!("{helper}({path})"))
+                }
+                "readBytes" => {
+                    let path = text_arg(self, 0)?;
+                    let id = self.result_type(CType::IntList, io);
+                    let helper = self.add_res_helper(
+                        id,
+                        "MStr *path",
+                        &format!("    MRtIoError error = {{0}}; MIntList out = {{0}};\n    if (m_rt_assets_read_bytes(path, &out, &error)) return m_res_{id}_ok(out);\n    return m_res_{id}_err({io_from});"),
+                    );
+                    Ok(format!("{helper}({path})"))
+                }
+                _ => Err(self.unsupported(&format!("the Assets method `{name}`"), span)),
+            },
+            CapKind::Env => match name {
+                "get" => {
+                    let key = text_arg(self, 0)?;
+                    let opt = self.option_type(CType::Text);
+                    let helper = self.add_helper(format!(
+                        "static mopt_{opt} @H@(MStr *name) {{\n    MStr *out = NULL;\n    if (m_rt_env_get(name, &out)) return m_opt_{opt}_some(out);\n    return m_opt_{opt}_none();\n}}\n"
+                    ));
+                    Ok(format!("{helper}({key})"))
+                }
+                "getOrElse" => {
+                    let key = text_arg(self, 0)?;
+                    let fallback = text_arg(self, 1)?;
+                    let helper = self.add_helper(
+                        "static MStr *@H@(MStr *name, MStr *fallback) {\n    MStr *out = NULL;\n    if (m_rt_env_get(name, &out)) return out;\n    return fallback;\n}\n".into(),
+                    );
+                    Ok(format!("{helper}({key}, {fallback})"))
+                }
+                "contains" => {
+                    let key = text_arg(self, 0)?;
+                    Ok(format!("m_rt_env_contains({key})"))
+                }
+                "entries" => {
+                    if let Some(list_ty) =
+                        self.method_result_type(CType::Capability(CapKind::Env), "entries", args)
+                    {
+                        if let Some((elem_ty, prefix, list_c, _)) = self.list_info(list_ty) {
+                            let elem_c = self.c_type_name(elem_ty);
+                            let helper = self.add_helper(format!(
+                                "static {list_c} @H@(void) {{\n    m_rt_env_refresh();\n    {list_c} list = {prefix}_empty();\n    size_t count = m_rt_env_count();\n    for (size_t i = 0; i < count; i++) {{\n        {elem_c} entry; memset(&entry, 0, sizeof(entry));\n        entry.f0 = m_rt_env_key_at(i);\n        entry.f1 = m_rt_env_value_at(i);\n        {prefix}_push(&list, entry);\n    }}\n    return list;\n}}\n"
+                            ));
+                            return Ok(format!("{helper}()"));
+                        }
+                    }
+                    Err(self.unsupported("Env.entries without a Text tuple type", span))
+                }
+                _ => Err(self.unsupported(&format!("the Env method `{name}`"), span)),
+            },
+            CapKind::System => match name {
+                "osName" => Ok("m_rt_sys_os_name()".into()),
+                "arch" => Ok("m_rt_sys_arch()".into()),
+                "family" => Ok("m_rt_sys_family()".into()),
+                "pathSeparator" => Ok("m_rt_sys_path_separator()".into()),
+                "lineSeparator" => Ok("m_rt_sys_line_separator()".into()),
+                "tempDir" => Ok("m_rt_sys_temp_dir()".into()),
+                "cpuCount" => Ok("m_rt_sys_cpu_count()".into()),
+                "processId" => Ok("m_rt_sys_process_id()".into()),
+                "executablePath" => {
+                    let opt = self.option_type(CType::Text);
+                    let helper = self.add_helper(format!(
+                        "static mopt_{opt} @H@(void) {{\n    MStr *out = NULL;\n    if (m_rt_sys_executable_path(&out)) return m_opt_{opt}_some(out);\n    return m_opt_{opt}_none();\n}}\n"
+                    ));
+                    Ok(format!("{helper}()"))
+                }
+                "currentDir" => {
+                    let id = self.result_type(CType::Text, io);
+                    let helper = self.add_res_helper(
+                        id,
+                        "void",
+                        &format!("    MRtIoError error = {{0}}; MStr *out = NULL;\n    if (m_rt_sys_current_dir(&out, &error)) return m_res_{id}_ok(out);\n    return m_res_{id}_err({io_from});"),
+                    );
+                    Ok(format!("{helper}()"))
+                }
+                _ => Err(self.unsupported(&format!("the System method `{name}`"), span)),
+            },
+            CapKind::Clock => match name {
+                "nowMillis" => Ok("m_rt_clock_now_millis()".into()),
+                "monotonicMillis" => Ok("m_rt_clock_monotonic_millis()".into()),
+                "nowSeconds" => Ok("(m_rt_clock_now_millis() / 1000)".into()),
+                "sleep" => {
+                    let millis = int_arg(self, 0)?;
+                    Ok(format!("m_rt_clock_sleep({millis})"))
+                }
+                _ => Err(self.unsupported(&format!("the Clock method `{name}`"), span)),
+            },
+            CapKind::Stdin => match name {
+                "readLine" => {
+                    let opt = self.option_type(CType::Text);
+                    let helper = self.add_helper(format!(
+                        "static mopt_{opt} @H@(void) {{\n    bool present = false;\n    MStr *line = m_rt_io_read_line(&present);\n    if (present) return m_opt_{opt}_some(line);\n    return m_opt_{opt}_none();\n}}\n"
+                    ));
+                    Ok(format!("{helper}()"))
+                }
+                "readAll" => Ok("m_rt_io_read_all()".into()),
+                "readText" => {
+                    let id = self.result_type(CType::Text, io);
+                    let helper = self.add_res_helper(
+                        id,
+                        "void",
+                        &format!("    MStr *text = m_rt_io_read_all();\n    if (m_rt_utf8_valid(text->data, text->len)) return m_res_{id}_ok(text);\n    MRtIoError error = {{0}};\n    m_rt_io_set_other(&error, \"stream did not contain valid UTF-8\");\n    return m_res_{id}_err({io_from});"),
+                    );
+                    Ok(format!("{helper}()"))
+                }
+                _ => Err(self.unsupported(&format!("the Stdin method `{name}`"), span)),
+            },
+            CapKind::Stdout | CapKind::Stderr => {
+                let is_err = kind == CapKind::Stderr;
+                match name {
+                    "write" => {
+                        let text = text_arg(self, 0)?;
+                        let func = if is_err {
+                            "m_rt_stderr_write"
+                        } else {
+                            "m_rt_stdout_write"
+                        };
+                        Ok(format!("{func}({text})"))
+                    }
+                    "writeLine" => {
+                        let text = text_arg(self, 0)?;
+                        let func = if is_err {
+                            "m_rt_stderr_writeln"
+                        } else {
+                            "m_rt_stdout_writeln"
+                        };
+                        Ok(format!("{func}({text})"))
+                    }
+                    "flush" => Ok("m_rt_stdout_flush()".into()),
+                    _ => {
+                        Err(self.unsupported(&format!("the standard stream method `{name}`"), span))
+                    }
+                }
+            }
+            CapKind::Fs => self.fs_method_call(name, args, span),
+        }
+    }
+
+    fn fs_method_call(&mut self, name: &str, args: &[Arg], span: Span) -> Cg<String> {
+        let text_arg = |this: &mut Self, index: usize| -> Cg<String> {
+            match args.get(index) {
+                Some(arg) => this.coerce_expr(&arg.value, CType::Text),
+                None => Err(this.unsupported(&format!("Fs.{name} argument {index}"), span)),
+            }
+        };
+        let int_arg = |this: &mut Self, index: usize| -> Cg<String> {
+            match args.get(index) {
+                Some(arg) => this.coerce_expr(&arg.value, CType::Int),
+                None => Err(this.unsupported(&format!("Fs.{name} argument {index}"), span)),
+            }
+        };
+        let io = self.io_error_ty().unwrap();
+        let io_from = "m_rt_gen_io_error(error)";
+        match name {
+            "readText" => {
+                let path = text_arg(self, 0)?;
+                let id = self.result_type(CType::Text, io);
+                let helper = self.add_res_helper(id, "MStr *path", &format!("    MRtIoError error = {{0}}; MStr *out = NULL;\n    if (m_rt_fs_read_text(path, &out, &error)) return m_res_{id}_ok(out);\n    return m_res_{id}_err({io_from});"));
+                Ok(format!("{helper}({path})"))
+            }
+            "readBytes" => {
+                let path = text_arg(self, 0)?;
+                let id = self.result_type(CType::IntList, io);
+                let helper = self.add_res_helper(id, "MStr *path", &format!("    MRtIoError error = {{0}}; MIntList out = {{0}};\n    if (m_rt_fs_read_bytes(path, &out, &error)) return m_res_{id}_ok(out);\n    return m_res_{id}_err({io_from});"));
+                Ok(format!("{helper}({path})"))
+            }
+            "writeText" | "appendText" => {
+                let path = text_arg(self, 0)?;
+                let contents = text_arg(self, 1)?;
+                let id = self.result_type(CType::Unit, io);
+                let func = if name == "writeText" {
+                    "m_rt_fs_write_text"
+                } else {
+                    "m_rt_fs_append_text"
+                };
+                let helper = self.add_res_helper(id, "MStr *path, MStr *contents", &format!("    MRtIoError error = {{0}};\n    if ({func}(path, contents, &error)) return m_res_{id}_ok(0);\n    return m_res_{id}_err({io_from});"));
+                Ok(format!("{helper}({path}, {contents})"))
+            }
+            "writeBytes" => {
+                let path = text_arg(self, 0)?;
+                let bytes = match args.get(1) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::IntList)?,
+                    None => return Err(self.unsupported("Fs.writeBytes argument 1", span)),
+                };
+                let id = self.result_type(CType::Unit, io);
+                let helper = self.add_res_helper(id, "MStr *path, MIntList bytes", &format!("    MRtIoError error = {{0}};\n    if (m_rt_fs_write_bytes(path, bytes, &error)) return m_res_{id}_ok(0);\n    return m_res_{id}_err({io_from});"));
+                Ok(format!("{helper}({path}, {bytes})"))
+            }
+            "exists" | "isFile" | "isDir" | "isSymlink" | "isReadOnly" => {
+                let path = text_arg(self, 0)?;
+                let func = match name {
+                    "exists" => "m_rt_fs_exists",
+                    "isFile" => "m_rt_fs_is_file",
+                    "isDir" => "m_rt_fs_is_dir",
+                    "isSymlink" => "m_rt_fs_is_symlink",
+                    _ => "m_rt_fs_is_read_only",
+                };
+                Ok(format!("{func}({path})"))
+            }
+            "createDir" | "createDirAll" | "removeFile" | "removeDir" | "removeDirAll"
+            | "rename" => {
+                let path = text_arg(self, 0)?;
+                if name == "rename" {
+                    let to = text_arg(self, 1)?;
+                    let id = self.result_type(CType::Unit, io);
+                    let helper = self.add_res_helper(id, "MStr *from, MStr *to", &format!("    MRtIoError error = {{0}};\n    if (m_rt_fs_rename(from, to, &error)) return m_res_{id}_ok(0);\n    return m_res_{id}_err({io_from});"));
+                    return Ok(format!("{helper}({path}, {to})"));
+                }
+                let (func, arg_ty) = match name {
+                    "createDir" => ("m_rt_fs_create_dir", "MStr *path"),
+                    "createDirAll" => ("m_rt_fs_create_dir_all", "MStr *path"),
+                    "removeFile" => ("m_rt_fs_remove_file", "MStr *path"),
+                    "removeDir" => ("m_rt_fs_remove_dir", "MStr *path"),
+                    _ => ("m_rt_fs_remove_dir_all", "MStr *path"),
+                };
+                let id = self.result_type(CType::Unit, io);
+                let helper = self.add_res_helper(id, arg_ty, &format!("    MRtIoError error = {{0}};\n    if ({func}(path, &error)) return m_res_{id}_ok(0);\n    return m_res_{id}_err({io_from});"));
+                Ok(format!("{helper}({path})"))
+            }
+            "copy" | "symlink" => {
+                let from = text_arg(self, 0)?;
+                let to = text_arg(self, 1)?;
+                let id = self.result_type(CType::Unit, io);
+                let func = if name == "copy" {
+                    "m_rt_fs_copy"
+                } else {
+                    "m_rt_fs_symlink"
+                };
+                let helper = self.add_res_helper(id, "MStr *from, MStr *to", &format!("    MRtIoError error = {{0}};\n    if ({func}(from, to, &error)) return m_res_{id}_ok(0);\n    return m_res_{id}_err({io_from});"));
+                Ok(format!("{helper}({from}, {to})"))
+            }
+            "setReadOnly" => {
+                let path = text_arg(self, 0)?;
+                let read_only = match args.get(1) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Bool)?,
+                    None => return Err(self.unsupported("Fs.setReadOnly argument 1", span)),
+                };
+                let id = self.result_type(CType::Unit, io);
+                let helper = self.add_res_helper(id, "MStr *path, bool read_only", &format!("    MRtIoError error = {{0}};\n    if (m_rt_fs_set_read_only(path, read_only, &error)) return m_res_{id}_ok(0);\n    return m_res_{id}_err({io_from});"));
+                Ok(format!("{helper}({path}, {read_only})"))
+            }
+            "listDir" | "walk" => {
+                let path = text_arg(self, 0)?;
+                let id = self.result_type(CType::TextList, io);
+                let func = if name == "listDir" {
+                    "m_rt_fs_list_dir"
+                } else {
+                    "m_rt_fs_walk"
+                };
+                let helper = self.add_res_helper(id, "MStr *path", &format!("    MRtIoError error = {{0}}; MStrList out = m_text_list(0, NULL);\n    if ({func}(path, &out, &error)) return m_res_{id}_ok(out);\n    return m_res_{id}_err({io_from});"));
+                Ok(format!("{helper}({path})"))
+            }
+            "size" | "modifiedMillis" => {
+                let path = text_arg(self, 0)?;
+                let id = self.result_type(CType::Int, io);
+                let func = if name == "size" {
+                    "m_rt_fs_size"
+                } else {
+                    "m_rt_fs_modified_millis"
+                };
+                let helper = self.add_res_helper(id, "MStr *path", &format!("    MRtIoError error = {{0}}; int64_t out = 0;\n    if ({func}(path, &out, &error)) return m_res_{id}_ok(out);\n    return m_res_{id}_err({io_from});"));
+                Ok(format!("{helper}({path})"))
+            }
+            "openRead" | "openWrite" | "openAppend" => {
+                let path = text_arg(self, 0)?;
+                let id = self.result_type(CType::File, io);
+                let func = match name {
+                    "openRead" => "m_rt_file_open_read",
+                    "openWrite" => "m_rt_file_open_write",
+                    _ => "m_rt_file_open_append",
+                };
+                let helper = self.add_res_helper(id, "MStr *path", &format!("    MRtIoError error = {{0}}; MRFile *file = NULL;\n    if ({func}(path, &file, &error)) return m_res_{id}_ok(file);\n    return m_res_{id}_err({io_from});"));
+                Ok(format!("{helper}({path})"))
+            }
+            _ => Err(self.unsupported(&format!("the Fs method `{name}`"), span)),
+        }
+    }
+
+    fn file_method_call(
+        &mut self,
+        receiver: &Expr,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> Cg<String> {
+        let file = self.expr(receiver)?;
+        let io = self.io_error_ty().unwrap();
+        let io_from = "m_rt_gen_io_error(error)";
+        match name {
+            "isClosed" => Ok(format!("m_rt_file_is_closed({file})")),
+            "readLine" => {
+                let opt = self.option_type(CType::Text);
+                let id = self.result_type(CType::Option(opt), io);
+                let helper = self.add_res_helper(id, "MRFile *file", &format!("    MRtIoError error = {{0}}; MStr *line = NULL;\n    int status = m_rt_file_read_line(file, &line, &error);\n    if (status < 0) return m_res_{id}_err({io_from});\n    if (status == 0) return m_res_{id}_ok(m_opt_{opt}_none());\n    return m_res_{id}_ok(m_opt_{opt}_some(line));"));
+                Ok(format!("{helper}({file})"))
+            }
+            "readAll" => {
+                let id = self.result_type(CType::Text, io);
+                let helper = self.add_res_helper(id, "MRFile *file", &format!("    MRtIoError error = {{0}}; MStr *out = NULL;\n    if (m_rt_file_read_all(file, &out, &error)) return m_res_{id}_ok(out);\n    return m_res_{id}_err({io_from});"));
+                Ok(format!("{helper}({file})"))
+            }
+            "readBytes" => {
+                let max = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Int)?,
+                    None => return Err(self.unsupported("File.readBytes without a count", span)),
+                };
+                let id = self.result_type(CType::IntList, io);
+                let helper = self.add_res_helper(id, "MRFile *file, int64_t max", &format!("    MRtIoError error = {{0}}; MIntList out = {{0}};\n    if (m_rt_file_read_bytes(file, max, &out, &error)) return m_res_{id}_ok(out);\n    return m_res_{id}_err({io_from});"));
+                Ok(format!("{helper}({file}, {max})"))
+            }
+            "write" | "writeLine" => {
+                let text = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Text)?,
+                    None => return Err(self.unsupported("File.write without text", span)),
+                };
+                let id = self.result_type(CType::Unit, io);
+                let func = if name == "write" {
+                    "m_rt_file_write"
+                } else {
+                    "m_rt_file_write_line"
+                };
+                let helper = self.add_res_helper(id, "MRFile *file, MStr *text", &format!("    MRtIoError error = {{0}};\n    if ({func}(file, text, &error)) return m_res_{id}_ok(0);\n    return m_res_{id}_err({io_from});"));
+                Ok(format!("{helper}({file}, {text})"))
+            }
+            "writeBytes" => {
+                let bytes = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::IntList)?,
+                    None => return Err(self.unsupported("File.writeBytes without bytes", span)),
+                };
+                let id = self.result_type(CType::Unit, io);
+                let helper = self.add_res_helper(id, "MRFile *file, MIntList bytes", &format!("    MRtIoError error = {{0}};\n    if (m_rt_file_write_bytes(file, bytes, &error)) return m_res_{id}_ok(0);\n    return m_res_{id}_err({io_from});"));
+                Ok(format!("{helper}({file}, {bytes})"))
+            }
+            "flush" | "close" => {
+                let id = self.result_type(CType::Unit, io);
+                let func = if name == "flush" {
+                    "m_rt_file_flush"
+                } else {
+                    "m_rt_file_close"
+                };
+                let helper = self.add_res_helper(id, "MRFile *file", &format!("    MRtIoError error = {{0}};\n    if ({func}(file, &error)) return m_res_{id}_ok(0);\n    return m_res_{id}_err({io_from});"));
+                Ok(format!("{helper}({file})"))
+            }
+            _ => Err(self.unsupported(&format!("the File method `{name}`"), span)),
+        }
+    }
+
+    fn map_method_call(
+        &mut self,
+        receiver: &Expr,
+        id: usize,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> Cg<String> {
+        let (key_ty, value_ty) = self.map_types.borrow()[id];
+        let map = self.expr(receiver)?;
+        match name {
+            "len" | "count" => Ok(format!("m_rt_map_len({map})")),
+            "isEmpty" => Ok(format!("(m_rt_map_len({map}) == 0)")),
+            "clear" => Ok(format!("(m_rt_map_clear({map}), 0)")),
+            "insert" => {
+                let key = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, key_ty)?,
+                    None => return Err(self.unsupported("Map.insert without a key", span)),
+                };
+                let value = match args.get(1) {
+                    Some(arg) => self.coerce_expr(&arg.value, value_ty)?,
+                    None => return Err(self.unsupported("Map.insert without a value", span)),
+                };
+                let setter = self.map_set_helper(id)?;
+                Ok(format!("({setter}({map}, {key}, {value}), 0)"))
+            }
+            "get" => {
+                let key = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, key_ty)?,
+                    None => return Err(self.unsupported("Map.get without a key", span)),
+                };
+                let lookup = self.map_lookup_helper(id)?;
+                Ok(format!("{lookup}({map}, {key})"))
+            }
+            "getOrElse" => {
+                let key = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, key_ty)?,
+                    None => return Err(self.unsupported("Map.getOrElse without a key", span)),
+                };
+                let fallback = match args.get(1) {
+                    Some(arg) => self.coerce_expr(&arg.value, value_ty)?,
+                    None => return Err(self.unsupported("Map.getOrElse without a default", span)),
+                };
+                let lookup = self.map_lookup_helper(id)?;
+                let opt = self.option_type(value_ty);
+                Ok(format!(
+                    "m_opt_{opt}_or({lookup}({map}, {key}), {fallback})"
+                ))
+            }
+            "contains" | "containsKey" => {
+                let key = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, key_ty)?,
+                    None => return Err(self.unsupported("Map.containsKey without a key", span)),
+                };
+                let key_c = self.c_type_name(key_ty);
+                let helper = self.add_helper(format!("static bool @H@(const mmap_{id} *map, {key_c} key) {{\n    return m_rt_map_find(map, &key) != SIZE_MAX;\n}}\n"));
+                Ok(format!("{helper}({map}, {key})"))
+            }
+            "containsValue" => {
+                let wanted = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, value_ty)?,
+                    None => return Err(self.unsupported("Map.containsValue without a value", span)),
+                };
+                let value_c = self.c_type_name(value_ty);
+                let eq = self.eq_helper(value_ty)?;
+                let helper = self.add_helper(format!("static bool @H@(const mmap_{id} *map, {value_c} wanted) {{\n    for (size_t i = 0; i < map->len; i++) {{\n        const void *candidate = m_rt_map_value_at(map, i);\n        if ({eq}(candidate, &wanted)) return true;\n    }}\n    return false;\n}}\n"));
+                Ok(format!("{helper}({map}, {wanted})"))
+            }
+            "remove" => {
+                let key = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, key_ty)?,
+                    None => return Err(self.unsupported("Map.remove without a key", span)),
+                };
+                let key_c = self.c_type_name(key_ty);
+                let value_c = self.c_type_name(value_ty);
+                let opt = self.option_type(value_ty);
+                let helper = self.add_helper(format!("static mopt_{opt} @H@(mmap_{id} *map, {key_c} key) {{\n    {value_c} out; memset(&out, 0, sizeof(out));\n    if (!m_rt_map_get(map, &key, &out)) return m_opt_{opt}_none();\n    m_rt_map_remove(map, &key);\n    return m_opt_{opt}_some(out);\n}}\n"));
+                Ok(format!("{helper}({map}, {key})"))
+            }
+            "keys" | "values" => {
+                let elem = if name == "keys" { key_ty } else { value_ty };
+                let list_ty = self.intern_list(elem);
+                let (_, prefix, list_c, _) = self.list_info(list_ty).unwrap();
+                let elem_c = self.c_type_name(elem);
+                let accessor = if name == "keys" {
+                    "m_rt_map_key_at"
+                } else {
+                    "m_rt_map_value_at"
+                };
+                let helper = self.add_helper(format!("static {list_c} @H@(const mmap_{id} *map) {{\n    {list_c} list = {prefix}_empty();\n    for (size_t i = 0; i < map->len; i++) {{\n        const void *at = {accessor}(map, i);\n        {elem_c} item = *({elem_c} const *)at;\n        {prefix}_push(&list, item);\n    }}\n    return list;\n}}\n"));
+                Ok(format!("{helper}({map})"))
+            }
+            "mapValues" => {
+                let CType::Function(fid) = self.ty(&args[0].value)? else {
+                    return Err(self.unsupported("this Map.mapValues callback", span));
+                };
+                let ret = self.fn_type(fid).ret;
+                let out_id = self.intern_map(key_ty, ret);
+                let out_c = self.c_type_name(ret);
+                let key_c = self.c_type_name(key_ty);
+                let value_c = self.c_type_name(value_ty);
+                let hash = self.hash_helper(key_ty)?;
+                let eq = self.eq_helper(key_ty)?;
+                let closure = self.closure_arg(&args[0], span)?;
+                let out_ctor = format!(
+                    "(mmap_{out_id} *)m_rt_map_new(sizeof({key_c}), sizeof({out_c}), {hash}, {eq})"
+                );
+                let helper = self.add_helper(format!("static mmap_{out_id} *@H@(const mmap_{id} *map, MClosure function) {{\n    {out_c} (*fn)(void *, {value_c}) = ({out_c} (*)(void *, {value_c}))function.invoke;\n    mmap_{out_id} *out = {out_ctor};\n    for (size_t i = 0; i < map->len; i++) {{\n        {key_c} k = *({key_c} const *)m_rt_map_key_at(map, i);\n        {value_c} v = *({value_c} const *)m_rt_map_value_at(map, i);\n        {out_c} mapped = fn(function.env, v);\n        m_rt_map_set(out, &k, &mapped);\n    }}\n    return out;\n}}\n"));
+                Ok(format!("{helper}({map}, {closure})"))
+            }
+            "merge" => {
+                let other = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Map(id))?,
+                    None => return Err(self.unsupported("Map.merge without a map", span)),
+                };
+                let ctor = self.map_ctor_helper(id)?;
+                let key_c = self.c_type_name(key_ty);
+                let value_c = self.c_type_name(value_ty);
+                let temp = self.bind("map_merge", CType::Map(id));
+                self.line(&format!("mmap_{id} *{temp} = {ctor}();"));
+                for source in [map.as_str(), other.as_str()] {
+                    self.line(&format!("for (size_t i = 0; i < (size_t)m_rt_map_len({source}); i++) {{ {key_c} k = *({key_c} const *)m_rt_map_key_at({source}, i); {value_c} v = *({value_c} const *)m_rt_map_value_at({source}, i); m_rt_map_set({temp}, &k, &v); }}"));
+                }
+                Ok(temp)
+            }
+            _ => Err(self.unsupported(&format!("the Map method `{name}`"), span)),
+        }
+    }
+
+    fn range_method_call(
+        &mut self,
+        receiver: &Expr,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> Cg<String> {
+        let range = self.expr(receiver)?;
+        match name {
+            "start" => Ok(format!("(({range}).start)")),
+            "end" => Ok(format!("(({range}).end)")),
+            "isInclusive" => Ok(format!("(({range}).inclusive)")),
+            "len" => Ok(format!("(m_rt_range_len({range}))")),
+            "contains" => {
+                let value = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Int)?,
+                    None => return Err(self.unsupported("Range.contains without a value", span)),
+                };
+                Ok(format!("m_rt_range_contains({range}, {value})"))
+            }
+            "clone" => Ok(range),
+            "toText" => Ok(format!("m_rt_range_to_text({range})")),
+            _ => Err(self.unsupported(&format!("the Range method `{name}`"), span)),
+        }
+    }
+
+    fn generic_call(
+        &mut self,
+        path: &[String],
+        type_args: &[TypeExpr],
+        args: &[Arg],
+        expr: &Expr,
+    ) -> Cg<String> {
+        if path.len() == 1 {
+            if let Some((decl, module)) = self.generic_functions.get(&path[0]).cloned() {
+                return self.call_generic_function(&decl, module, type_args, args, expr.span);
+            }
+            if self.generic_structs.contains_key(&path[0]) {
+                return self.call_generic_struct_constructor(&path[0], type_args, args, expr);
+            }
+        }
+        if path.len() == 2 && path[0] == "Json" && path[1] == "decode" {
+            if type_args.len() != 1 || args.len() != 1 {
+                return Err(self.unsupported("`Json.decode` argument count", expr.span));
+            }
+            let ty = self.resolve_type(&type_args[0])?;
+            let source = self.coerce_expr(&args[0].value, CType::Text)?;
+            let Some(json_enum) = self.main_enums.get("JsonError").copied() else {
+                return Err(self.unsupported("the `JsonError` type", expr.span));
+            };
+            let decoder = self.json_decode_helper(ty)?;
+            let c_ty = self.c_type_name(ty);
+            let id = self.result_type(ty, self.enum_ctype(json_enum));
+            let helper = self.add_res_helper(id, "MStr *text", &format!("    bool ok = false;\n    MJson *json = m_rt_json_parse(text, &ok);\n    if (!ok) {{ const char *message = m_rt_json_last_error(); return m_res_{id}_err(m_rt_gen_json_error(m_text(message ? message : \"invalid JSON\"))); }}\n    {c_ty} value; memset(&value, 0, sizeof(value));\n    MStr *error = NULL;\n    if ({decoder}(json, &value, &error)) return m_res_{id}_ok(value);\n    return m_res_{id}_err(m_rt_gen_json_error(error ? error : m_text(\"JSON decode failed\")));"));
+            return Ok(format!("{helper}({source})"));
+        }
+        if path.len() == 3
+            && path[0] == "std"
+            && path[1] == "data"
+            && matches!(path[2].as_str(), "deserialize" | "fromJson")
+        {
+            let ty = match type_args.first() {
+                Some(ty) => self.resolve_type(ty)?,
+                None => {
+                    return Err(self
+                        .unsupported("`std.data.deserialize` without a type argument", expr.span))
+                }
+            };
+            let source = match args.get(0) {
+                Some(arg) => self.coerce_expr(&arg.value, CType::Text)?,
+                None => return Err(self.unsupported("`std.data.deserialize` argument", expr.span)),
+            };
+            let Some(json_enum) = self.main_enums.get("JsonError").copied() else {
+                return Err(self.unsupported("the `JsonError` type", expr.span));
+            };
+            let decoder = self.json_decode_helper(ty)?;
+            let c_ty = self.c_type_name(ty);
+            let id = self.result_type(ty, self.enum_ctype(json_enum));
+            let helper = self.add_res_helper(id, "MStr *text", &format!("    bool ok = false;\n    MJson *json = m_rt_json_parse(text, &ok);\n    if (!ok) {{ const char *message = m_rt_json_last_error(); return m_res_{id}_err(m_rt_gen_json_error(m_text(message ? message : \"invalid JSON\"))); }}\n    {c_ty} value; memset(&value, 0, sizeof(value));\n    MStr *error = NULL;\n    if ({decoder}(json, &value, &error)) return m_res_{id}_ok(value);\n    return m_res_{id}_err(m_rt_gen_json_error(error ? error : m_text(\"JSON decode failed\")));"));
+            return Ok(format!("{helper}({source})"));
+        }
+        if path.len() == 3
+            && path[0] == "std"
+            && path[1] == "concurrent"
+            && matches!(path[2].as_str(), "channel" | "mutex")
+        {
+            let inner = match type_args.first() {
+                Some(ty) => self.resolve_type(ty)?,
+                None => CType::Int,
+            };
+            if path[2] == "channel" {
+                return Ok("m_rt_ext_channel_i64_new()".into());
+            }
+            let initial = match args.get(0) {
+                Some(arg) => self.coerce_expr(&arg.value, CType::Int)?,
+                None => "0".to_string(),
+            };
+            let _ = inner;
+            return Ok(format!("m_rt_ext_mutex_i64_new({initial})"));
+        }
+        if path.len() == 3 && path[0] == "std" {
+            if let Some(code) = self.call_std_ext(&path[1], &path[2], args, expr.span)? {
+                return Ok(code);
+            }
+        }
+        if path.len() == 2
+            && (path[1] == "new" || path[1] == "of")
+            && matches!(
+                path[0].as_str(),
+                "List" | "Set" | "Queue" | "Stack" | "Deque" | "Iterator" | "Map"
+            )
+        {
+            if path[0] == "Map" {
+                let ty = match type_args.len() {
+                    2 => CType::Map(self.intern_map(
+                        self.resolve_type(&type_args[0])?,
+                        self.resolve_type(&type_args[1])?,
+                    )),
+                    _ => self.ty(expr)?,
+                };
+                if let CType::Map(id) = ty {
+                    let ctor = self.map_ctor_helper(id)?;
+                    return Ok(format!("{ctor}()"));
+                }
+            }
+            let elem = match type_args.first() {
+                Some(arg) => self.resolve_type(arg)?,
+                None => CType::Int,
+            };
+            if path[0] == "List" {
+                let list_ty = self.intern_list(elem);
+                let Some((element, prefix, _, _)) = self.list_info(list_ty) else {
+                    return Err(self.unsupported("this `List` constructor", expr.span));
+                };
+                if path[1] == "new" {
+                    return Ok(format!("{prefix}_empty()"));
+                }
+                let temp = self.bind("list", list_ty);
+                self.line(&format!(
+                    "{} {temp} = {prefix}_empty();",
+                    self.c_type_name(list_ty)
+                ));
+                for arg in args {
+                    let value = self.coerce_expr(&arg.value, element)?;
+                    self.line(&format!("{prefix}_push(&{temp}, {value});"));
+                }
+                return Ok(temp);
+            }
+            let elem_id = self.intern_elem(elem);
+            let ty = match path[0].as_str() {
+                "Set" => CType::Set(elem_id),
+                "Queue" => CType::Queue(elem_id),
+                "Stack" => CType::Stack(elem_id),
+                "Deque" => CType::Deque(elem_id),
+                _ => CType::Iterator(elem_id),
+            };
+            if !args.is_empty() {
+                return Err(
+                    self.unsupported("this collection constructor with arguments", expr.span)
+                );
+            }
+            let inner_c = self.c_type_name(elem);
+            let _ = self.c_type_name(ty);
+            let ctor = match ty {
+                CType::Set(_) => {
+                    let h = self.hash_helper(elem)?;
+                    let e = self.eq_helper(elem)?;
+                    format!("(mset_{elem_id} *)m_rt_set_new(sizeof({inner_c}), {h}, {e})")
+                }
+                CType::Queue(_) | CType::Stack(_) | CType::Deque(_) => {
+                    format!("(mdeque_{elem_id} *)m_rt_deque_new(sizeof({inner_c}))")
+                }
+                _ => format!("(miter_{elem_id} *)m_rt_iter_new(sizeof({inner_c}))"),
+            };
+            return Ok(ctor);
+        }
+        Err(self.unsupported("generic calls in the native backend", expr.span))
+    }
+
+    fn json_encode_helper(&mut self, ty: CType) -> Cg<String> {
+        let key = self.c_type_name(ty);
+        if let Some(helper) = self.json_encoders.get(&key) {
+            return Ok(helper.clone());
+        }
+        let c_ty = self.c_type_name(ty);
+        let body = match ty {
+            CType::Json => "    return value;".to_string(),
+            CType::Int => "    return m_rt_json_int(value);".to_string(),
+            CType::Float => "    return m_rt_json_float(value);".to_string(),
+            CType::Bool => "    return m_rt_json_bool(value);".to_string(),
+            CType::Text => "    return m_rt_json_text(value);".to_string(),
+            CType::Option(id) => {
+                let inner = self.option_types.borrow()[id];
+                let encoder = self.json_encode_helper(inner)?;
+                format!("    if (!value.present || !value.value) return NULL;\n    return {encoder}(*value.value);")
+            }
+            _ if self.list_info(ty).is_some() => {
+                let (element, _, list_c, _) = self.list_info(ty).unwrap();
+                let encoder = self.json_encode_helper(element)?;
+                format!("    MJson **items = NULL;\n    size_t count = 0;\n    if (value.len) items = (MJson **)malloc(value.len * sizeof(MJson *));\n    if (value.len && !items) {{ fputs(\"morrow: out of memory\\n\", stderr); exit(1); }}\n    for (size_t i = 0; i < value.len; i++) {{\n        MJson *encoded = {encoder}(value.items[i]);\n        if (!encoded) encoded = m_rt_json_null();\n        items[count++] = encoded;\n    }}\n    MJson *out = m_rt_json_array(count, items);\n    free(items);\n    (void)sizeof({list_c});\n    return out;")
+            }
+            CType::Struct(index) => {
+                let fields = self.structs[index].fields.clone();
+                let mut lines = String::new();
+                lines.push_str(&format!("    size_t count = 0;\n    MStr **keys = (MStr **)calloc({}, sizeof(MStr *));\n    MJson **values = (MJson **)calloc({}, sizeof(MJson *));\n    if (!keys || !values) {{ fputs(\"morrow: out of memory\\n\", stderr); exit(1); }}\n", fields.len().max(1), fields.len().max(1)));
+                for (name, field_ty) in &fields {
+                    let encoder = self.json_encode_helper(*field_ty)?;
+                    let field_name = c_field_name(name);
+                    if matches!(field_ty, CType::Option(_)) {
+                        lines.push_str(&format!("    {{\n        MJson *field = {encoder}(value.{field_name});\n        if (field) {{ keys[count] = m_text(\"{name}\"); values[count] = field; count++; }}\n    }}\n"));
+                    } else {
+                        lines.push_str(&format!("    {{\n        MJson *field = {encoder}(value.{field_name});\n        keys[count] = m_text(\"{name}\"); values[count] = field ? field : m_rt_json_null(); count++;\n    }}\n"));
+                    }
+                }
+                lines.push_str("    MJson *out = m_rt_json_object(count, keys, values);\n    free(keys);\n    free(values);\n    return out;");
+                lines
+            }
+            _ => return Err(self.unsupported("`Json.encode` for this value type", Span::new(0, 0))),
+        };
+        let source = format!("static MJson *@H@({c_ty} value) {{\n{body}\n}}\n");
+        let helper = self.add_helper(source);
+        self.json_encoders.insert(key, helper.clone());
+        Ok(helper)
+    }
+
+    fn json_decode_helper(&mut self, ty: CType) -> Cg<String> {
+        let key = self.c_type_name(ty);
+        if let Some(helper) = self.json_decoders.get(&key) {
+            return Ok(helper.clone());
+        }
+        let c_ty = self.c_type_name(ty);
+        let mut body = String::new();
+        match ty {
+            CType::Int => body.push_str("    if (!json || !m_rt_json_get_int_value(json, out)) { *error = m_text(\"expected an integer\"); return false; }\n    return true;"),
+            CType::Float => body.push_str("    if (!json || !m_rt_json_get_float_value(json, out)) { *error = m_text(\"expected a number\"); return false; }\n    return true;"),
+            CType::Number => body.push_str("    if (!json || json->kind != M_JSON_NUMBER) { *error = m_text(\"expected a number\"); return false; }\n    int64_t integer = 0;\n    if (m_rt_json_get_int_value(json, &integer)) { *out = m_num_int(integer); return true; }\n    double floating = 0;\n    if (m_rt_json_get_float_value(json, &floating)) { *out = m_num_float(floating); return true; }\n    *error = m_text(\"expected a number\"); return false;"),
+            CType::Bool => body.push_str("    if (!json || !m_rt_json_get_bool_value(json, out)) { *error = m_text(\"expected a boolean\"); return false; }\n    return true;"),
+            CType::Text => body.push_str("    if (!json || !m_rt_json_get_text_value(json, out)) { *error = m_text(\"expected a text\"); return false; }\n    return true;"),
+            CType::Json => body.push_str("    if (!json) { *error = m_text(\"expected a JSON value\"); return false; }\n    *out = json;\n    return true;"),
+            CType::Option(id) => {
+                let inner = self.option_types.borrow()[id];
+                let inner_c = self.c_type_name(inner);
+                let decoder = self.json_decode_helper(inner)?;
+                body.push_str(&format!("    if (json == NULL || m_rt_json_is_null(json)) {{ *out = m_opt_{id}_none(); return true; }}\n    {inner_c} decoded; memset(&decoded, 0, sizeof(decoded));\n    if (!{decoder}(json, &decoded, error)) return false;\n    *out = m_opt_{id}_some(decoded);\n    return true;"));
+            }
+            _ if self.list_info(ty).is_some() => {
+                let (element, prefix, _, _) = self.list_info(ty).unwrap();
+                let element_c = self.c_type_name(element);
+                let decoder = self.json_decode_helper(element)?;
+                body.push_str(&format!("    if (!json || json->kind != M_JSON_ARRAY) {{ *error = m_text(\"expected a JSON array\"); return false; }}\n    {c_ty} list = {prefix}_empty();\n    for (size_t i = 0; i < json->array.len; i++) {{\n        {element_c} item; memset(&item, 0, sizeof(item));\n        if (!{decoder}(json->array.items[i], &item, error)) return false;\n        {prefix}_push(&list, item);\n    }}\n    *out = list;\n    return true;"));
+            }
+            CType::Struct(index) => {
+                let fields = self.structs[index].fields.clone();
+                let defaults = self.structs[index].defaults.clone();
+                body.push_str("    if (!json || json->kind != M_JSON_OBJECT) { *error = m_text(\"expected a JSON object\"); return false; }\n    memset(out, 0, sizeof(*out));\n");
+                for (name, field_ty) in &fields {
+                    let decoder = self.json_decode_helper(*field_ty)?;
+                    let field_c = c_field_name(name);
+                    let field_ty_c = self.c_type_name(*field_ty);
+                    let name_lit = c_string_literal(name);
+                    let is_option = matches!(field_ty, CType::Option(_));
+                    let default_value = if is_option {
+                        let id = match field_ty { CType::Option(id) => *id, _ => 0 };
+                        Some(format!("m_opt_{id}_none()"))
+                    } else if defaults.contains_key(name) || matches!(field_ty, CType::List(_) | CType::StructList(_) | CType::TextList | CType::IntList) {
+                        Some(self.default_code(*field_ty)?)
+                    } else {
+                        None
+                    };
+                    if let Some(value) = default_value {
+                        body.push_str(&format!("    {{\n        MJson *field = m_rt_json_get_key(json, m_text({name_lit}));\n        if (field == NULL) {{ out->{field_c} = {value}; }}\n        else {{\n            {field_ty_c} decoded; memset(&decoded, 0, sizeof(decoded));\n            if (!{decoder}(field, &decoded, error)) return false;\n            out->{field_c} = decoded;\n        }}\n    }}\n"));
+                    } else {
+                        body.push_str(&format!("    {{\n        MJson *field = m_rt_json_get_key(json, m_text({name_lit}));\n        if (field == NULL) {{ *error = m_concat(m_text(\"missing required field \"), m_text({name_lit})); return false; }}\n        {field_ty_c} decoded; memset(&decoded, 0, sizeof(decoded));\n        if (!{decoder}(field, &decoded, error)) return false;\n        out->{field_c} = decoded;\n    }}\n"));
+                    }
+                }
+                body.push_str("    return true;");
+            }
+            _ => return Err(self.unsupported("`Json.decode` for this type", Span::new(0, 0))),
+        }
+        let source =
+            format!("static bool @H@(MJson *json, {c_ty} *out, MStr **error) {{\n{body}\n}}\n");
+        let helper = self.add_helper(source);
+        self.json_decoders.insert(key, helper.clone());
+        Ok(helper)
+    }
+
+    fn json_method_call(
+        &mut self,
+        receiver: &Expr,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> Cg<String> {
+        let json = self.expr(receiver)?;
+        let key_arg = |this: &mut Self, index: usize| -> Cg<String> {
+            match args.get(index) {
+                Some(arg) => this.coerce_expr(&arg.value, CType::Text),
+                None => Err(this.unsupported(&format!("Json.{name} argument {index}"), span)),
+            }
+        };
+        match name {
+            "len" => Ok(format!("m_rt_json_len({json})")),
+            "has" => {
+                let key = key_arg(self, 0)?;
+                Ok(format!("m_rt_json_has({json}, {key})"))
+            }
+            "asText" => {
+                let opt = self.option_type(CType::Text);
+                let helper = self.add_helper(format!("static mopt_{opt} @H@(MJson *json) {{\n    MStr *out = NULL;\n    if (m_rt_json_get_text_value(json, &out)) return m_opt_{opt}_some(out);\n    return m_opt_{opt}_none();\n}}\n"));
+                Ok(format!("{helper}({json})"))
+            }
+            "asInt" => {
+                let opt = self.option_type(CType::Int);
+                let helper = self.add_helper(format!("static mopt_{opt} @H@(MJson *json) {{\n    int64_t out = 0;\n    if (m_rt_json_get_int_value(json, &out)) return m_opt_{opt}_some(out);\n    return m_opt_{opt}_none();\n}}\n"));
+                Ok(format!("{helper}({json})"))
+            }
+            "asFloat" => {
+                let opt = self.option_type(CType::Float);
+                let helper = self.add_helper(format!("static mopt_{opt} @H@(MJson *json) {{\n    double out = 0;\n    if (m_rt_json_get_float_value(json, &out)) return m_opt_{opt}_some(out);\n    return m_opt_{opt}_none();\n}}\n"));
+                Ok(format!("{helper}({json})"))
+            }
+            "asBool" => {
+                let opt = self.option_type(CType::Bool);
+                let helper = self.add_helper(format!("static mopt_{opt} @H@(MJson *json) {{\n    bool out = false;\n    if (m_rt_json_get_bool_value(json, &out)) return m_opt_{opt}_some(out);\n    return m_opt_{opt}_none();\n}}\n"));
+                Ok(format!("{helper}({json})"))
+            }
+            "asArray" | "asList" | "array" => {
+                let list_ty = self.intern_list(CType::Json);
+                let CType::List(list_id) = list_ty else {
+                    return Err(self.unsupported("Json array type", span));
+                };
+                let opt = self.option_type(list_ty);
+                let prefix = format!("m_list_{list_id}");
+                let list_c = format!("mlist_{list_id}");
+                let key_opt = args.get(0).map(|_| key_arg(self, 0)).transpose()?;
+                let helper = self.add_helper(format!("static mopt_{opt} @H@(MJson *json{param}) {{\n    MJson *field = json{field};\n    if (!field || field->kind != M_JSON_ARRAY) return m_opt_{opt}_none();\n    {list_c} list = {prefix}_empty();\n    for (size_t i = 0; i < field->array.len; i++) {prefix}_push(&list, field->array.items[i]);\n    return m_opt_{opt}_some(list);\n}}\n", param = if key_opt.is_some() { ", MStr *key" } else { "" }, field = if key_opt.is_some() { " = m_rt_json_get_key(json, key)" } else { "" }));
+                if let Some(key) = key_opt {
+                    Ok(format!("{helper}({json}, {key})"))
+                } else {
+                    Ok(format!("{helper}({json})"))
+                }
+            }
+            "text" | "int" | "float" | "bool" => {
+                let key = key_arg(self, 0)?;
+                let opt_ty = match name {
+                    "text" => CType::Text,
+                    "int" => CType::Int,
+                    "float" => CType::Float,
+                    _ => CType::Bool,
+                };
+                let opt = self.option_type(opt_ty);
+                let c = self.c_type_name(opt_ty);
+                let getter = match name {
+                    "text" => "m_rt_json_get_text_value",
+                    "int" => "m_rt_json_get_int_value",
+                    "float" => "m_rt_json_get_float_value",
+                    _ => "m_rt_json_get_bool_value",
+                };
+                let helper = self.add_helper(format!("static mopt_{opt} @H@(MJson *json, MStr *key) {{\n    MJson *field = m_rt_json_get_key(json, key);\n    if (!field) return m_opt_{opt}_none();\n    {c} out; memset(&out, 0, sizeof(out));\n    if (!{getter}(field, &out)) return m_opt_{opt}_none();\n    return m_opt_{opt}_some(out);\n}}\n"));
+                Ok(format!("{helper}({json}, {key})"))
+            }
+            "at" | "require" => {
+                let pointer = key_arg(self, 0)?;
+                if name == "at" {
+                    let opt = self.option_type(CType::Json);
+                    let helper = self.add_helper(format!("static mopt_{opt} @H@(MJson *json, MStr *pointer) {{\n    MJson *found = m_rt_json_at(json, pointer);\n    if (!found) return m_opt_{opt}_none();\n    return m_opt_{opt}_some(found);\n}}\n"));
+                    Ok(format!("{helper}({json}, {pointer})"))
+                } else {
+                    let Some(json_enum) = self.main_enums.get("JsonError").copied() else {
+                        return Err(self.unsupported("the `JsonError` type", span));
+                    };
+                    let id = self.result_type(CType::Json, self.enum_ctype(json_enum));
+                    let helper = self.add_res_helper(id, "MJson *json, MStr *pointer", &format!("    MJson *found = m_rt_json_at(json, pointer);\n    if (found) return m_res_{id}_ok(found);\n    return m_res_{id}_err(m_rt_gen_json_error(m_concat(m_text(\"missing JSON path: \"), pointer)));"));
+                    Ok(format!("{helper}({json}, {pointer})"))
+                }
+            }
+            "get" => {
+                let key = key_arg(self, 0)?;
+                let opt = self.option_type(CType::Json);
+                let helper = self.add_helper(format!("static mopt_{opt} @H@(MJson *json, MStr *key) {{\n    MJson *field = m_rt_json_get_key(json, key);\n    if (!field) return m_opt_{opt}_none();\n    return m_opt_{opt}_some(field);\n}}\n"));
+                Ok(format!("{helper}({json}, {key})"))
+            }
+            "object" => {
+                let opt = self.option_type(CType::Json);
+                let key_opt = args.get(0).map(|_| key_arg(self, 0)).transpose()?;
+                let helper = self.add_helper(format!("static mopt_{opt} @H@(MJson *json{param}) {{\n    MJson *field = json{field};\n    if (!field || field->kind != M_JSON_OBJECT) return m_opt_{opt}_none();\n    return m_opt_{opt}_some(field);\n}}\n", param = if key_opt.is_some() { ", MStr *key" } else { "" }, field = if key_opt.is_some() { " = m_rt_json_get_key(json, key)" } else { "" }));
+                if let Some(key) = key_opt {
+                    Ok(format!("{helper}({json}, {key})"))
+                } else {
+                    Ok(format!("{helper}({json})"))
+                }
+            }
+            "clone" | "toText" => Ok(json),
+            _ => Err(self.unsupported(&format!("the Json method `{name}`"), span)),
+        }
+    }
+
+    fn text_builder_method_call(
+        &mut self,
+        receiver: &Expr,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> Cg<String> {
+        let builder = self.expr(receiver)?;
+        match name {
+            "append" | "appendLine" => {
+                let text = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Text)?,
+                    None => return Err(self.unsupported("TextBuilder.append without text", span)),
+                };
+                let func = if name == "append" {
+                    "m_rt_tb_append"
+                } else {
+                    "m_rt_tb_append_line"
+                };
+                Ok(format!("{func}({builder}, {text})"))
+            }
+            "appendChar" => {
+                let cp = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Int)?,
+                    None => {
+                        return Err(
+                            self.unsupported("TextBuilder.appendChar without a character", span)
+                        )
+                    }
+                };
+                Ok(format!("m_rt_tb_append_char({builder}, {cp})"))
+            }
+            "appendInt" => {
+                let value = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Int)?,
+                    None => {
+                        return Err(self.unsupported("TextBuilder.appendInt without a value", span))
+                    }
+                };
+                Ok(format!("m_rt_tb_append_int({builder}, {value})"))
+            }
+            "appendFloat" => {
+                let value = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Float)?,
+                    None => {
+                        return Err(
+                            self.unsupported("TextBuilder.appendFloat without a value", span)
+                        )
+                    }
+                };
+                Ok(format!("m_rt_tb_append_float({builder}, {value})"))
+            }
+            "appendBool" => {
+                let value = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Bool)?,
+                    None => {
+                        return Err(self.unsupported("TextBuilder.appendBool without a value", span))
+                    }
+                };
+                Ok(format!("m_rt_tb_append_bool({builder}, {value})"))
+            }
+            "clear" => Ok(format!("m_rt_tb_clear({builder})")),
+            "len" => Ok(format!("m_rt_tb_len({builder})")),
+            "isEmpty" => Ok(format!("m_rt_tb_is_empty({builder})")),
+            "build" | "format" => Ok(format!("m_rt_tb_build({builder})")),
+            _ => Err(self.unsupported(&format!("the TextBuilder method `{name}`"), span)),
+        }
+    }
+
+    fn regex_method_call(
+        &mut self,
+        receiver: &Expr,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> Cg<String> {
+        let regex = self.expr(receiver)?;
+        match name {
+            "pattern" => Ok(format!("m_rt_regex_pattern_text({regex})")),
+            "groupCount" => Ok(format!("((int64_t)({regex})->group_count)")),
+            "isMatch" => {
+                let text = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Text)?,
+                    None => return Err(self.unsupported("Regex.isMatch without text", span)),
+                };
+                Ok(format!("m_rt_regex_is_match({regex}, {text})"))
+            }
+            "find" => {
+                let text = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Text)?,
+                    None => return Err(self.unsupported("Regex.find without text", span)),
+                };
+                let opt = self.option_type(CType::Text);
+                let helper = self.add_helper(format!("static mopt_{opt} @H@(MRx *regex, MStr *text) {{\n    MRxMatch match; memset(&match, 0, sizeof(match));\n    if (!m_rt_regex_find_from(regex, text, 0, &match)) return m_opt_{opt}_none();\n    MStr *out = m_text_n(match.text->data, match.text->len);\n    m_rt_regex_match_free(&match);\n    return m_opt_{opt}_some(out);\n}}\n"));
+                Ok(format!("{helper}({regex}, {text})"))
+            }
+            "findIndex" => {
+                let text = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Text)?,
+                    None => return Err(self.unsupported("Regex.findIndex without text", span)),
+                };
+                let opt = self.option_type(CType::Int);
+                let helper = self.add_helper(format!("static mopt_{opt} @H@(MRx *regex, MStr *text) {{\n    MRxMatch match; memset(&match, 0, sizeof(match));\n    if (!m_rt_regex_find_from(regex, text, 0, &match)) return m_opt_{opt}_none();\n    int64_t index = (int64_t)match.start;\n    m_rt_regex_match_free(&match);\n    return m_opt_{opt}_some(index);\n}}\n"));
+                Ok(format!("{helper}({regex}, {text})"))
+            }
+            "findAll" => {
+                let text = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Text)?,
+                    None => return Err(self.unsupported("Regex.findAll without text", span)),
+                };
+                Ok(format!("m_rt_regex_find_all_texts({regex}, {text})"))
+            }
+            "replace" => {
+                let text = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Text)?,
+                    None => return Err(self.unsupported("Regex.replace without text", span)),
+                };
+                let replacement = match args.get(1) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Text)?,
+                    None => {
+                        return Err(self.unsupported("Regex.replace without a replacement", span))
+                    }
+                };
+                Ok(format!(
+                    "m_rt_regex_replace_all({regex}, {text}, {replacement})"
+                ))
+            }
+            "split" => {
+                let text = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Text)?,
+                    None => return Err(self.unsupported("Regex.split without text", span)),
+                };
+                Ok(format!("m_rt_regex_split({regex}, {text})"))
+            }
+            _ => Err(self.unsupported(&format!("the Regex method `{name}`"), span)),
         }
     }
 
@@ -4922,6 +9567,52 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 );
                 let helper = self.add_helper(source);
                 Ok(format!("{helper}({recv}, {needle})"))
+            }
+            "charAt" | "codePointAt" => {
+                let index = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Int)?,
+                    None => {
+                        return Err(self.unsupported(&format!("Text.{name} without an index"), span))
+                    }
+                };
+                if name == "charAt" {
+                    let opt = self.option_type(CType::Text);
+                    let helper = self.add_helper(format!("static mopt_{opt} @H@(MStr *text, int64_t index) {{\n    bool present = false;\n    MStr *out = m_rt_text_char_at(text, index, &present);\n    if (present) return m_opt_{opt}_some(out);\n    return m_opt_{opt}_none();\n}}\n"));
+                    Ok(format!("{helper}({recv}, {index})"))
+                } else {
+                    let opt = self.option_type(CType::Int);
+                    let helper = self.add_helper(format!("static mopt_{opt} @H@(MStr *text, int64_t index) {{\n    bool present = false;\n    int64_t out = m_rt_text_code_point_at(text, index, &present);\n    if (present) return m_opt_{opt}_some(out);\n    return m_opt_{opt}_none();\n}}\n"));
+                    Ok(format!("{helper}({recv}, {index})"))
+                }
+            }
+            "chars" => Ok(format!("m_rt_text_chars({recv})")),
+            "iter" | "iterate" => {
+                let id = self.intern_elem(CType::Int);
+                let helper = self.add_helper(format!("static miter_{id} *@H@(MStr *text) {{\n    miter_{id} *it = (miter_{id} *)m_rt_iter_new(sizeof(int64_t));\n    size_t pos = 0;\n    while (pos < text->len) {{\n        uint32_t cp = 0;\n        int64_t step = m_rt_utf8_decode(text->data, text->len, pos, &cp);\n        if (step == 0) step = 1;\n        int64_t item = (int64_t)cp;\n        m_rt_iter_push(it, &item);\n        pos += (size_t)step;\n    }}\n    return it;\n}}\n"));
+                Ok(format!("{helper}({recv})"))
+            }
+            "byteLen" => Ok(format!("m_rt_text_byte_len({recv})")),
+            "trimStart" => Ok(format!("m_rt_text_trim_start({recv})")),
+            "trimEnd" => Ok(format!("m_rt_text_trim_end({recv})")),
+            "reverse" => Ok(format!("m_rt_text_reverse({recv})")),
+            "repeat" => {
+                let count = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Int)?,
+                    None => return Err(self.unsupported("Text.repeat without a count", span)),
+                };
+                Ok(format!("m_rt_text_repeat({recv}, {count})"))
+            }
+            "padStart" | "padEnd" => {
+                let width = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Int)?,
+                    None => return Err(self.unsupported("Text.pad without a width", span)),
+                };
+                let fill = match args.get(1) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Text)?,
+                    None => return Err(self.unsupported("Text.pad without fill", span)),
+                };
+                let start = if name == "padStart" { "true" } else { "false" };
+                Ok(format!("m_rt_text_pad({recv}, {width}, {fill}, {start})"))
             }
             "slice" => {
                 if args.len() != 2 {
@@ -5008,15 +9699,26 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 if args.len() != 1 {
                     return Err(self.unsupported("Option.andThen without one argument", span));
                 }
-                let CType::Function(fn_id) = self.ty(&args[0].value)? else {
-                    return Err(self.unsupported("this Option.andThen callback", span));
+                let fn_id = match self.ty(&args[0].value) {
+                    Ok(CType::Function(fn_id))
+                        if matches!(self.fn_type(fn_id).ret, CType::Option(_)) =>
+                    {
+                        fn_id
+                    }
+                    _ => self.intern_fn_type(vec![inner], CType::Option(id)),
                 };
                 let ret = self.fn_type(fn_id).ret;
-                let CType::Option(out_id) = ret else {
-                    return Err(self.unsupported("this Option.andThen result type", span));
+                let out_id = match ret {
+                    CType::Option(out_id) => out_id,
+                    _ => id,
                 };
                 let recv = self.expr(receiver)?;
-                let closure = self.closure_arg(&args[0], span)?;
+                let closure = if let ExprKind::Closure { params, body, .. } = &args[0].value.kind {
+                    let (name, env) = self.register_closure(fn_id, params, body)?;
+                    format!("(MClosure){{ .invoke = (void (*)(void)){name}, .env = {env} }}")
+                } else {
+                    self.closure_arg(&args[0], span)?
+                };
                 let source = format!(
                     "static mopt_{out_id} @H@(mopt_{id} option, MClosure function) {{\n    if (!option.present || !option.value) return m_opt_{out_id}_none();\n    mopt_{out_id} (*fn)(void *, {inner_c}) = (mopt_{out_id} (*)(void *, {inner_c}))function.invoke;\n    return fn(function.env, *option.value);\n}}\n"
                 );
@@ -5052,16 +9754,226 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
         }
     }
 
+    fn result_method_call(
+        &mut self,
+        receiver: &Expr,
+        id: usize,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> Cg<String> {
+        let (ok_ty, err_ty) = self.result_types.borrow()[id];
+        let ok_c = if ok_ty == CType::Unit {
+            "char".to_string()
+        } else {
+            self.c_type_name(ok_ty)
+        };
+        let err_c = if err_ty == CType::Unit {
+            "char".to_string()
+        } else {
+            self.c_type_name(err_ty)
+        };
+        let check = |count: usize| -> Cg<()> {
+            if args.len() != count {
+                return Err(self.unsupported(
+                    &format!("Result.{name} with {} argument(s)", args.len()),
+                    span,
+                ));
+            }
+            Ok(())
+        };
+        match name {
+            "isOk" => {
+                check(0)?;
+                Ok(format!("(({}).ok)", self.expr(receiver)?))
+            }
+            "isErr" => {
+                check(0)?;
+                Ok(format!("(!({}).ok)", self.expr(receiver)?))
+            }
+            "unwrap" => {
+                check(0)?;
+                let value = self.expr(receiver)?;
+                let message = if self.format_supported(err_ty) {
+                    let err_fmt = self
+                        .format_expr(err_ty, "r.err_value")
+                        .unwrap_or_else(|| "m_text(\"\")".into());
+                    format!(
+                        "m_concat(m_text(\"unwrap of Err(\"), m_concat({err_fmt}, m_text(\")\")))"
+                    )
+                } else {
+                    "m_text(\"unwrap of Err\")".to_string()
+                };
+                let source = format!(
+                    "static {ok_c} @H@(mres_{id} r) {{\n    if (!r.ok) m_panic({message});\n    return r.ok_value;\n}}\n"
+                );
+                let helper = self.add_helper(source);
+                Ok(format!("{helper}({value})"))
+            }
+            "unwrapOr" => {
+                check(1)?;
+                let value = self.expr(receiver)?;
+                let fallback = self.coerce_expr(&args[0].value, ok_ty)?;
+                let source = format!(
+                    "static {ok_c} @H@(mres_{id} r, {ok_c} fallback) {{\n    return r.ok ? r.ok_value : fallback;\n}}\n"
+                );
+                let helper = self.add_helper(source);
+                Ok(format!("{helper}({value}, {fallback})"))
+            }
+            "unwrapOrElse" => {
+                check(1)?;
+                let value = self.expr(receiver)?;
+                let closure = self.closure_arg(&args[0], span)?;
+                let source = format!(
+                    "static {ok_c} @H@(mres_{id} r, MClosure function) {{\n    if (r.ok) return r.ok_value;\n    {ok_c} (*fn)(void *, {err_c}) = ({ok_c} (*)(void *, {err_c}))function.invoke;\n    return fn(function.env, r.err_value);\n}}\n"
+                );
+                let helper = self.add_helper(source);
+                Ok(format!("{helper}({value}, {closure})"))
+            }
+            "ok" => {
+                check(0)?;
+                let value = self.expr(receiver)?;
+                let opt_id = self.option_type(ok_ty);
+                let source = format!(
+                    "static mopt_{opt_id} @H@(mres_{id} r) {{\n    if (r.ok) return m_opt_{opt_id}_some(r.ok_value);\n    return m_opt_{opt_id}_none();\n}}\n"
+                );
+                let helper = self.add_helper(source);
+                Ok(format!("{helper}({value})"))
+            }
+            "err" => {
+                check(0)?;
+                let value = self.expr(receiver)?;
+                let opt_id = self.option_type(err_ty);
+                let source = format!(
+                    "static mopt_{opt_id} @H@(mres_{id} r) {{\n    if (!r.ok) return m_opt_{opt_id}_some(r.err_value);\n    return m_opt_{opt_id}_none();\n}}\n"
+                );
+                let helper = self.add_helper(source);
+                Ok(format!("{helper}({value})"))
+            }
+            "map" => {
+                check(1)?;
+                let CType::Function(fn_id) = self.ty(&args[0].value)? else {
+                    return Err(self.unsupported("this Result.map callback", span));
+                };
+                let ret = self.fn_type(fn_id).ret;
+                let ret_c = self.c_type_name(ret);
+                let out_id = self.result_type(ret, err_ty);
+                let value = self.expr(receiver)?;
+                let closure = self.closure_arg(&args[0], span)?;
+                let source = format!(
+                    "static mres_{out_id} @H@(mres_{id} r, MClosure function) {{\n    if (!r.ok) return m_res_{out_id}_err(r.err_value);\n    {ret_c} (*fn)(void *, {ok_c}) = ({ret_c} (*)(void *, {ok_c}))function.invoke;\n    return m_res_{out_id}_ok(fn(function.env, r.ok_value));\n}}\n"
+                );
+                let helper = self.add_helper(source);
+                Ok(format!("{helper}({value}, {closure})"))
+            }
+            "mapErr" => {
+                check(1)?;
+                let CType::Function(fn_id) = self.ty(&args[0].value)? else {
+                    return Err(self.unsupported("this Result.mapErr callback", span));
+                };
+                let ret = self.fn_type(fn_id).ret;
+                let ret_c = self.c_type_name(ret);
+                let out_id = self.result_type(ok_ty, ret);
+                let value = self.expr(receiver)?;
+                let closure = self.closure_arg(&args[0], span)?;
+                let source = format!(
+                    "static mres_{out_id} @H@(mres_{id} r, MClosure function) {{\n    if (r.ok) return m_res_{out_id}_ok(r.ok_value);\n    {ret_c} (*fn)(void *, {err_c}) = ({ret_c} (*)(void *, {err_c}))function.invoke;\n    return m_res_{out_id}_err(fn(function.env, r.err_value));\n}}\n"
+                );
+                let helper = self.add_helper(source);
+                Ok(format!("{helper}({value}, {closure})"))
+            }
+            "andThen" => {
+                check(1)?;
+                let fn_id = match self.ty(&args[0].value) {
+                    Ok(CType::Function(fn_id))
+                        if matches!(self.fn_type(fn_id).ret, CType::Result(..)) =>
+                    {
+                        fn_id
+                    }
+                    _ => self.intern_fn_type(vec![ok_ty], CType::Result(id)),
+                };
+                let ret = self.fn_type(fn_id).ret;
+                let CType::Result(out_id) = ret else {
+                    return Err(self.unsupported("this Result.andThen result type", span));
+                };
+                let value = self.expr(receiver)?;
+                let closure = if let ExprKind::Closure { params, body, .. } = &args[0].value.kind {
+                    let (name, env) = self.register_closure(fn_id, params, body)?;
+                    format!("(MClosure){{ .invoke = (void (*)(void)){name}, .env = {env} }}")
+                } else {
+                    self.closure_arg(&args[0], span)?
+                };
+                let source = format!(
+                    "static mres_{out_id} @H@(mres_{id} r, MClosure function) {{\n    if (!r.ok) return m_res_{out_id}_err(r.err_value);\n    mres_{out_id} (*fn)(void *, {ok_c}) = (mres_{out_id} (*)(void *, {ok_c}))function.invoke;\n    return fn(function.env, r.ok_value);\n}}\n"
+                );
+                let helper = self.add_helper(source);
+                Ok(format!("{helper}({value}, {closure})"))
+            }
+            _ => Err(self.unsupported(&format!("the Result method `{name}`"), span)),
+        }
+    }
+
     fn format_fn(&self, ty: CType) -> Option<String> {
         match ty {
             CType::Text | CType::Int | CType::Float | CType::Bool | CType::Number => None,
             CType::Struct(index) => Some(format!("m_fmt_struct_{}", self.structs[index].c_name)),
             CType::Enum(index) => Some(format!("m_fmt_enum_{}", self.enums[index].c_name)),
+            CType::PayloadEnum(index) => Some(format!("m_fmt_penum_{}", self.enums[index].c_name)),
             CType::Option(id) => Some(format!("m_fmt_opt_{id}")),
+            CType::Result(id) => Some(format!("m_fmt_res_{id}")),
             CType::TextList | CType::IntList | CType::StructList(_) | CType::List(_) => self
                 .list_info(ty)
                 .map(|(_, prefix, _, _)| format!("m_fmt_{prefix}")),
-            CType::Unit | CType::Function(_) | CType::Pointer => None,
+            CType::Unit
+            | CType::Function(_)
+            | CType::Pointer
+            | CType::Duration
+            | CType::DateTime
+            | CType::Json
+            | CType::TextBuilder => None,
+            CType::Map(_) => Some(format!(
+                "m_fmt_map_{}",
+                match ty {
+                    CType::Map(i) => i,
+                    _ => 0,
+                }
+            )),
+            CType::Set(_) => Some(format!(
+                "m_fmt_set_{}",
+                match ty {
+                    CType::Set(i) => i,
+                    _ => 0,
+                }
+            )),
+            CType::Queue(_) => Some(format!(
+                "m_fmt_queue_{}",
+                match ty {
+                    CType::Queue(i) => i,
+                    _ => 0,
+                }
+            )),
+            CType::Stack(_) => Some(format!(
+                "m_fmt_stack_{}",
+                match ty {
+                    CType::Stack(i) => i,
+                    _ => 0,
+                }
+            )),
+            CType::Deque(_) => Some(format!(
+                "m_fmt_deque_{}",
+                match ty {
+                    CType::Deque(i) => i,
+                    _ => 0,
+                }
+            )),
+            CType::Capability(_)
+            | CType::Regex
+            | CType::File
+            | CType::ArgParser
+            | CType::ParsedArgs
+            | CType::Range
+            | CType::Iterator(_)
+            | CType::Ext(_) => None,
         }
     }
 
@@ -5072,6 +9984,11 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             CType::Float => Some(format!("m_text_of_float({code})")),
             CType::Bool => Some(format!("m_text_of_bool({code})")),
             CType::Number => Some(format!("m_text_of_num({code})")),
+            CType::Duration => Some(format!("m_rt_dur_to_text({code})")),
+            CType::DateTime => Some(format!("m_rt_datetime_format_iso({code})")),
+            CType::Json => Some(format!("m_rt_json_stringify({code})")),
+            CType::TextBuilder => Some(format!("m_rt_tb_build({code})")),
+            CType::Range => Some(format!("m_rt_range_to_text({code})")),
             _ => self
                 .format_fn(ty)
                 .map(|function| format!("{function}({code})")),
@@ -5169,11 +10086,14 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
         if let Some(constant) = self.resolve_constant(path) {
             return self.literal_typed(&constant.value, Some(constant.ty));
         }
+        if path.len() == 2 && path[0] == "Json" && path[1] == "Null" {
+            return Ok("m_rt_json_null()".into());
+        }
         if path.len() >= 2 {
             let enum_path = &path[..path.len() - 1];
             let variant = path.last().map(String::as_str).unwrap_or("");
             if let Some(enum_index) = self.resolve_enum_in(self.current_module, enum_path) {
-                if let Some(constant) = self.enum_constant(enum_index, variant) {
+                if let Some(constant) = self.enum_unit_value(enum_index, variant) {
                     return Ok(constant);
                 }
             }
@@ -5326,14 +10246,301 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 callee.span,
             ));
         };
+        if path.len() == 1 {
+            if self.generic_structs.contains_key(&path[0]) {
+                return self.call_generic_struct_constructor(&path[0], &[], args, expr);
+            }
+            if self.resolve_function(&path).is_none() {
+                if let Some(index) = self.resolve_struct_in(self.current_module, &path) {
+                    let def = &self.structs[index];
+                    let class_like = !def.constructors.is_empty()
+                        || !def.auto_params.is_empty()
+                        || (!args.is_empty() && def.fields.len() >= args.len());
+                    if class_like {
+                        return self.class_construct(index, args, expr.span);
+                    }
+                }
+            }
+        }
+        if path.len() == 2 {
+            if let Some(enum_index) = self.resolve_enum_in(self.current_module, &path[..1]) {
+                let variant = &path[1];
+                if self.enums[enum_index].variants.contains_key(variant) {
+                    let variant_fields = self.enums[enum_index]
+                        .variant_fields
+                        .get(variant)
+                        .cloned()
+                        .unwrap_or_default();
+                    if args.len() != variant_fields.len() {
+                        return Err(self.unsupported(
+                            &format!("payload enum construction for `{variant}` with this argument count"),
+                            expr.span,
+                        ));
+                    }
+                    let mut fields = Vec::new();
+                    for (position, arg) in args.iter().enumerate() {
+                        if arg.name.is_some() {
+                            return Err(self.unsupported("named enum arguments", arg.value.span));
+                        }
+                        fields.push((variant_fields[position].0.clone(), arg.value.clone()));
+                    }
+                    return self.payload_enum_value(enum_index, variant, &fields, expr.span);
+                }
+            }
+        }
         if path.len() == 3 && path[0] == "std" && path[1] == "math" {
             if let Some(code) = self.call_math(&path[2], args, expr.span)? {
                 return Ok(code);
             }
             return self.call_user(&path, args, expr);
         }
-        if path.len() == 2 && path[0] == "List" && (path[1] == "new" || path[1] == "of") {
+        if path.len() == 1 && path[0] == "isolate" {
+            return self.isolate_call(&args[0], expr.span);
+        }
+        if path.len() == 2 {
+            if let Some(code) = self.call_ext_static(&path, args, expr.span)? {
+                return Ok(code);
+            }
+            if path[0] == "ArgParser" && path[1] == "new" {
+                let name_arg = self.coerce_expr(&args[0].value, CType::Text)?;
+                let description = self.coerce_expr(&args[1].value, CType::Text)?;
+                return Ok(format!("m_rt_cli_parser_new({name_arg}, {description})"));
+            }
+            if path[0] == "Json" && path[1] == "isValid" {
+                let text = self.coerce_expr(&args[0].value, CType::Text)?;
+                let helper = self.add_helper("static bool @H@(MStr *text) { bool ok = false; m_rt_json_parse(text, &ok); return ok; }\n".into());
+                return Ok(format!("{helper}({text})"));
+            }
+        }
+        if path.len() == 3 && path[0] == "std" {
+            if let Some(code) = self.call_std_ext(&path[1], &path[2], args, expr.span)? {
+                return Ok(code);
+            }
+        }
+        if path.len() == 2 && (path[0] == "Int" || path[0] == "Float") && path[1] == "parse" {
+            if args.len() != 1 {
+                return Err(self.unsupported("`parse` without exactly one argument", expr.span));
+            }
+            let text = self.as_text(&args[0].value)?;
+            let Some(parse_enum) = self.main_enums.get("ParseError").copied() else {
+                return Err(self.unsupported("the `ParseError` type", expr.span));
+            };
+            let value_ty = if path[0] == "Int" {
+                CType::Int
+            } else {
+                CType::Float
+            };
+            let result_id = self.result_type(value_ty, self.enum_ctype(parse_enum));
+            self.counter += 1;
+            let invalid = self.enum_variant_value(
+                parse_enum,
+                "Invalid",
+                &[(
+                    "message".to_string(),
+                    format!(
+                        "m_concat(m_text(\"`\"), m_concat(text, m_text(\"` is not a {}\")))",
+                        if path[0] == "Int" {
+                            "integer"
+                        } else {
+                            "number"
+                        }
+                    ),
+                )],
+            );
+            let ok_code = if path[0] == "Int" {
+                "m_res_@R@_ok(value)"
+            } else {
+                "m_res_@R@_ok(value)"
+            };
+            let body = if path[0] == "Int" {
+                format!(
+                    "static mres_{result_id} @H@(MStr *text) {{\n    const char *s = text->data;\n    size_t len = text->len;\n    while (len > 0 && (unsigned char)*s <= ' ') {{ s++; len--; }}\n    while (len > 0 && (unsigned char)s[len - 1] <= ' ') len--;\n    char buffer[128];\n    if (len == 0 || len >= sizeof(buffer)) return m_res_{result_id}_err({invalid});\n    memcpy(buffer, s, len);\n    buffer[len] = '\\0';\n    errno = 0;\n    char *end = NULL;\n    long long parsed = strtoll(buffer, &end, 10);\n    if (errno == ERANGE || end == buffer || *end != '\\0') return m_res_{result_id}_err({invalid});\n    int64_t value = (int64_t)parsed;\n    return m_res_{result_id}_ok(value);\n}}\n"
+                )
+            } else {
+                format!(
+                    "static mres_{result_id} @H@(MStr *text) {{\n    const char *s = text->data;\n    size_t len = text->len;\n    while (len > 0 && (unsigned char)*s <= ' ') {{ s++; len--; }}\n    while (len > 0 && (unsigned char)s[len - 1] <= ' ') len--;\n    char buffer[256];\n    if (len == 0 || len >= sizeof(buffer)) return m_res_{result_id}_err({invalid});\n    memcpy(buffer, s, len);\n    buffer[len] = '\\0';\n    errno = 0;\n    char *end = NULL;\n    double value = strtod(buffer, &end);\n    if (errno == ERANGE || end == buffer || *end != '\\0') return m_res_{result_id}_err({invalid});\n    return m_res_{result_id}_ok(value);\n}}\n"
+                )
+            };
+            let _ = ok_code;
+            let helper = self.add_helper(body);
+            return Ok(format!("{helper}({text})"));
+        }
+        if path.len() == 2 && path[0] == "Map" && path[1] == "new" {
             let ty = self.ty(expr)?;
+            let CType::Map(id) = ty else {
+                return Err(self.unsupported("this `Map.new`", expr.span));
+            };
+            let ctor = self.map_ctor_helper(id)?;
+            return Ok(format!("{ctor}()"));
+        }
+        if path.len() == 2
+            && matches!(
+                path[0].as_str(),
+                "Set" | "Queue" | "Stack" | "Deque" | "Iterator"
+            )
+            && (path[1] == "new" || path[1] == "of")
+        {
+            let inferred = {
+                let elem = match args.first() {
+                    Some(arg) => self
+                        .expr_type_robust(&arg.value)
+                        .or_else(|| self.ty(&arg.value).ok())
+                        .unwrap_or(CType::Int),
+                    None => CType::Int,
+                };
+                match path[0].as_str() {
+                    "Set" => CType::Set(self.intern_elem(elem)),
+                    "Queue" => CType::Queue(self.intern_elem(elem)),
+                    "Stack" => CType::Stack(self.intern_elem(elem)),
+                    "Deque" => CType::Deque(self.intern_elem(elem)),
+                    _ => CType::Iterator(self.intern_elem(elem)),
+                }
+            };
+            let same_kind = match self.ty(expr) {
+                Ok(CType::Set(_)) if path[0] == "Set" => true,
+                Ok(CType::Queue(_)) if path[0] == "Queue" => true,
+                Ok(CType::Stack(_)) if path[0] == "Stack" => true,
+                Ok(CType::Deque(_)) if path[0] == "Deque" => true,
+                Ok(CType::Iterator(_)) if path[0] == "Iterator" => true,
+                _ => false,
+            };
+            let ty = if same_kind { self.ty(expr)? } else { inferred };
+            let id = match ty {
+                CType::Set(i)
+                | CType::Queue(i)
+                | CType::Stack(i)
+                | CType::Deque(i)
+                | CType::Iterator(i) => i,
+                _ => return Err(self.unsupported("this collection constructor", expr.span)),
+            };
+            let inner = self.elem_types.borrow()[id];
+            let inner_c = self.c_type_name(inner);
+            let c_name = self.c_type_name(ty);
+            let ctor = match ty {
+                CType::Set(_) => {
+                    let h = self.hash_helper(inner)?;
+                    let e = self.eq_helper(inner)?;
+                    format!("(mset_{id} *)m_rt_set_new(sizeof({inner_c}), {h}, {e})")
+                }
+                CType::Queue(_) | CType::Stack(_) | CType::Deque(_) => {
+                    format!("(mdeque_{id} *)m_rt_deque_new(sizeof({inner_c}))")
+                }
+                _ => format!("(miter_{id} *)m_rt_iter_new(sizeof({inner_c}))"),
+            };
+            let temp = self.bind("collection", ty);
+            self.line(&format!("{c_name} {temp} = {ctor};"));
+            if path[1] == "of" {
+                let push = match ty {
+                    CType::Set(_) => {
+                        format!("if (true) {{ {inner_c} item = e; m_rt_set_add({temp}, &item); }}")
+                    }
+                    CType::Queue(_) | CType::Stack(_) | CType::Deque(_) => format!(
+                        "if (true) {{ {inner_c} item = e; m_rt_deque_push_back({temp}, &item); }}"
+                    ),
+                    _ => format!(
+                        "if (true) {{ {inner_c} item = e; m_rt_iter_push({temp}, &item); }}"
+                    ),
+                };
+                for arg in args {
+                    let value = self.coerce_expr(&arg.value, inner)?;
+                    let statement = push.replace("= e;", &format!("= {value};"));
+                    self.line(&statement);
+                }
+            }
+            return Ok(temp);
+        }
+        if path.len() == 2
+            && path[0] == "Json"
+            && (path[1] == "parse" || path[1] == "stringify" || path[1] == "encode")
+        {
+            let Some(json_enum) = self.main_enums.get("JsonError").copied() else {
+                return Err(self.unsupported("the `JsonError` type", expr.span));
+            };
+            let err_ty = self.enum_ctype(json_enum);
+            match path[1].as_str() {
+                "parse" => {
+                    if args.len() != 1 {
+                        return Err(
+                            self.unsupported("`Json.parse` without one argument", expr.span)
+                        );
+                    }
+                    let text = self.coerce_expr(&args[0].value, CType::Text)?;
+                    let id = self.result_type(CType::Json, err_ty);
+                    let helper = self.add_res_helper(id, "MStr *text", &format!("    bool ok = false;\n    MJson *value = m_rt_json_parse(text, &ok);\n    if (ok) return m_res_{id}_ok(value);\n    const char *message = m_rt_json_last_error();\n    return m_res_{id}_err(m_rt_gen_json_error(m_text(message ? message : \"invalid JSON\")));"));
+                    return Ok(format!("{helper}({text})"));
+                }
+                "stringify" => {
+                    if args.is_empty() || args.len() > 2 {
+                        return Err(self.unsupported("`Json.stringify` argument count", expr.span));
+                    }
+                    let value = self.coerce_expr(&args[0].value, CType::Json)?;
+                    let pretty = if let Some(arg) = args.get(1) {
+                        self.coerce_expr(&arg.value, CType::Bool)?
+                    } else {
+                        "false".to_string()
+                    };
+                    let id = self.result_type(CType::Text, err_ty);
+                    let helper = self.add_res_helper(id, "MJson *value, bool pretty", &format!("    MStr *out = pretty ? m_rt_json_stringify_pretty(value) : m_rt_json_stringify(value);\n    return m_res_{id}_ok(out);"));
+                    return Ok(format!("{helper}({value}, {pretty})"));
+                }
+                _ => {
+                    if args.len() != 1 {
+                        return Err(
+                            self.unsupported("`Json.encode` without one argument", expr.span)
+                        );
+                    }
+                    let ty = self.ty(&args[0].value)?;
+                    let value = self.expr(&args[0].value)?;
+                    let encoder = self.json_encode_helper(ty)?;
+                    let id = self.result_type(CType::Text, err_ty);
+                    let helper = self.add_res_helper(id, &format!("{} value", self.c_type_name(ty)), &format!("    MJson *encoded = {encoder}(value);\n    if (!encoded) encoded = m_rt_json_null();\n    return m_res_{id}_ok(m_rt_json_stringify(encoded));"));
+                    return Ok(format!("{helper}({value})"));
+                }
+            }
+        }
+        if path.len() == 2 && path[0] == "TextBuilder" && path[1] == "new" {
+            return Ok("m_rt_tb_new()".into());
+        }
+        if path.len() == 2 && path[0] == "Regex" && path[1] == "new" {
+            if args.len() != 1 {
+                return Err(self.unsupported("`Regex.new` without one pattern", expr.span));
+            }
+            let pattern = self.coerce_expr(&args[0].value, CType::Text)?;
+            let Some(parse_enum) = self.main_enums.get("ParseError").copied() else {
+                return Err(self.unsupported("the `ParseError` type", expr.span));
+            };
+            let id = self.result_type(CType::Regex, self.enum_ctype(parse_enum));
+            let helper = self.add_res_helper(id, "MStr *pattern", &format!("    bool ok = false;\n    MRx *regex = m_rt_regex_new(pattern, &ok);\n    if (ok) return m_res_{id}_ok(regex);\n    MStr *message = m_rt_error();\n    if (!message || message->len == 0) message = m_text(\"invalid regular expression\");\n    return m_res_{id}_err(m_rt_gen_parse_error(message));"));
+            return Ok(format!("{helper}({pattern})"));
+        }
+        if path.len() == 2 && path[0] == "List" && (path[1] == "new" || path[1] == "of") {
+            let inferred_arg = match args.first() {
+                Some(arg) => Some(self.intern_list(self.ty(&arg.value)?)),
+                None => None,
+            };
+            let table_ty = self
+                .ty(expr)
+                .ok()
+                .filter(|ty| self.list_info(*ty).is_some());
+            let ty = match (inferred_arg, table_ty) {
+                (Some(inferred), Some(table)) => {
+                    let inferred_elem = self.list_info(inferred).map(|(elem, _, _, _)| elem);
+                    let table_elem = self.list_info(table).map(|(elem, _, _, _)| elem);
+                    if inferred_elem == table_elem
+                        || matches!(
+                            (inferred_elem, table_elem),
+                            (Some(CType::Int), Some(CType::Float))
+                        )
+                    {
+                        table
+                    } else {
+                        inferred
+                    }
+                }
+                (Some(inferred), None) => inferred,
+                (None, Some(table)) => table,
+                (None, None) => self.intern_list(CType::Text),
+            };
             let Some((element, prefix, _, _)) = self.list_info(ty) else {
                 return Err(self.unsupported("this `List` constructor", expr.span));
             };
@@ -5361,6 +10568,11 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 self.c_type_name(element),
                 codes.join(", ")
             ));
+        }
+        if path.len() == 3 && path[0] == "std" {
+            if let Some(code) = self.call_std_namespace(&path[1], &path[2], args, expr.span)? {
+                return Ok(code);
+            }
         }
         if path.len() != 1 {
             return self.call_user(&path, args, expr);
@@ -5397,10 +10609,52 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 };
                 Ok(format!("{function}({formatted})"))
             }
-            "input" | "readLine" | "readAll" | "write" | "writeln" | "println" | "eprint"
-            | "flush" => {
-                return Err(self.unsupported("`std.io` input and formatted output", expr.span))
+            "input" => {
+                if let Some(arg) = args.first() {
+                    let value = self.coerce_expr(&arg.value, CType::Text)?;
+                    let _ = format!("m_rt_stdout_write({value})");
+                    let opt = self.option_type(CType::Text);
+                    let helper = self.add_helper(format!("static mopt_{opt} @H@(void) {{\n    bool present = false;\n    MStr *line = m_rt_io_read_line(&present);\n    if (present) return m_opt_{opt}_some(line);\n    return m_opt_{opt}_none();\n}}\n"));
+                    return Ok(format!(
+                        "(m_rt_stdout_write({value}), m_opt_{opt}_or({helper}(), m_text(\"\")))"
+                    ));
+                }
+                let opt = self.option_type(CType::Text);
+                let helper = self.add_helper(format!("static mopt_{opt} @H@(void) {{\n    bool present = false;\n    MStr *line = m_rt_io_read_line(&present);\n    if (present) return m_opt_{opt}_some(line);\n    return m_opt_{opt}_none();\n}}\n"));
+                Ok(format!("m_opt_{opt}_or({helper}(), m_text(\"\"))"))
             }
+            "readLine" => {
+                let opt = self.option_type(CType::Text);
+                let helper = self.add_helper(format!("static mopt_{opt} @H@(void) {{\n    bool present = false;\n    MStr *line = m_rt_io_read_line(&present);\n    if (present) return m_opt_{opt}_some(line);\n    return m_opt_{opt}_none();\n}}\n"));
+                Ok(format!("{helper}()"))
+            }
+            "readAll" => Ok("m_rt_io_read_all()".into()),
+            "write" | "writeln" | "println" | "writeLine" | "eprint" | "eprintln" => {
+                if args.len() != 1 {
+                    return Err(self.unsupported(
+                        &format!("`{name}` without exactly one argument"),
+                        expr.span,
+                    ));
+                }
+                let value = self.expr(&args[0].value)?;
+                let ty = self.ty(&args[0].value)?;
+                let Some(formatted) = self.format_expr(ty, &value) else {
+                    return Err(self.unsupported(
+                        "writing this value type in the native backend",
+                        args[0].value.span,
+                    ));
+                };
+                let newline = name != "write" && name != "eprint";
+                let is_err = name.starts_with('e');
+                let function = match (is_err, newline) {
+                    (false, false) => "m_rt_stdout_write",
+                    (false, true) => "m_rt_stdout_writeln",
+                    (true, false) => "m_rt_stderr_write",
+                    (true, true) => "m_rt_stderr_writeln",
+                };
+                Ok(format!("{function}({formatted})"))
+            }
+            "flush" => Ok("m_rt_stdout_flush()".into()),
             "panic" => {
                 if args.len() != 1 {
                     return Err(self.unsupported("`panic` without one argument", expr.span));
@@ -5441,12 +10695,24 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             "gcd" | "lcm" | "factorial" | "randomInt" => Some(CType::Int),
             "isPrime" | "isNaN" | "isInfinite" | "randomBool" => Some(CType::Bool),
             "seed" => Some(CType::Unit),
-            "sqrt" | "cbrt" | "pow" | "exp" | "ln" | "log2" | "log10" | "sin" | "cos" | "tan"
-            | "asin" | "acos" | "atan" | "atan2" | "sinh" | "cosh" | "tanh" | "floor" | "ceil"
-            | "round" | "trunc" | "hypot" | "sign" | "lerp" | "inverseLerp" | "remap"
-            | "smoothstep" | "degrees" | "radians" | "random" | "randomRange" | "randomNormal"
-            | "randomGaussian" | "noise" | "noise2" | "perlin" | "perlin2" | "fbm" | "fbm1" => {
-                Some(CType::Float)
+            "sqrt" | "cbrt" | "pow" | "exp" | "ln" | "log" | "log2" | "log10" | "sin" | "cos"
+            | "tan" | "asin" | "acos" | "atan" | "atan2" | "sinh" | "cosh" | "tanh" | "floor"
+            | "ceil" | "round" | "trunc" | "hypot" | "sign" | "lerp" | "inverseLerp" | "remap"
+            | "smoothstep" | "degrees" | "radians" | "fract" | "wrap" | "roundTo"
+            | "moveTowards" | "random" | "randomRange" | "randomNormal" | "randomGaussian"
+            | "noise" | "noise2" | "perlin" | "perlin2" | "fbm" | "fbm1" => Some(CType::Float),
+            "approxEqual" => Some(CType::Bool),
+            "shuffle" => args
+                .first()
+                .and_then(|a| self.expr_type_robust(&a.value))
+                .or_else(|| args.first().and_then(|a| self.ty(&a.value).ok())),
+            "randomChoice" => {
+                let list_ty = args
+                    .first()
+                    .and_then(|a| self.expr_type_robust(&a.value))
+                    .or_else(|| args.first().and_then(|a| self.ty(&a.value).ok()))?;
+                let (element, _, _, _) = self.list_info(list_ty)?;
+                Some(CType::Option(self.option_type(element)))
             }
             _ => None,
         }
@@ -5503,6 +10769,66 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                     }
                     _ => return Err(self.unsupported("this std.math function", span)),
                 }
+            }
+            "log" => {
+                let value = self.math_float_arg(args, 0, name, span)?;
+                let base = self.math_float_arg(args, 1, name, span)?;
+                format!("m_math_log({value}, {base})")
+            }
+            "fract" => {
+                let value = self.math_float_arg(args, 0, name, span)?;
+                format!("m_math_fract({value})")
+            }
+            "wrap" => {
+                let value = self.math_float_arg(args, 0, name, span)?;
+                let min = self.math_float_arg(args, 1, name, span)?;
+                let max = self.math_float_arg(args, 2, name, span)?;
+                format!("m_math_wrap({value}, {min}, {max})")
+            }
+            "roundTo" => {
+                let value = self.math_float_arg(args, 0, name, span)?;
+                let digits = self.math_int_arg(args, 1, name, span)?;
+                format!("m_math_round_to({value}, {digits})")
+            }
+            "approxEqual" => {
+                let a = self.math_float_arg(args, 0, name, span)?;
+                let b = self.math_float_arg(args, 1, name, span)?;
+                let epsilon = self.math_float_arg(args, 2, name, span)?;
+                format!("m_math_approx_equal({a}, {b}, {epsilon})")
+            }
+            "moveTowards" => {
+                let current = self.math_float_arg(args, 0, name, span)?;
+                let target = self.math_float_arg(args, 1, name, span)?;
+                let limit = self.math_float_arg(args, 2, name, span)?;
+                format!("m_math_move_towards({current}, {target}, {limit})")
+            }
+            "shuffle" => {
+                let Some(arg) = args.first() else {
+                    return Err(self.unsupported("`std.math.shuffle` argument", span));
+                };
+                let list_ty = self.ty(&arg.value)?;
+                let Some((element, prefix, c_name, _)) = self.list_info(list_ty) else {
+                    return Err(self.unsupported("`std.math.shuffle` needs a list", span));
+                };
+                let elem_c = self.c_type_name(element);
+                let recv = self.expr(&arg.value)?;
+                let helper = self.add_helper(format!("static {c_name} @H@({c_name} list) {{\n    {c_name} out = {prefix}_slice(list, 0, list.len);\n    for (size_t i = out.len; i > 1; i--) {{\n        size_t j = (size_t)m_math_random_int(0, (int64_t)(i - 1));\n        {elem_c} temp = out.items[i - 1]; out.items[i - 1] = out.items[j]; out.items[j] = temp;\n    }}\n    return out;\n}}\n"));
+                return Ok(Some(format!("{helper}({recv})")));
+            }
+            "randomChoice" => {
+                let Some(arg) = args.first() else {
+                    return Err(self.unsupported("`std.math.randomChoice` argument", span));
+                };
+                let list_ty = self.ty(&arg.value)?;
+                let Some((element, _, c_name, _)) = self.list_info(list_ty) else {
+                    return Err(self.unsupported("`std.math.randomChoice` needs a list", span));
+                };
+                let elem_c = self.c_type_name(element);
+                let opt = self.option_type(element);
+                let recv = self.expr(&arg.value)?;
+                let helper = self.add_helper(format!("static mopt_{opt} @H@({c_name} list) {{\n    if (!list.len) return m_opt_{opt}_none();\n    size_t index = (size_t)m_math_random_int(0, (int64_t)(list.len - 1));\n    return m_opt_{opt}_some(list.items[index]);\n}}\n"));
+                let _ = elem_c;
+                return Ok(Some(format!("{helper}({recv})")));
             }
             "sqrt" | "cbrt" | "exp" | "ln" | "log2" | "log10" | "sin" | "cos" | "tan" | "asin"
             | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "floor" | "ceil" | "round" | "trunc"
@@ -5677,6 +11003,889 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
         }
     }
 
+    fn std_call_type(&self, namespace: &str, name: &str, args: &[Arg]) -> Option<CType> {
+        match namespace {
+            "fs" => match name {
+                "join" | "resolve" | "separator" | "normalize" => Some(CType::Text),
+                "isAbsolute" => Some(CType::Bool),
+                "components" => Some(CType::TextList),
+                "parent" | "fileName" | "fileStem" | "extension" => {
+                    Some(CType::Option(self.option_type(CType::Text)))
+                }
+                _ => None,
+            },
+            "sys" => match name {
+                "osName" | "arch" | "family" | "pathSeparator" | "lineSeparator" | "tempDir" => {
+                    Some(CType::Text)
+                }
+                "cpuCount" => Some(CType::Int),
+                "env" => Some(CType::Option(self.option_type(CType::Text))),
+                _ => None,
+            },
+            "time" => match name {
+                "formatIso" | "formatDuration" => Some(CType::Text),
+                "year" | "month" | "day" | "hour" | "minute" | "second" | "millisecond"
+                | "weekday" | "dayOfYear" | "startOfDay" | "daysInMonth" => Some(CType::Int),
+                "isLeapYear" => Some(CType::Bool),
+                "parseIso" | "fromParts" => {
+                    let parse_enum = self.main_enums.get("ParseError").copied()?;
+                    Some(CType::Result(
+                        self.result_type(CType::Int, self.enum_ctype(parse_enum)),
+                    ))
+                }
+                _ => None,
+            },
+            "text" => match name {
+                "trim" | "toLower" | "toUpper" | "join" | "repeat" | "replace" => Some(CType::Text),
+                "split" | "splitWhitespace" | "lines" | "chars" => Some(CType::TextList),
+                "regexFindAll" | "regexSplit" => {
+                    let parse_enum = self.main_enums.get("ParseError").copied()?;
+                    Some(CType::Result(
+                        self.result_type(CType::TextList, self.enum_ctype(parse_enum)),
+                    ))
+                }
+                "bytes" | "encodeUtf8" | "encodeUtf16" | "encodeUtf32Le" | "encodeUtf32Be"
+                | "codePoints" | "encodeHexBytes" | "encodeBase64Bytes" => Some(CType::IntList),
+                "normalizeNfc" | "normalizeNfd" | "stripAccents" => Some(CType::Text),
+                "contains" | "startsWith" | "endsWith" | "regexIsValid" | "isDigit"
+                | "isLetter" | "isAlphabetic" | "isUppercase" | "isLowercase" | "isWhitespace" => {
+                    Some(CType::Bool)
+                }
+                "regexMatch" => {
+                    let parse_enum = self.main_enums.get("ParseError").copied()?;
+                    Some(CType::Result(
+                        self.result_type(CType::Bool, self.enum_ctype(parse_enum)),
+                    ))
+                }
+                "charAt" => Some(CType::Option(self.option_type(CType::Text))),
+                "regexFind" => {
+                    let parse_enum = self.main_enums.get("ParseError").copied()?;
+                    Some(CType::Result(self.result_type(
+                        CType::Option(self.option_type(CType::Text)),
+                        self.enum_ctype(parse_enum),
+                    )))
+                }
+                "regexFindIndex" => {
+                    let parse_enum = self.main_enums.get("ParseError").copied()?;
+                    Some(CType::Result(self.result_type(
+                        CType::Option(self.option_type(CType::Int)),
+                        self.enum_ctype(parse_enum),
+                    )))
+                }
+                "encodeHex" | "encodeBase64" | "encodeUrl" => Some(CType::Text),
+                "regexReplace" => {
+                    let parse_enum = self.main_enums.get("ParseError").copied()?;
+                    Some(CType::Result(
+                        self.result_type(CType::Text, self.enum_ctype(parse_enum)),
+                    ))
+                }
+                "decodeUtf8" | "decodeHex" | "decodeBase64" | "decodeUrl" | "decodeUtf16"
+                | "fromCodePoints" | "decodeHexBytes" | "decodeBase64Bytes" | "decodeUtf32"
+                | "decodeUtf32Le" | "decodeUtf32Be" => {
+                    let parse_enum = self.main_enums.get("ParseError").copied()?;
+                    let ok_ty = match name {
+                        "decodeHexBytes" | "decodeBase64Bytes" => CType::IntList,
+                        _ => CType::Text,
+                    };
+                    Some(CType::Result(
+                        self.result_type(ok_ty, self.enum_ctype(parse_enum)),
+                    ))
+                }
+                _ => None,
+            },
+            "collections" => match name {
+                "unique" | "reverse" | "sort" | "sortBy" | "intersperse" => args
+                    .first()
+                    .and_then(|a| self.expr_type_robust(&a.value))
+                    .or_else(|| args.first().and_then(|a| self.ty(&a.value).ok())),
+                "flatten" => {
+                    let list_ty = args
+                        .first()
+                        .and_then(|a| self.expr_type_robust(&a.value))
+                        .or_else(|| args.first().and_then(|a| self.ty(&a.value).ok()))?;
+                    let (outer_elem, _, _, _) = self.list_info(list_ty)?;
+                    let (inner_elem, _, _, _) = self.list_info(outer_elem)?;
+                    Some(self.intern_list(inner_elem))
+                }
+                "binarySearch" => Some(CType::Option(self.option_type(CType::Int))),
+                "groupBy" => {
+                    let list_ty = args
+                        .first()
+                        .and_then(|a| self.expr_type_robust(&a.value))
+                        .or_else(|| args.first().and_then(|a| self.ty(&a.value).ok()))?;
+                    let (elem, _, _, _) = self.list_info(list_ty)?;
+                    let CType::Function(fid) = self.ty(&args.get(1)?.value).ok()? else {
+                        return None;
+                    };
+                    let key = self.fn_type(fid).ret;
+                    Some(CType::Map(self.intern_map(key, self.intern_list(elem))))
+                }
+                _ => None,
+            },
+            "core" => match name {
+                "toText" | "typeName" => Some(CType::Text),
+                "identity" => args
+                    .first()
+                    .and_then(|a| self.expr_type_robust(&a.value))
+                    .or_else(|| args.first().and_then(|a| self.ty(&a.value).ok())),
+                "compare" => Some(CType::Int),
+                _ => None,
+            },
+            "io" => match name {
+                "write" | "writeln" | "println" | "writeLine" | "eprint" | "eprintln" | "flush" => {
+                    Some(CType::Unit)
+                }
+                "readLine" => Some(CType::Option(self.option_type(CType::Text))),
+                "readAll" | "input" => Some(CType::Text),
+                _ => None,
+            },
+            _ => self.std_call_result_type(namespace, name, args),
+        }
+    }
+
+    fn call_std_text(&mut self, name: &str, args: &[Arg], span: Span) -> Cg<Option<String>> {
+        let text_arg = |this: &mut Self, index: usize| -> Cg<String> {
+            match args.get(index) {
+                Some(arg) => this.coerce_expr(&arg.value, CType::Text),
+                None => Err(this.unsupported(&format!("`std.text.{name}` argument {index}"), span)),
+            }
+        };
+        let int_arg = |this: &mut Self, index: usize| -> Cg<String> {
+            match args.get(index) {
+                Some(arg) => this.coerce_expr(&arg.value, CType::Int),
+                None => Err(this.unsupported(&format!("`std.text.{name}` argument {index}"), span)),
+            }
+        };
+        let parse_error_value =
+            |message: &str| -> String { format!("m_rt_gen_parse_error({message})") };
+        let result_helper =
+            |this: &mut Self, ok_ty: CType, param: &str, body: String| -> Cg<String> {
+                let Some(parse_enum) = this.main_enums.get("ParseError").copied() else {
+                    return Err(this.unsupported("the `ParseError` type", span));
+                };
+                let id = this.result_type(ok_ty, this.enum_ctype(parse_enum));
+                Ok(this.add_res_helper(id, param, &body.replace("@ID@", &id.to_string())))
+            };
+        match name {
+            "trim" => {
+                let t = text_arg(self, 0)?;
+                Ok(Some(format!(
+                    "m_rt_text_trim_end(m_rt_text_trim_start({t}))"
+                )))
+            }
+            "toLower" => {
+                let t = text_arg(self, 0)?;
+                Ok(Some(format!("m_rt_text_to_lower({t})")))
+            }
+            "toUpper" => {
+                let t = text_arg(self, 0)?;
+                Ok(Some(format!("m_rt_text_to_upper({t})")))
+            }
+            "splitWhitespace" => {
+                let t = text_arg(self, 0)?;
+                Ok(Some(format!("m_text_split_whitespace({t})")))
+            }
+            "chars" => {
+                let t = text_arg(self, 0)?;
+                Ok(Some(format!("m_rt_text_chars({t})")))
+            }
+            "lines" => {
+                let t = text_arg(self, 0)?;
+                Ok(Some(format!("m_text_lines({t})")))
+            }
+            "bytes" | "encodeUtf8" => {
+                let t = text_arg(self, 0)?;
+                Ok(Some(format!("m_rt_encode_utf8({t})")))
+            }
+            "split" => {
+                let t = text_arg(self, 0)?;
+                let s = text_arg(self, 1)?;
+                Ok(Some(format!("m_text_split({t}, {s})")))
+            }
+            "contains" | "startsWith" | "endsWith" => {
+                let t = text_arg(self, 0)?;
+                let n = text_arg(self, 1)?;
+                let f = match name {
+                    "contains" => "m_text_contains",
+                    "startsWith" => "m_text_starts_with",
+                    _ => "m_text_ends_with",
+                };
+                Ok(Some(format!("{f}({t}, {n})")))
+            }
+            "replace" => {
+                let t = text_arg(self, 0)?;
+                let f = text_arg(self, 1)?;
+                let to = text_arg(self, 2)?;
+                Ok(Some(format!("m_text_replace({t}, {f}, {to})")))
+            }
+            "repeat" => {
+                let t = text_arg(self, 0)?;
+                let n = int_arg(self, 1)?;
+                Ok(Some(format!("m_rt_text_repeat({t}, {n})")))
+            }
+            "charAt" => {
+                let t = text_arg(self, 0)?;
+                let i = int_arg(self, 1)?;
+                let opt = self.option_type(CType::Text);
+                let helper=self.add_helper(format!("static mopt_{opt} @H@(MStr *text, int64_t index) {{\n    bool present = false;\n    MStr *out = m_rt_text_char_at(text, index, &present);\n    if (present) return m_opt_{opt}_some(out);\n    return m_opt_{opt}_none();\n}}\n"));
+                Ok(Some(format!("{helper}({t}, {i})")))
+            }
+            "join" => {
+                let list = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::TextList)?,
+                    None => return Err(self.unsupported("std.text.join without a list", span)),
+                };
+                let sep = text_arg(self, 1)?;
+                let helper = self.add_helper("static MStr *@H@(MStrList list, MStr *separator) {\n    MBuf out = {0};\n    for (size_t i = 0; i < list.len; i++) {\n        if (i > 0) m_buf_push(&out, separator->data, separator->len);\n        m_buf_push(&out, list.items[i]->data, list.items[i]->len);\n    }\n    return m_buf_text(&out);\n}\n".into());
+                Ok(Some(format!("{helper}({list}, {sep})")))
+            }
+            "decodeUtf8" => {
+                let bytes = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::IntList)?,
+                    None => return Err(self.unsupported("std.text.decodeUtf8 without bytes", span)),
+                };
+                let h = result_helper(self, CType::Text, "MIntList bytes", "    bool ok = false;\n    MStr *out = m_rt_decode_utf8(bytes, &ok);\n    if (ok) return m_res_@ID@_ok(out);\n    MStr *message = m_rt_error();\n    if (!message || message->len == 0) message = m_text(\"invalid UTF-8\");\n    return m_res_@ID@_err(m_rt_gen_parse_error(message));".into())?;
+                Ok(Some(format!("{h}({bytes})")))
+            }
+            "codePoints" => {
+                let t = text_arg(self, 0)?;
+                Ok(Some(format!("m_rt_code_points({t})")))
+            }
+            "fromCodePoints" => {
+                let list = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::IntList)?,
+                    None => {
+                        return Err(self.unsupported("std.text.fromCodePoints without values", span))
+                    }
+                };
+                let h = result_helper(self, CType::Text, "MIntList values", "    bool ok = false;\n    MStr *out = m_rt_from_code_points(values, &ok);\n    if (ok) return m_res_@ID@_ok(out);\n    MStr *message = m_rt_error();\n    if (!message || message->len == 0) message = m_text(\"invalid code point\");\n    return m_res_@ID@_err(m_rt_gen_parse_error(message));".into())?;
+                Ok(Some(format!("{h}({list})")))
+            }
+            "encodeHex" => {
+                let t = text_arg(self, 0)?;
+                Ok(Some(format!("m_rt_encode_hex({t})")))
+            }
+            "decodeHex" => {
+                let t = text_arg(self, 0)?;
+                let h = result_helper(self, CType::Text, "MStr *text", "    bool ok = false;\n    MStr *out = m_rt_decode_hex(text, &ok);\n    if (ok) return m_res_@ID@_ok(out);\n    MStr *message = m_rt_error();\n    if (!message || message->len == 0) message = m_text(\"invalid hex\");\n    return m_res_@ID@_err(m_rt_gen_parse_error(message));".into())?;
+                Ok(Some(format!("{h}({t})")))
+            }
+            "encodeBase64" => {
+                let t = text_arg(self, 0)?;
+                Ok(Some(format!("m_rt_encode_base64({t})")))
+            }
+            "decodeBase64" => {
+                let t = text_arg(self, 0)?;
+                let h = result_helper(self, CType::Text, "MStr *text", "    bool ok = false;\n    MStr *out = m_rt_decode_base64(text, &ok);\n    if (ok) return m_res_@ID@_ok(out);\n    MStr *message = m_rt_error();\n    if (!message || message->len == 0) message = m_text(\"invalid Base64\");\n    return m_res_@ID@_err(m_rt_gen_parse_error(message));".into())?;
+                Ok(Some(format!("{h}({t})")))
+            }
+            "encodeUrl" => {
+                let t = text_arg(self, 0)?;
+                Ok(Some(format!("m_rt_url_encode({t})")))
+            }
+            "decodeUrl" => {
+                let t = text_arg(self, 0)?;
+                let h = result_helper(self, CType::Text, "MStr *text", "    bool ok = false;\n    MStr *out = m_rt_url_decode(text, &ok);\n    if (ok) return m_res_@ID@_ok(out);\n    return m_res_@ID@_err(m_rt_gen_parse_error(m_text(\"invalid URL encoding\")));".into())?;
+                Ok(Some(format!("{h}({t})")))
+            }
+            "encodeUtf16" | "decodeUtf16" => {
+                if name == "encodeUtf16" {
+                    let t = text_arg(self, 0)?;
+                    Ok(Some(format!("m_rt_encode_utf16_bom({t})")))
+                } else {
+                    let bytes = match args.get(0) {
+                        Some(arg) => self.coerce_expr(&arg.value, CType::IntList)?,
+                        None => {
+                            return Err(self.unsupported("std.text.decodeUtf16 without bytes", span))
+                        }
+                    };
+                    let h = result_helper(self, CType::Text, "MIntList bytes", "    bool ok = false;\n    MStr *out = m_rt_decode_utf16_bom(bytes, &ok);\n    if (ok) return m_res_@ID@_ok(out);\n    MStr *message = m_rt_error();\n    if (!message || message->len == 0) message = m_text(\"invalid UTF-16\");\n    return m_res_@ID@_err(m_rt_gen_parse_error(message));".into())?;
+                    Ok(Some(format!("{h}({bytes})")))
+                }
+            }
+            "encodeHexBytes" | "encodeBase64Bytes" => {
+                let bytes = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::IntList)?,
+                    None => {
+                        return Err(
+                            self.unsupported(&format!("std.text.{name} without bytes"), span)
+                        )
+                    }
+                };
+                let func = if name == "encodeHexBytes" {
+                    "m_rt_encode_hex_bytes"
+                } else {
+                    "m_rt_encode_base64_bytes"
+                };
+                let h = result_helper(self, CType::Text, "MIntList bytes", format!("    bool ok = false;\n    MStr *out = {func}(bytes, &ok);\n    if (ok) return m_res_@ID@_ok(out);\n    MStr *message = m_rt_error();\n    if (!message || message->len == 0) message = m_text(\"invalid bytes\");\n    return m_res_@ID@_err(m_rt_gen_parse_error(message));"))?;
+                Ok(Some(format!("{h}({bytes})")))
+            }
+            "decodeHexBytes" | "decodeBase64Bytes" => {
+                let t = text_arg(self, 0)?;
+                let func = if name == "decodeHexBytes" {
+                    "m_rt_decode_hex_bytes"
+                } else {
+                    "m_rt_decode_base64_bytes"
+                };
+                let h = result_helper(self, CType::IntList, "MStr *text", format!("    bool ok = false;\n    MIntList out = {func}(text, &ok);\n    if (ok) return m_res_@ID@_ok(out);\n    MStr *message = m_rt_error();\n    if (!message || message->len == 0) message = m_text(\"invalid encoded text\");\n    return m_res_@ID@_err(m_rt_gen_parse_error(message));"))?;
+                Ok(Some(format!("{h}({t})")))
+            }
+            "encodeUtf32Le" => {
+                let t = text_arg(self, 0)?;
+                Ok(Some(format!("m_rt_encode_utf32le({t})")))
+            }
+            "encodeUtf32Be" => {
+                let t = text_arg(self, 0)?;
+                Ok(Some(format!("m_rt_encode_utf32be({t})")))
+            }
+            "decodeUtf32Le" | "decodeUtf32Be" => {
+                let units = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::IntList)?,
+                    None => {
+                        return Err(self.unsupported("std.text.decodeUtf32 without units", span))
+                    }
+                };
+                let func = if name == "decodeUtf32Le" {
+                    "m_rt_decode_utf32le"
+                } else {
+                    "m_rt_decode_utf32be"
+                };
+                let h = result_helper(self, CType::Text, "MIntList units", format!("    bool ok = false;\n    MStr *out = {func}(units, &ok);\n    if (ok) return m_res_@ID@_ok(out);\n    MStr *message = m_rt_error();\n    if (!message || message->len == 0) message = m_text(\"invalid UTF-32\");\n    return m_res_@ID@_err(m_rt_gen_parse_error(message));"))?;
+                Ok(Some(format!("{h}({units})")))
+            }
+            "normalizeNfc" => {
+                let t = text_arg(self, 0)?;
+                Ok(Some(format!("m_rt_normalize_nfc({t})")))
+            }
+            "normalizeNfd" => {
+                let t = text_arg(self, 0)?;
+                Ok(Some(format!("m_rt_normalize_nfd({t})")))
+            }
+            "stripAccents" => {
+                let t = text_arg(self, 0)?;
+                Ok(Some(format!("m_rt_strip_accents({t})")))
+            }
+            "isDigit" | "isLetter" | "isAlphabetic" | "isUppercase" | "isLowercase"
+            | "isWhitespace" => {
+                let value = match args.get(0) {
+                    Some(arg) => self.coerce_expr(&arg.value, CType::Int)?,
+                    None => return Err(self.unsupported("std.text character argument", span)),
+                };
+                let func = match name {
+                    "isDigit" => "m_rt_is_digit",
+                    "isLetter" => "m_rt_is_alpha",
+                    "isAlphabetic" => "m_rt_is_alpha",
+                    "isUppercase" => "m_rt_is_upper",
+                    "isLowercase" => "m_rt_is_lower",
+                    _ => "m_rt_is_space",
+                };
+                Ok(Some(format!("{func}((uint32_t)({value}))")))
+            }
+            "regexIsValid" => {
+                let p = text_arg(self, 0)?;
+                Ok(Some(format!("m_rt_regex_text_is_valid({p})")))
+            }
+            "regexMatch" => {
+                let t = text_arg(self, 0)?;
+                let p = text_arg(self, 1)?;
+                let parse_enum = self.main_enums.get("ParseError").copied().unwrap();
+                let id = self.result_type(CType::Bool, self.enum_ctype(parse_enum));
+                let helper = self.add_res_helper(id, "MStr *text, MStr *pattern", &format!("    bool ok = false;\n    bool matched = m_rt_regex_text_is_match(text, pattern, &ok);\n    if (!ok) {{ MStr *m = m_rt_error(); return m_res_{id}_err(m_rt_gen_parse_error(m && m->len ? m : m_text(\"invalid regular expression\"))); }}\n    return m_res_{id}_ok(matched);"));
+                Ok(Some(format!("{helper}({t}, {p})")))
+            }
+            "regexFind" => {
+                let t = text_arg(self, 0)?;
+                let p = text_arg(self, 1)?;
+                let opt = self.option_type(CType::Text);
+                let parse_enum = self.main_enums.get("ParseError").copied().unwrap();
+                let id = self.result_type(CType::Option(opt), self.enum_ctype(parse_enum));
+                let helper = self.add_res_helper(id, "MStr *text, MStr *pattern", &format!("    bool ok = false, found = false; MRxMatch match; memset(&match, 0, sizeof(match));\n    m_rt_regex_text_find(text, pattern, &ok, &found, &match);\n    if (!ok) {{ MStr *m = m_rt_error(); return m_res_{id}_err(m_rt_gen_parse_error(m && m->len ? m : m_text(\"invalid regular expression\"))); }}\n    if (!found) return m_res_{id}_ok(m_opt_{opt}_none());\n    MStr *out = m_text_n(match.text->data, match.text->len);\n    m_rt_regex_match_free(&match);\n    return m_res_{id}_ok(m_opt_{opt}_some(out));"));
+                Ok(Some(format!("{helper}({t}, {p})")))
+            }
+            "regexFindIndex" => {
+                let t = text_arg(self, 0)?;
+                let p = text_arg(self, 1)?;
+                let opt = self.option_type(CType::Int);
+                let parse_enum = self.main_enums.get("ParseError").copied().unwrap();
+                let id = self.result_type(CType::Option(opt), self.enum_ctype(parse_enum));
+                let helper = self.add_res_helper(id, "MStr *text, MStr *pattern", &format!("    bool ok = false, found = false; MRxMatch match; memset(&match, 0, sizeof(match));\n    m_rt_regex_text_find(text, pattern, &ok, &found, &match);\n    if (!ok) {{ MStr *m = m_rt_error(); return m_res_{id}_err(m_rt_gen_parse_error(m && m->len ? m : m_text(\"invalid regular expression\"))); }}\n    if (!found) return m_res_{id}_ok(m_opt_{opt}_none());\n    int64_t index = (int64_t)match.start;\n    m_rt_regex_match_free(&match);\n    return m_res_{id}_ok(m_opt_{opt}_some(index));"));
+                Ok(Some(format!("{helper}({t}, {p})")))
+            }
+            "regexFindAll" => {
+                let t = text_arg(self, 0)?;
+                let p = text_arg(self, 1)?;
+                let parse_enum = self.main_enums.get("ParseError").copied().unwrap();
+                let id = self.result_type(CType::TextList, self.enum_ctype(parse_enum));
+                let helper = self.add_res_helper(id, "MStr *text, MStr *pattern", &format!("    bool ok = false;\n    MStrList out = m_rt_regex_text_find_all(text, pattern, &ok);\n    if (!ok) {{ MStr *m = m_rt_error(); return m_res_{id}_err(m_rt_gen_parse_error(m && m->len ? m : m_text(\"invalid regular expression\"))); }}\n    return m_res_{id}_ok(out);"));
+                Ok(Some(format!("{helper}({t}, {p})")))
+            }
+            "regexSplit" => {
+                let t = text_arg(self, 0)?;
+                let p = text_arg(self, 1)?;
+                let parse_enum = self.main_enums.get("ParseError").copied().unwrap();
+                let id = self.result_type(CType::TextList, self.enum_ctype(parse_enum));
+                let helper = self.add_res_helper(id, "MStr *text, MStr *pattern", &format!("    bool ok = false;\n    MStrList out = m_rt_regex_text_split(text, pattern, &ok);\n    if (!ok) {{ MStr *m = m_rt_error(); return m_res_{id}_err(m_rt_gen_parse_error(m && m->len ? m : m_text(\"invalid regular expression\"))); }}\n    return m_res_{id}_ok(out);"));
+                Ok(Some(format!("{helper}({t}, {p})")))
+            }
+            "regexReplace" => {
+                let t = text_arg(self, 0)?;
+                let p = text_arg(self, 1)?;
+                let r = text_arg(self, 2)?;
+                let parse_enum = self.main_enums.get("ParseError").copied().unwrap();
+                let id = self.result_type(CType::Text, self.enum_ctype(parse_enum));
+                let helper = self.add_res_helper(id, "MStr *text, MStr *pattern, MStr *replacement", &format!("    bool ok = false;\n    MStr *out = m_rt_regex_text_replace(text, pattern, replacement, &ok);\n    if (!ok) {{ MStr *m = m_rt_error(); return m_res_{id}_err(m_rt_gen_parse_error(m && m->len ? m : m_text(\"invalid regular expression\"))); }}\n    return m_res_{id}_ok(out);"));
+                Ok(Some(format!("{helper}({t}, {p}, {r})")))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn call_std_collections(&mut self, name: &str, args: &[Arg], span: Span) -> Cg<Option<String>> {
+        let need = |this: &Self, count: usize| -> Cg<()> {
+            if args.len() != count {
+                return Err(this.unsupported(
+                    &format!("`std.collections.{name}` with {} argument(s)", args.len()),
+                    span,
+                ));
+            }
+            Ok(())
+        };
+        let first_list = |this: &mut Self| -> Cg<(CType, CType, String, String, String, String)> {
+            let Some(arg) = args.get(0) else {
+                return Err(this.unsupported(&format!("`std.collections.{name}` argument 0"), span));
+            };
+            let list_ty = this.ty(&arg.value)?;
+            let Some((element, prefix, c_name, _)) = this.list_info(list_ty) else {
+                return Err(
+                    this.unsupported(&format!("`std.collections.{name}` needs a list"), span)
+                );
+            };
+            let code = this.expr(&arg.value)?;
+            let elem_c = this.c_type_name(element);
+            Ok((list_ty, element, prefix, c_name, code, elem_c))
+        };
+        match name {
+            "zip" | "enumerate" => {
+                need(self, if name == "zip" { 2 } else { 1 })?;
+                let (_, element, _, c_name, recv, _) = first_list(self)?;
+                let Some(result_ty) = self
+                    .types
+                    .get(&span.start)
+                    .cloned()
+                    .and_then(|ty| self.c_type_from_ty(&ty, span).ok())
+                else {
+                    return Err(self
+                        .unsupported(&format!("the `std.collections.{name}` result type"), span));
+                };
+                let Some((tuple_ty, out_prefix, out_name, _)) = self.list_info(result_ty) else {
+                    return Err(self
+                        .unsupported(&format!("the `std.collections.{name}` result type"), span));
+                };
+                let CType::Struct(ti) = tuple_ty else {
+                    return Err(self.unsupported(
+                        &format!("the `std.collections.{name}` tuple element"),
+                        span,
+                    ));
+                };
+                let fields = self.structs[ti].fields.clone();
+                if fields.len() != 2 {
+                    return Err(self
+                        .unsupported(&format!("the `std.collections.{name}` tuple arity"), span));
+                }
+                let (f0_name, f0_ty) = fields[0].clone();
+                let (f1_name, f1_ty) = fields[1].clone();
+                let tuple_c = self.c_type_name(tuple_ty);
+                let (helper, call) = if name == "zip" {
+                    let Some(second) = args.get(1) else {
+                        return Err(self.unsupported("`std.collections.zip` argument 1", span));
+                    };
+                    let second_ty = self.ty(&second.value)?;
+                    let Some((second_elem, _, second_name, _)) = self.list_info(second_ty) else {
+                        return Err(self.unsupported("`std.collections.zip` needs a list", span));
+                    };
+                    let other = self.expr(&second.value)?;
+                    let left_value = self.convert_code("a.items[i]", element, f0_ty)?;
+                    let right_value = self.convert_code("b.items[i]", second_elem, f1_ty)?;
+                    let helper = self.add_helper(format!(
+                        "static {out_name} @H@({c_name} a, {second_name} b) {{\n    {out_name} out = {out_prefix}_empty();\n    size_t n = a.len < b.len ? a.len : b.len;\n    for (size_t i = 0; i < n; i++) {{\n        {tuple_c} item; memset(&item, 0, sizeof(item));\n        item.{f0_name} = {left_value};\n        item.{f1_name} = {right_value};\n        {out_prefix}_push(&out, item);\n    }}\n    return out;\n}}\n"
+                    ));
+                    (helper, format!("({recv}, {other})"))
+                } else {
+                    let index_value = self.convert_code("(int64_t)i", CType::Int, f0_ty)?;
+                    let item_value = self.convert_code("list.items[i]", element, f1_ty)?;
+                    let helper = self.add_helper(format!(
+                        "static {out_name} @H@({c_name} list) {{\n    {out_name} out = {out_prefix}_empty();\n    for (size_t i = 0; i < list.len; i++) {{\n        {tuple_c} item; memset(&item, 0, sizeof(item));\n        item.{f0_name} = {index_value};\n        item.{f1_name} = {item_value};\n        {out_prefix}_push(&out, item);\n    }}\n    return out;\n}}\n"
+                    ));
+                    (helper, format!("({recv})"))
+                };
+                Ok(Some(format!("{helper}{call}")))
+            }
+            "flatten" => {
+                need(self, 1)?;
+                let (_, element, _, c_name, recv, _) = first_list(self)?;
+                let Some((inner_elem, _, inner_name, _)) = self.list_info(element) else {
+                    return Err(
+                        self.unsupported("`std.collections.flatten` needs a list of lists", span)
+                    );
+                };
+                let out_ty = self.intern_list(inner_elem);
+                let Some((_, out_prefix, out_name, _)) = self.list_info(out_ty) else {
+                    return Err(self.unsupported("the `std.collections.flatten` result type", span));
+                };
+                let helper = self.add_helper(format!(
+                    "static {out_name} @H@({c_name} list) {{\n    {out_name} out = {out_prefix}_empty();\n    for (size_t i = 0; i < list.len; i++) {{\n        {inner_name} inner = list.items[i];\n        for (size_t j = 0; j < inner.len; j++) {out_prefix}_push(&out, inner.items[j]);\n    }}\n    return out;\n}}\n"
+                ));
+                Ok(Some(format!("{helper}({recv})")))
+            }
+            "unique" => {
+                need(self, 1)?;
+                let (_, element, prefix, c_name, recv, elem_c) = first_list(self)?;
+                let eq = self.eq_code(element, "out.items[j]", "item");
+                let helper = self.add_helper(format!(
+                    "static {c_name} @H@({c_name} list) {{\n    {c_name} out = {prefix}_empty();\n    for (size_t i = 0; i < list.len; i++) {{\n        {elem_c} item = list.items[i];\n        bool seen = false;\n        for (size_t j = 0; j < out.len; j++) {{ if ({eq}) {{ seen = true; break; }} }}\n        if (!seen) {prefix}_push(&out, item);\n    }}\n    return out;\n}}\n"
+                ));
+                Ok(Some(format!("{helper}({recv})")))
+            }
+            "groupBy" => {
+                need(self, 2)?;
+                let (_, element, _, c_name, recv, elem_c) = first_list(self)?;
+                let CType::Function(fid) = self.ty(&args[1].value)? else {
+                    return Err(self.unsupported("`std.collections.groupBy` callback", span));
+                };
+                let key_ty = self.fn_type(fid).ret;
+                let key_c = self.c_type_name(key_ty);
+                let value_ty = self.intern_list(element);
+                let Some((_, list_prefix, list_c, _)) = self.list_info(value_ty) else {
+                    return Err(self.unsupported("`std.collections.groupBy` value", span));
+                };
+                let map_id = self.intern_map(key_ty, value_ty);
+                let ctor = self.map_ctor_helper(map_id)?;
+                let closure = self.closure_arg(&args[1], span)?;
+                let helper = self.add_helper(format!(
+                    "static mmap_{map_id} *@H@({c_name} list, MClosure function) {{\n    {key_c} (*keyfn)(void *, {elem_c}) = ({key_c} (*)(void *, {elem_c}))function.invoke;\n    mmap_{map_id} *out = {ctor}();\n    for (size_t i = 0; i < list.len; i++) {{\n        {key_c} key = keyfn(function.env, list.items[i]);\n        {list_c} bucket; memset(&bucket, 0, sizeof(bucket));\n        if (!m_rt_map_get(out, &key, &bucket)) bucket = {list_prefix}_empty();\n        {list_prefix}_push(&bucket, list.items[i]);\n        m_rt_map_set(out, &key, &bucket);\n    }}\n    return out;\n}}\n"
+                ));
+                Ok(Some(format!("{helper}({recv}, {closure})")))
+            }
+            "partition" => {
+                need(self, 2)?;
+                let (_, element, _, c_name, recv, elem_c) = first_list(self)?;
+                let Some(result_ty) = self
+                    .types
+                    .get(&span.start)
+                    .cloned()
+                    .and_then(|ty| self.c_type_from_ty(&ty, span).ok())
+                else {
+                    return Err(
+                        self.unsupported("the `std.collections.partition` result type", span)
+                    );
+                };
+                let CType::Struct(ti) = result_ty else {
+                    return Err(
+                        self.unsupported("the `std.collections.partition` result type", span)
+                    );
+                };
+                let fields = self.structs[ti].fields.clone();
+                if fields.len() != 2 {
+                    return Err(
+                        self.unsupported("the `std.collections.partition` tuple arity", span)
+                    );
+                }
+                let (f0_name, f0_ty) = fields[0].clone();
+                let (f1_name, f1_ty) = fields[1].clone();
+                let Some((_, left_prefix, left_c, _)) = self.list_info(f0_ty) else {
+                    return Err(self.unsupported("the `std.collections.partition` left type", span));
+                };
+                let Some((_, right_prefix, right_c, _)) = self.list_info(f1_ty) else {
+                    return Err(
+                        self.unsupported("the `std.collections.partition` right type", span)
+                    );
+                };
+                let tuple_c = self.c_type_name(result_ty);
+                let closure = self.closure_arg(&args[1], span)?;
+                let helper = self.add_helper(format!(
+                    "static {tuple_c} @H@({c_name} list, MClosure function) {{\n    {tuple_c} out; memset(&out, 0, sizeof(out));\n    {left_c} left = {left_prefix}_empty();\n    {right_c} right = {right_prefix}_empty();\n    bool (*fn)(void *, {elem_c}) = (bool (*)(void *, {elem_c}))function.invoke;\n    for (size_t i = 0; i < list.len; i++) {{\n        if (fn(function.env, list.items[i])) {left_prefix}_push(&left, list.items[i]);\n        else {right_prefix}_push(&right, list.items[i]);\n    }}\n    out.{f0_name} = left;\n    out.{f1_name} = right;\n    return out;\n}}\n"
+                ));
+                Ok(Some(format!("{helper}({recv}, {closure})")))
+            }
+            "binarySearch" => {
+                need(self, 2)?;
+                let (_, element, _, c_name, recv, elem_c) = first_list(self)?;
+                if !self.orderable(element) {
+                    return Err(
+                        self.unsupported("`std.collections.binarySearch` element type", span)
+                    );
+                }
+                let needle = self.coerce_expr(&args[1].value, element)?;
+                let greater = self.order_gt(element, "needle", "list.items[mid]");
+                let less = self.order_gt(element, "list.items[mid]", "needle");
+                let opt = self.option_type(CType::Int);
+                let helper = self.add_helper(format!(
+                    "static mopt_{opt} @H@({c_name} list, {elem_c} needle) {{\n    size_t low = 0, high = list.len;\n    bool found = false; int64_t index = 0;\n    while (low < high) {{\n        size_t mid = low + (high - low) / 2;\n        if ({greater}) high = mid;\n        else if ({less}) low = mid + 1;\n        else {{ index = (int64_t)mid; found = true; break; }}\n    }}\n    if (found) return m_opt_{opt}_some(index);\n    return m_opt_{opt}_none();\n}}\n"
+                ));
+                Ok(Some(format!("{helper}({recv}, {needle})")))
+            }
+            "sort" | "reverse" => {
+                need(self, 1)?;
+                let (_, element, prefix, _, recv, _) = first_list(self)?;
+                if name == "sort" && !self.orderable(element) {
+                    return Err(self.unsupported("`std.collections.sort` element type", span));
+                }
+                let func = if name == "sort" {
+                    format!("{prefix}_sorted")
+                } else {
+                    format!("{prefix}_reversed")
+                };
+                Ok(Some(format!("{func}({recv})")))
+            }
+            "sortBy" => {
+                need(self, 2)?;
+                let (_, element, prefix, c_name, recv, elem_c) = first_list(self)?;
+                let CType::Function(fid) = self.ty(&args[1].value)? else {
+                    return Err(self.unsupported("`std.collections.sortBy` callback", span));
+                };
+                let key_ty = self.fn_type(fid).ret;
+                if !self.orderable(key_ty) {
+                    return Err(self.unsupported("`std.collections.sortBy` key type", span));
+                }
+                let key_c = self.c_type_name(key_ty);
+                let compare = self.order_gt(key_ty, "previous_key", "current_key");
+                let closure = self.closure_arg(&args[1], span)?;
+                let helper = self.add_helper(format!(
+                    "static {c_name} @H@({c_name} list, MClosure function) {{\n    {c_name} out = {prefix}_slice(list, 0, list.len);\n    {key_c} (*key)(void *, {elem_c}) = ({key_c} (*)(void *, {elem_c}))function.invoke;\n    for (size_t i = 1; i < out.len; i++) {{\n        {elem_c} current = out.items[i];\n        {key_c} current_key = key(function.env, current);\n        size_t j = i;\n        while (j > 0) {{\n            {elem_c} previous = out.items[j - 1];\n            {key_c} previous_key = key(function.env, previous);\n            if (!({compare})) break;\n            out.items[j] = previous;\n            j--;\n        }}\n        out.items[j] = current;\n    }}\n    return out;\n}}\n"
+                ));
+                Ok(Some(format!("{helper}({recv}, {closure})")))
+            }
+            "intersperse" => {
+                need(self, 2)?;
+                let (_, element, prefix, c_name, recv, elem_c) = first_list(self)?;
+                let separator = self.coerce_expr(&args[1].value, element)?;
+                let helper = self.add_helper(format!(
+                    "static {c_name} @H@({c_name} list, {elem_c} separator) {{\n    {c_name} out = {prefix}_empty();\n    for (size_t i = 0; i < list.len; i++) {{\n        if (i > 0) {prefix}_push(&out, separator);\n        {prefix}_push(&out, list.items[i]);\n    }}\n    return out;\n}}\n"
+                ));
+                Ok(Some(format!("{helper}({recv}, {separator})")))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn call_std_namespace(
+        &mut self,
+        namespace: &str,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> Cg<Option<String>> {
+        let text_arg =
+            |this: &mut Self, index: usize| -> Cg<String> {
+                match args.get(index) {
+                    Some(arg) => this.coerce_expr(&arg.value, CType::Text),
+                    None => Err(this
+                        .unsupported(&format!("`std.{namespace}.{name}` argument {index}"), span)),
+                }
+            };
+        let int_arg =
+            |this: &mut Self, index: usize| -> Cg<String> {
+                match args.get(index) {
+                    Some(arg) => this.coerce_expr(&arg.value, CType::Int),
+                    None => Err(this
+                        .unsupported(&format!("`std.{namespace}.{name}` argument {index}"), span)),
+                }
+            };
+        match namespace {
+            "core" => match name {
+                "identity" => {
+                    let Some(arg) = args.first() else {
+                        return Err(self.unsupported("`std.core.identity` argument", span));
+                    };
+                    Ok(Some(self.expr(&arg.value)?))
+                }
+                "toText" => {
+                    let Some(arg) = args.first() else {
+                        return Err(self.unsupported("`std.core.toText` argument", span));
+                    };
+                    let ty = self
+                        .expr_type_robust(&arg.value)
+                        .or_else(|| self.ty(&arg.value).ok())
+                        .unwrap_or(CType::Int);
+                    let code = self.expr(&arg.value)?;
+                    self.format_expr(ty, &code)
+                        .map(Some)
+                        .ok_or_else(|| self.unsupported("`std.core.toText` argument type", span))
+                }
+                "typeName" => {
+                    let Some(arg) = args.first() else {
+                        return Err(self.unsupported("`std.core.typeName` argument", span));
+                    };
+                    let ty = self
+                        .expr_type_robust(&arg.value)
+                        .or_else(|| self.ty(&arg.value).ok())
+                        .unwrap_or(CType::Int);
+                    Ok(Some(format!(
+                        "m_text({})",
+                        c_string_literal(&self.type_label(ty))
+                    )))
+                }
+                "compare" => {
+                    let (Some(first), Some(second)) = (args.first(), args.get(1)) else {
+                        return Err(self.unsupported("`std.core.compare` arguments", span));
+                    };
+                    let ty = self
+                        .expr_type_robust(&first.value)
+                        .or_else(|| self.ty(&first.value).ok())
+                        .unwrap_or(CType::Int);
+                    let left = self.expr(&first.value)?;
+                    let right = self.coerce_expr(&second.value, ty)?;
+                    let greater = self.order_gt(ty, &left, &right);
+                    let less = self.order_gt(ty, &right, &left);
+                    Ok(Some(format!("({less} ? -1 : ({greater} ? 1 : 0))")))
+                }
+                _ => Ok(None),
+            },
+            "fs" => match name {
+                "join" | "resolve" => {
+                    let left = text_arg(self, 0)?;
+                    let right = text_arg(self, 1)?;
+                    let func = if name == "join" {
+                        "m_rt_path_join"
+                    } else {
+                        "m_rt_path_resolve"
+                    };
+                    Ok(Some(format!("{func}({left}, {right})")))
+                }
+                "separator" => Ok(Some("m_rt_path_separator()".into())),
+                "isAbsolute" => {
+                    let path = text_arg(self, 0)?;
+                    Ok(Some(format!("m_rt_path_is_absolute({path})")))
+                }
+                "normalize" => {
+                    let path = text_arg(self, 0)?;
+                    Ok(Some(format!("m_rt_path_normalize({path})")))
+                }
+                "components" => {
+                    let path = text_arg(self, 0)?;
+                    Ok(Some(format!("m_rt_path_components({path})")))
+                }
+                "parent" | "fileName" | "fileStem" | "extension" => {
+                    let path = text_arg(self, 0)?;
+                    let func = match name {
+                        "parent" => "m_rt_path_parent",
+                        "fileName" => "m_rt_path_file_name",
+                        "fileStem" => "m_rt_path_file_stem",
+                        _ => "m_rt_path_extension",
+                    };
+                    let opt = self.option_type(CType::Text);
+                    let helper = self.add_helper(format!("static mopt_{opt} @H@(MStr *path) {{\n    MStr *out = NULL;\n    if ({func}(path, &out)) return m_opt_{opt}_some(out);\n    return m_opt_{opt}_none();\n}}\n"));
+                    Ok(Some(format!("{helper}({path})")))
+                }
+                _ => Ok(None),
+            },
+            "sys" => match name {
+                "osName" => Ok(Some("m_rt_sys_os_name()".into())),
+                "arch" => Ok(Some("m_rt_sys_arch()".into())),
+                "family" => Ok(Some("m_rt_sys_family()".into())),
+                "pathSeparator" => Ok(Some("m_rt_sys_path_separator()".into())),
+                "lineSeparator" => Ok(Some("m_rt_sys_line_separator()".into())),
+                "cpuCount" => Ok(Some("m_rt_sys_cpu_count()".into())),
+                "tempDir" => Ok(Some("m_rt_sys_temp_dir()".into())),
+                "env" => {
+                    let key = text_arg(self, 0)?;
+                    let opt = self.option_type(CType::Text);
+                    let helper = self.add_helper(format!("static mopt_{opt} @H@(MStr *name) {{\n    MStr *out = NULL;\n    if (m_rt_sys_env_get(name, &out)) return m_opt_{opt}_some(out);\n    return m_opt_{opt}_none();\n}}\n"));
+                    Ok(Some(format!("{helper}({key})")))
+                }
+                _ => Ok(None),
+            },
+            "time" => match name {
+                "formatIso" => {
+                    let millis = int_arg(self, 0)?;
+                    Ok(Some(format!(
+                        "m_rt_datetime_format_iso(m_rt_datetime_from_millis({millis}))"
+                    )))
+                }
+                "formatDuration" => {
+                    let millis = int_arg(self, 0)?;
+                    Ok(Some(format!("m_rt_format_duration({millis})")))
+                }
+                "year" | "month" | "day" | "hour" | "minute" | "second" | "millisecond"
+                | "weekday" | "dayOfYear" => {
+                    let millis = int_arg(self, 0)?;
+                    Ok(Some(format!("m_rt_time_part({millis}, \"{name}\")")))
+                }
+                "startOfDay" => {
+                    let millis = int_arg(self, 0)?;
+                    Ok(Some(format!("m_rt_start_of_day({millis})")))
+                }
+                "isLeapYear" => {
+                    let year = int_arg(self, 0)?;
+                    Ok(Some(format!("m_rt_is_leap_year({year})")))
+                }
+                "daysInMonth" => {
+                    let year = int_arg(self, 0)?;
+                    let month = int_arg(self, 1)?;
+                    Ok(Some(format!("m_rt_days_in_month({year}, {month})")))
+                }
+                "parseIso" => {
+                    let text = text_arg(self, 0)?;
+                    let Some(parse_enum) = self.main_enums.get("ParseError").copied() else {
+                        return Ok(None);
+                    };
+                    let id = self.result_type(CType::Int, self.enum_ctype(parse_enum));
+                    let helper = self.add_res_helper(id, "MStr *text", &format!("    MDateTime dt; MStr *message = NULL;\n    if (m_rt_datetime_parse_ex(text, false, &dt, &message)) return m_res_{id}_ok(dt.millis);\n    return m_res_{id}_err(m_rt_gen_parse_error(message ? message : m_text(\"invalid date\")));"));
+                    Ok(Some(format!("{helper}({text})")))
+                }
+                "fromParts" => {
+                    let mut values = Vec::new();
+                    for i in 0..6 {
+                        values.push(int_arg(self, i)?);
+                    }
+                    let Some(parse_enum) = self.main_enums.get("ParseError").copied() else {
+                        return Ok(None);
+                    };
+                    let id = self.result_type(CType::Int, self.enum_ctype(parse_enum));
+                    let helper = self.add_res_helper(id, "int64_t year, int64_t month, int64_t day, int64_t hour, int64_t minute, int64_t second", &format!("    int64_t out = 0; MStr *message = NULL;\n    if (m_rt_time_from_parts(year, month, day, hour, minute, second, &out, &message)) return m_res_{id}_ok(out);\n    return m_res_{id}_err(m_rt_gen_parse_error(message ? message : m_text(\"invalid date\")));"));
+                    Ok(Some(format!("{helper}({})", values.join(", "))))
+                }
+                _ => Ok(None),
+            },
+            "text" => self.call_std_text(name, args, span),
+            "io" => match name {
+                "write" | "writeln" | "println" | "writeLine" | "eprint" | "eprintln" => {
+                    if args.len() != 1 {
+                        return Err(self
+                            .unsupported(&format!("`std.io.{name}` without one argument"), span));
+                    }
+                    let value = self.expr(&args[0].value)?;
+                    let ty = self.ty(&args[0].value)?;
+                    let Some(formatted) = self.format_expr(ty, &value) else {
+                        return Err(
+                            self.unsupported("writing this value type in the native backend", span)
+                        );
+                    };
+                    let newline = name != "write" && name != "eprint";
+                    let is_err = name.starts_with('e');
+                    let function = match (is_err, newline) {
+                        (false, false) => "m_rt_stdout_write",
+                        (false, true) => "m_rt_stdout_writeln",
+                        (true, false) => "m_rt_stderr_write",
+                        (true, true) => "m_rt_stderr_writeln",
+                    };
+                    Ok(Some(format!("{function}({formatted})")))
+                }
+                "readLine" => {
+                    let opt = self.option_type(CType::Text);
+                    let helper = self.add_helper(format!("static mopt_{opt} @H@(void) {{\n    bool present = false;\n    MStr *line = m_rt_io_read_line(&present);\n    if (present) return m_opt_{opt}_some(line);\n    return m_opt_{opt}_none();\n}}\n"));
+                    Ok(Some(format!("{helper}()")))
+                }
+                "readAll" => Ok(Some("m_rt_io_read_all()".into())),
+                "flush" => Ok(Some("m_rt_stdout_flush()".into())),
+                _ => Ok(None),
+            },
+            "cli" => self.call_std_cli(name, args, span),
+            "collections" => self.call_std_collections(name, args, span),
+            _ => self.call_std_ext(namespace, name, args, span),
+        }
+    }
+
     fn call_user(&mut self, path: &[String], args: &[Arg], expr: &Expr) -> Cg<String> {
         let label = path.join(".");
         if path.len() == 1 {
@@ -5684,6 +11893,9 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 if let CType::Function(id) = local.ty {
                     return self.call_closure_value(&local.c_name, id, args, expr);
                 }
+            }
+            if let Some((decl, module)) = self.generic_functions.get(&path[0]).cloned() {
+                return self.call_generic_function(&decl, module, &[], args, expr.span);
             }
         }
         let Some(signature) = self.resolve_function(path) else {
@@ -5694,27 +11906,15 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             )
             .with_note("built-ins outside this tier need `morrow build --fused`"));
         };
-        if args.len() != signature.params.len() {
-            return Err(Diagnostic::error(
-                "N001",
-                format!(
-                    "`{label}` takes {} argument(s), found {}",
-                    signature.params.len(),
-                    args.len()
-                ),
-                expr.span,
-            ));
-        }
-        let mut values = Vec::new();
-        for (arg, expected) in args.iter().zip(&signature.params) {
-            if arg.name.is_some() {
-                return Err(
-                    self.unsupported("named arguments in the native backend", arg.value.span)
-                );
-            }
-            let code = self.coerce_expr(&arg.value, *expected)?;
-            values.push(code);
-        }
+        let values = self.prepare_call_args(
+            &label,
+            &signature.params,
+            &signature.defaults,
+            signature.variadic,
+            &signature.param_names,
+            args,
+            expr.span,
+        )?;
         Ok(format!("{}({})", signature.c_name, values.join(", ")))
     }
 
@@ -5768,18 +11968,125 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
         }
     }
 
+    fn binary_from_codes(
+        &mut self,
+        op: AssignOp,
+        left: &str,
+        right: &str,
+        ty: CType,
+        span: Span,
+    ) -> Cg<String> {
+        Ok(match (op, ty) {
+            (AssignOp::Add, CType::Int) => format!("m_add_int({left}, {right})"),
+            (AssignOp::Sub, CType::Int) => format!("m_sub_int({left}, {right})"),
+            (AssignOp::Mul, CType::Int) => format!("m_mul_int({left}, {right})"),
+            (AssignOp::Div, CType::Int) => format!("m_div_int({left}, {right})"),
+            (AssignOp::Rem, CType::Int) => format!("m_rem_int({left}, {right})"),
+            (AssignOp::Add, CType::Text) => format!("m_concat({left}, {right})"),
+            (AssignOp::Add, CType::Float) => format!("({left} + {right})"),
+            (AssignOp::Sub, CType::Float) => format!("({left} - {right})"),
+            (AssignOp::Mul, CType::Float) => format!("({left} * {right})"),
+            (AssignOp::Div, CType::Float) => format!("({left} / {right})"),
+            _ => return Err(self.unsupported("this compound assignment", span)),
+        })
+    }
+
     fn binary(&mut self, op: BinOp, left: &Expr, right: &Expr, span: Span) -> Cg<String> {
         let mut left_code = self.expr(left)?;
-        let mut right_code = self.expr(right)?;
         let mut left_ty = self.ty(left)?;
-        let mut right_ty = self.ty(right)?;
+        let mut right_code;
+        let mut right_ty;
         if op == BinOp::Coalesce {
             if let CType::Option(id) = left_ty {
                 let inner = self.option_types.borrow()[id];
+                if let ExprKind::Throw(throw_value) = &right.kind {
+                    self.counter += 1;
+                    let temp = format!("mv_coal_{}", self.counter);
+                    self.line(&format!("mopt_{id} {temp}_opt = {left_code};"));
+                    if inner == CType::Unit {
+                        self.line(&format!("int {temp}_res = 0;"));
+                    } else {
+                        let default = self.default_code(inner)?;
+                        self.line(&format!(
+                            "{} {temp}_res = {default};",
+                            self.c_type_name(inner)
+                        ));
+                    }
+                    self.line(&format!("if ({temp}_opt.present) {{"));
+                    self.indent += 1;
+                    if inner != CType::Unit {
+                        self.line(&format!("{temp}_res = *{temp}_opt.value;"));
+                    }
+                    self.indent -= 1;
+                    self.line("} else {");
+                    self.indent += 1;
+                    let err_ty = self.ty(throw_value)?;
+                    let err_code = self.expr(throw_value)?;
+                    let raise = self.raise_statement(err_ty, &err_code);
+                    self.line(&raise);
+                    self.indent -= 1;
+                    self.line("}");
+                    if inner == CType::Unit {
+                        return Ok("0".to_string());
+                    }
+                    return Ok(format!("{temp}_res"));
+                }
+                right_code = self.expr(right)?;
+                right_ty = self.ty(right)?;
                 let fallback = self.coerce_expr(right, inner)?;
                 return Ok(format!("m_opt_{id}_or({left_code}, {fallback})"));
             }
             return Err(self.unsupported("`??` on this value in the native backend", span));
+        }
+        right_code = self.expr(right)?;
+        right_ty = self.ty(right)?;
+        let collection_ctor = |e: &Expr| -> bool {
+            if let ExprKind::Call { callee, .. } = &e.kind {
+                if let Some(path) = callee_path(callee) {
+                    return path.len() == 2
+                        && matches!(
+                            path[0].as_str(),
+                            "Map" | "Set" | "Queue" | "Stack" | "Deque" | "Iterator" | "List"
+                        )
+                        && (path[1] == "new" || path[1] == "of");
+                }
+            }
+            false
+        };
+        if left_ty != right_ty
+            && matches!(
+                right_ty,
+                CType::Set(_)
+                    | CType::Map(_)
+                    | CType::Queue(_)
+                    | CType::Stack(_)
+                    | CType::Deque(_)
+                    | CType::Iterator(_)
+                    | CType::TextList
+                    | CType::IntList
+                    | CType::StructList(_)
+                    | CType::List(_)
+            )
+            && collection_ctor(left)
+        {
+            left_ty = right_ty;
+        } else if left_ty != right_ty
+            && matches!(
+                left_ty,
+                CType::Set(_)
+                    | CType::Map(_)
+                    | CType::Queue(_)
+                    | CType::Stack(_)
+                    | CType::Deque(_)
+                    | CType::Iterator(_)
+                    | CType::TextList
+                    | CType::IntList
+                    | CType::StructList(_)
+                    | CType::List(_)
+            )
+            && collection_ctor(right)
+        {
+            right_ty = left_ty;
         }
         if left_ty != right_ty {
             let (new_left, new_right, new_ty) = match (left_ty, right_ty) {
@@ -5802,6 +12109,16 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 (CType::Float, CType::Int) => {
                     let converted = self.convert_code(&right_code, right_ty, CType::Float)?;
                     (left_code.clone(), converted, CType::Float)
+                }
+                (CType::Set(a), CType::Set(b)) if self.elem_types.borrow()[a] == self.elem_types.borrow()[b] => {
+                    (left_code.clone(), right_code.clone(), left_ty)
+                }
+                (CType::Map(a), CType::Map(b)) if self.map_types.borrow()[a] == self.map_types.borrow()[b] => {
+                    (left_code.clone(), right_code.clone(), left_ty)
+                }
+                (CType::Queue(a), CType::Queue(b)) | (CType::Stack(a), CType::Stack(b)) | (CType::Deque(a), CType::Deque(b))
+                    if self.elem_types.borrow()[a] == self.elem_types.borrow()[b] => {
+                    (left_code.clone(), right_code.clone(), left_ty)
                 }
                 _ => {
                     return Err(self.unsupported(
@@ -5868,6 +12185,30 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             ) => {
                 format!("(!{})", self.eq_code(ty, &left_code, &right_code))
             }
+            (
+                BinOp::Eq,
+                CType::Set(_)
+                | CType::Map(_)
+                | CType::Queue(_)
+                | CType::Stack(_)
+                | CType::Deque(_)
+                | CType::Result(_)
+                | CType::PayloadEnum(_)
+                | CType::DateTime
+                | CType::Json,
+            ) => self.eq_code(ty, &left_code, &right_code),
+            (
+                BinOp::NotEq,
+                CType::Set(_)
+                | CType::Map(_)
+                | CType::Queue(_)
+                | CType::Stack(_)
+                | CType::Deque(_)
+                | CType::Result(_)
+                | CType::PayloadEnum(_)
+                | CType::DateTime
+                | CType::Json,
+            ) => format!("(!{})", self.eq_code(ty, &left_code, &right_code)),
             (BinOp::Eq, _) => format!("({left_code} == {right_code})"),
             (BinOp::NotEq, _) => format!("({left_code} != {right_code})"),
             (BinOp::Lt, _) => format!("({left_code} < {right_code})"),
@@ -5901,6 +12242,13 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             ExprKind::Float(_) => Some(CType::Float),
             ExprKind::Bool(_) => Some(CType::Bool),
             ExprKind::Text(_) => Some(CType::Text),
+            ExprKind::Char(_) => Some(CType::Int),
+            ExprKind::Bytes(_) => Some(CType::IntList),
+            ExprKind::Range { .. } => Some(CType::Range),
+            ExprKind::MapLit(_) => self
+                .types
+                .get(&expr.span.start)
+                .and_then(|ty| self.c_type_from_ty(ty, expr.span).ok()),
             ExprKind::Path(path) => {
                 if path.len() == 1 {
                     if let Some(local) = self.lookup(&path[0]) {
@@ -5915,7 +12263,7 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                     let variant = path.last().map(String::as_str).unwrap_or("");
                     if let Some(enum_index) = self.resolve_enum_in(self.current_module, enum_path) {
                         if self.enum_constant(enum_index, variant).is_some() {
-                            return Ok(CType::Enum(enum_index));
+                            return Ok(self.enum_ctype(enum_index));
                         }
                     }
                 }
@@ -5952,7 +12300,7 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 if let ExprKind::Path(path) = &base.kind {
                     if let Some(enum_index) = self.resolve_enum_in(self.current_module, path) {
                         if self.enum_constant(enum_index, name).is_some() {
-                            return Ok(CType::Enum(enum_index));
+                            return Ok(self.enum_ctype(enum_index));
                         }
                     }
                     if path.len() == 1 {
@@ -5999,14 +12347,41 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 }
                 _ => None,
             },
-            ExprKind::StructLit { path, .. } => self
-                .resolve_struct_in(self.current_module, path)
-                .map(CType::Struct),
+            ExprKind::StructLit { path, .. } => {
+                if path.len() == 2 {
+                    if let Some(index) = self.resolve_enum_in(self.current_module, &path[..1]) {
+                        if self.enums[index].variants.contains_key(&path[1]) {
+                            return Ok(self.enum_ctype(index));
+                        }
+                    }
+                }
+                self.resolve_struct_in(self.current_module, path)
+                    .map(CType::Struct)
+            }
             ExprKind::Object(fields) => {
                 let _ = fields;
                 None
             }
             ExprKind::Array(items) => {
+                let item_types: Option<Vec<CType>> =
+                    items.iter().map(|item| self.ty(item).ok()).collect();
+                if let Some(types) = &item_types {
+                    if !types.is_empty()
+                        && types
+                            .iter()
+                            .all(|ty| matches!(ty, CType::Int | CType::Float | CType::Number))
+                    {
+                        let promoted = if types
+                            .iter()
+                            .any(|ty| matches!(ty, CType::Float | CType::Number))
+                        {
+                            CType::Number
+                        } else {
+                            CType::Int
+                        };
+                        return Ok(self.intern_list(promoted));
+                    }
+                }
                 let table_element = match self.types.get(&expr.span.start) {
                     Some(Ty::List(inner)) | Some(Ty::Array(inner, _)) => {
                         self.c_type_from_ty(inner, expr.span).ok()
@@ -6036,11 +12411,16 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                     .c_type_from_ty(inner, expr.span)
                     .ok()
                     .map(|inner| CType::Option(self.option_type(inner))),
+                Some(Ty::Result(inner, errors)) => {
+                    let ok = self.c_type_from_ty(inner, expr.span).ok();
+                    let err = self.error_ctype(errors);
+                    ok.map(|ok| CType::Result(self.result_type(ok, err)))
+                }
                 Some(Ty::Named(type_name)) => {
                     let path: Vec<String> = type_name.split('.').map(str::to_string).collect();
                     if let Some(index) = self.resolve_enum_in(self.current_module, &path) {
                         if self.enum_constant(index, name).is_some() {
-                            Some(CType::Enum(index))
+                            Some(self.enum_ctype(index))
                         } else {
                             None
                         }
@@ -6052,7 +12432,11 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             },
             ExprKind::Call { callee, args } => match callee_path(callee) {
                 Some(path) if path.len() == 1 => match path[0].as_str() {
-                    "print" | "eprintln" | "panic" | "assert" => Some(CType::Unit),
+                    "print" | "eprintln" | "panic" | "assert" | "write" | "writeln" | "println"
+                    | "writeLine" | "eprint" | "flush" => Some(CType::Unit),
+                    "readLine" => Some(CType::Option(self.option_type(CType::Text))),
+                    "readAll" | "input" => Some(CType::Text),
+                    "isolate" => self.isolate_result_type(args),
                     _ => {
                         if let Some(local) = self.lookup(&path[0]) {
                             if let CType::Function(id) = local.ty {
@@ -6074,14 +12458,172 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                         if let Some(ty) = self.math_call_type(&path[0], args) {
                             return Ok(ty);
                         }
+                        if let Some((decl, module)) = self.generic_functions.get(&path[0]).cloned()
+                        {
+                            let expected = self
+                                .types
+                                .get(&expr.span.start)
+                                .and_then(|ty| self.c_type_from_ty(ty, expr.span).ok());
+                            if let Ok(subst) =
+                                self.infer_generic_subst(module, &decl, &[], args, expected)
+                            {
+                                match &decl.ret {
+                                    Some(ret) => {
+                                        if let Ok(ty) = self.resolve_type_subst(module, ret, &subst)
+                                        {
+                                            return Ok(ty);
+                                        }
+                                    }
+                                    None => return Ok(CType::Unit),
+                                }
+                            }
+                        }
+                        if let Some((decl, module)) = self.generic_structs.get(&path[0]).cloned() {
+                            let params: Vec<Param> =
+                                if let Some(constructor) = decl.constructors.first() {
+                                    constructor.params.clone()
+                                } else {
+                                    decl.auto_params.clone()
+                                };
+                            let mut subst = HashMap::new();
+                            for (position, param) in params.iter().enumerate() {
+                                let Some(arg) = args.get(position) else {
+                                    break;
+                                };
+                                if let Some(actual) = self
+                                    .expr_type_robust(&arg.value)
+                                    .or_else(|| self.ty(&arg.value).ok())
+                                {
+                                    self.unify_type_expr(
+                                        module,
+                                        &param.ty,
+                                        actual,
+                                        &decl.generics,
+                                        &mut subst,
+                                    );
+                                }
+                            }
+                            if subst.len() == decl.generics.len() {
+                                let concrete: Vec<CType> =
+                                    decl.generics.iter().map(|g| subst[g]).collect();
+                                let key = self.generic_instance_key(&path[0], &concrete);
+                                if let Some(index) = self.generic_struct_instances.get(&key) {
+                                    return Ok(CType::Struct(*index));
+                                }
+                            }
+                        }
                         None
                     }
                 },
                 Some(path) if path.len() == 3 && path[0] == "std" && path[1] == "math" => {
                     self.math_call_type(&path[2], args)
                 }
-                Some(path) => self.resolve_function(&path).map(|signature| signature.ret),
-                None => None,
+                Some(path) if path.len() == 3 && path[0] == "std" => {
+                    self.std_call_type(&path[1], &path[2], args)
+                }
+                Some(path)
+                    if path.len() == 2
+                        && (path[0] == "Int" || path[0] == "Float")
+                        && path[1] == "parse" =>
+                {
+                    let value_ty = if path[0] == "Int" {
+                        CType::Int
+                    } else {
+                        CType::Float
+                    };
+                    let parse_enum = self.main_enums.get("ParseError").copied();
+                    let err_ty = parse_enum.map(|index| self.enum_ctype(index));
+                    err_ty.map(|err_ty| CType::Result(self.result_type(value_ty, err_ty)))
+                }
+                Some(path) if path.len() == 2 && path[0] == "TextBuilder" && path[1] == "new" => {
+                    Some(CType::TextBuilder)
+                }
+                Some(path)
+                    if path.len() == 2
+                        && matches!(
+                            path[0].as_str(),
+                            "List" | "Map" | "Set" | "Queue" | "Stack" | "Deque" | "Iterator"
+                        )
+                        && (path[1] == "new" || path[1] == "of") =>
+                {
+                    let table_ty = self
+                        .types
+                        .get(&expr.span.start)
+                        .and_then(|ty| self.c_type_from_ty(ty, expr.span).ok());
+                    if let Some(ty) = table_ty {
+                        Some(ty)
+                    } else {
+                        let default_elem = if path[0] == "List" {
+                            CType::Text
+                        } else {
+                            CType::Int
+                        };
+                        let elem = args
+                            .first()
+                            .and_then(|arg| self.ty(&arg.value).ok())
+                            .unwrap_or(default_elem);
+                        let second = args
+                            .get(1)
+                            .and_then(|a| self.ty(&a.value).ok())
+                            .unwrap_or(CType::Int);
+                        Some(match path[0].as_str() {
+                            "List" => self.intern_list(elem),
+                            "Map" => CType::Map(self.intern_map(elem, second)),
+                            "Set" => CType::Set(self.intern_elem(elem)),
+                            "Queue" => CType::Queue(self.intern_elem(elem)),
+                            "Stack" => CType::Stack(self.intern_elem(elem)),
+                            "Deque" => CType::Deque(self.intern_elem(elem)),
+                            _ => CType::Iterator(self.intern_elem(elem)),
+                        })
+                    }
+                }
+                Some(path) if path.len() == 2 && path[0] == "Regex" && path[1] == "new" => {
+                    let parse_enum = self.main_enums.get("ParseError").copied();
+                    parse_enum.map(|index| {
+                        CType::Result(self.result_type(CType::Regex, self.enum_ctype(index)))
+                    })
+                }
+                Some(path)
+                    if path.len() == 2
+                        && path[0] == "Json"
+                        && (path[1] == "parse"
+                            || path[1] == "stringify"
+                            || path[1] == "encode") =>
+                {
+                    let json_enum = self.main_enums.get("JsonError").copied();
+                    json_enum.map(|index| {
+                        let ok = if path[1] == "parse" {
+                            CType::Json
+                        } else {
+                            CType::Text
+                        };
+                        CType::Result(self.result_type(ok, self.enum_ctype(index)))
+                    })
+                }
+                Some(path) => {
+                    if path.len() == 2 {
+                        if let Some(index) = self.resolve_enum_in(self.current_module, &path[..1]) {
+                            if self.enums[index].variants.contains_key(&path[1]) {
+                                return Ok(self.enum_ctype(index));
+                            }
+                        }
+                    }
+                    self.resolve_function(&path).map(|signature| signature.ret)
+                }
+                None => {
+                    if let ExprKind::Path(path) = &callee.kind {
+                        if path.len() == 2 {
+                            if let Some(index) =
+                                self.resolve_enum_in(self.current_module, &path[..1])
+                            {
+                                if self.enums[index].variants.contains_key(&path[1]) {
+                                    return Ok(self.enum_ctype(index));
+                                }
+                            }
+                        }
+                    }
+                    None
+                }
             },
             ExprKind::MethodCall {
                 receiver,
@@ -6089,8 +12631,8 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 args,
                 ..
             } => self
-                .ty(receiver)
-                .ok()
+                .expr_type_robust(receiver)
+                .or_else(|| self.ty(receiver).ok())
                 .and_then(|receiver| self.method_result_type(receiver, name, args)),
             ExprKind::If { .. } => match self.types.get(&expr.span.start) {
                 Some(ty) if !matches!(ty, Ty::Unknown) => self.c_type_from_ty(ty, expr.span).ok(),
@@ -6138,10 +12680,145 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 }
             },
             ExprKind::Cast { ty, .. } => self.resolve_type(ty).ok(),
+            ExprKind::Try(inner) => match self.ty(inner) {
+                Ok(CType::Result(id)) => Some(self.result_types.borrow()[id].0),
+                Ok(other) => Some(other),
+                Err(_) => None,
+            },
+            ExprKind::Catch { expr: inner, .. } => match self.ty(inner) {
+                Ok(CType::Result(id)) => Some(self.result_types.borrow()[id].0),
+                Ok(other) => Some(other),
+                Err(_) => None,
+            },
             ExprKind::Index { base, .. } => match self.ty(base) {
+                Ok(CType::Json) => Some(CType::Option(self.option_type(CType::Json))),
+                Ok(CType::Map(id)) => {
+                    let value = self
+                        .map_types
+                        .borrow()
+                        .get(id)
+                        .map(|pair| pair.1)
+                        .unwrap_or(CType::Int);
+                    Some(CType::Option(self.option_type(value)))
+                }
                 Ok(ty) => self.list_info(ty).map(|(element, _, _, _)| element),
                 _ => None,
             },
+            ExprKind::GenericCall {
+                path,
+                type_args,
+                args,
+            } => {
+                if path.len() == 1 {
+                    if let Some((decl, module)) = self.generic_functions.get(&path[0]).cloned() {
+                        if let Ok(subst) =
+                            self.infer_generic_subst(module, &decl, type_args, args, None)
+                        {
+                            match &decl.ret {
+                                Some(ret) => {
+                                    if let Ok(ty) = self.resolve_type_subst(module, ret, &subst) {
+                                        return Ok(ty);
+                                    }
+                                }
+                                None => return Ok(CType::Unit),
+                            }
+                        }
+                    }
+                }
+                if path.len() == 1 && self.generic_structs.contains_key(&path[0]) {
+                    let mut concrete = Vec::new();
+                    let mut ok = true;
+                    for ty in type_args {
+                        match self.resolve_type_in(self.current_module, ty) {
+                            Ok(ty) => concrete.push(ty),
+                            Err(_) => {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if ok {
+                        let key = self.generic_instance_key(&path[0], &concrete);
+                        if let Some(index) = self.generic_struct_instances.get(&key) {
+                            return Ok(CType::Struct(*index));
+                        }
+                    }
+                }
+                if path.len() == 2
+                    && (path[1] == "new" || path[1] == "of")
+                    && type_args.len() == 1
+                    && matches!(
+                        path[0].as_str(),
+                        "List" | "Set" | "Queue" | "Stack" | "Deque" | "Iterator"
+                    )
+                {
+                    if let Ok(elem) = self.resolve_type_in(self.current_module, &type_args[0]) {
+                        return Ok(match path[0].as_str() {
+                            "List" => self.intern_list(elem),
+                            "Set" => CType::Set(self.intern_elem(elem)),
+                            "Queue" => CType::Queue(self.intern_elem(elem)),
+                            "Stack" => CType::Stack(self.intern_elem(elem)),
+                            "Deque" => CType::Deque(self.intern_elem(elem)),
+                            _ => CType::Iterator(self.intern_elem(elem)),
+                        });
+                    }
+                }
+                if path.len() == 2 && path[1] == "new" && path[0] == "Map" && type_args.len() == 2 {
+                    if let (Ok(key), Ok(value)) = (
+                        self.resolve_type_in(self.current_module, &type_args[0]),
+                        self.resolve_type_in(self.current_module, &type_args[1]),
+                    ) {
+                        return Ok(CType::Map(self.intern_map(key, value)));
+                    }
+                }
+                if path.len() == 2 && path[0] == "Json" && path[1] == "decode" {
+                    let ty = self.resolve_type(&type_args[0]).ok();
+                    let json_enum = self.main_enums.get("JsonError").copied();
+                    match (ty, json_enum) {
+                        (Some(ty), Some(index)) => {
+                            Some(CType::Result(self.result_type(ty, self.enum_ctype(index))))
+                        }
+                        _ => None,
+                    }
+                } else if path.len() == 3
+                    && path[0] == "std"
+                    && path[1] == "data"
+                    && matches!(path[2].as_str(), "deserialize" | "fromJson")
+                {
+                    let ty = type_args.first().and_then(|t| self.resolve_type(t).ok());
+                    let json_enum = self.main_enums.get("JsonError").copied();
+                    match (ty, json_enum) {
+                        (Some(ty), Some(index)) => {
+                            Some(CType::Result(self.result_type(ty, self.enum_ctype(index))))
+                        }
+                        _ => None,
+                    }
+                } else if path.len() == 3
+                    && path[0] == "std"
+                    && path[1] == "concurrent"
+                    && path[2] == "channel"
+                {
+                    let inner = type_args
+                        .first()
+                        .and_then(|t| self.resolve_type(t).ok())
+                        .unwrap_or(CType::Int);
+                    Some(CType::Ext(ExtType::Channel(self.intern_elem(inner))))
+                } else if path.len() == 3
+                    && path[0] == "std"
+                    && path[1] == "concurrent"
+                    && path[2] == "mutex"
+                {
+                    let inner = type_args
+                        .first()
+                        .and_then(|t| self.resolve_type(t).ok())
+                        .unwrap_or(CType::Int);
+                    Some(CType::Ext(ExtType::Mutex(self.intern_elem(inner))))
+                } else if path.len() == 3 && path[0] == "std" {
+                    self.std_call_result_type(&path[1], &path[2], args)
+                } else {
+                    None
+                }
+            }
             _ => None,
         };
         if let Some(ty) = inferred {
@@ -6158,9 +12835,447 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
         }
     }
 
+    fn static_ext_result_type(&self, path: &[String], _args: &[Arg]) -> Option<CType> {
+        let parse = || {
+            self.main_enums
+                .get("ParseError")
+                .map(|i| self.enum_ctype(*i))
+        };
+        match (
+            path.get(0).map(String::as_str),
+            path.get(1).map(String::as_str),
+        ) {
+            (
+                Some("Duration"),
+                Some(
+                    "zero" | "fromNanos" | "fromMillis" | "fromSeconds" | "fromMinutes"
+                    | "fromHours",
+                ),
+            ) => Some(CType::Duration),
+            (Some("DateTime"), Some("now" | "unixEpoch" | "fromMillis")) => Some(CType::DateTime),
+            (Some("DateTime"), Some("parse" | "fromParts")) => {
+                Some(CType::Result(self.result_type(CType::DateTime, parse()?)))
+            }
+            _ => None,
+        }
+    }
+
+    fn ext_method_result_type(&self, receiver: CType, name: &str) -> Option<CType> {
+        let io = || self.main_enums.get("IOError").map(|i| self.enum_ctype(*i));
+        let media = || {
+            self.main_enums
+                .get("MediaError")
+                .map(|i| self.enum_ctype(*i))
+        };
+        let db = || self.main_enums.get("DbError").map(|i| self.enum_ctype(*i));
+        let res = |ok: CType, err: Option<CType>| Some(CType::Result(self.result_type(ok, err?)));
+        match receiver {
+            CType::Duration => match name {
+                "asNanos" | "asMillis" | "asSeconds" | "asMinutes" | "asHours" | "asDays"
+                | "toMillis" | "toSeconds" => Some(CType::Int),
+                "asFloatSeconds" => Some(CType::Float),
+                "isZero" | "isNegative" => Some(CType::Bool),
+                "abs" | "negate" | "plus" | "minus" | "multipliedBy" => Some(CType::Duration),
+                "toText" | "formatDuration" => Some(CType::Text),
+                _ => None,
+            },
+            CType::DateTime => match name {
+                "epochMillis" | "epochSeconds" | "year" | "month" | "day" | "hour" | "minute"
+                | "second" | "millisecond" | "weekday" | "dayOfYear" | "zoneOffsetMinutes" => {
+                    Some(CType::Int)
+                }
+                "add" | "subtract" | "toUtc" | "withZoneOffset" => Some(CType::DateTime),
+                "difference" => Some(CType::Duration),
+                "isBefore" | "isAfter" => Some(CType::Bool),
+                "formatIso" | "format" | "toText" => Some(CType::Text),
+                _ => None,
+            },
+            CType::Ext(ExtType::AtomicInt) => match name {
+                "load" | "add" | "sub" | "fetchAdd" | "exchange" => Some(CType::Int),
+                "compareExchange" => Some(CType::Bool),
+                _ => None,
+            },
+            CType::Ext(ExtType::Channel(id)) => match name {
+                "send" | "trySend" | "isClosed" | "isEmpty" => Some(CType::Bool),
+                "recv" | "tryRecv" => {
+                    let elem = self
+                        .elem_types
+                        .borrow()
+                        .get(id)
+                        .copied()
+                        .unwrap_or(CType::Int);
+                    Some(CType::Option(self.option_type(elem)))
+                }
+                "len" => Some(CType::Int),
+                _ => None,
+            },
+            CType::Ext(ExtType::Mutex(id)) => match name {
+                "get" | "replace" | "update" => {
+                    let elem = self
+                        .elem_types
+                        .borrow()
+                        .get(id)
+                        .copied()
+                        .unwrap_or(CType::Int);
+                    Some(elem)
+                }
+                _ => None,
+            },
+            CType::Ext(ExtType::TaskQueue) => match name {
+                "runNext" | "isEmpty" => Some(CType::Bool),
+                "runAll" | "len" => Some(CType::Int),
+                _ => None,
+            },
+            CType::Ext(ExtType::Image) => match name {
+                "width" | "height" => Some(CType::Int),
+                "getPixel" | "pixelAt" => Some(CType::Option(self.option_type(CType::IntList))),
+                "toRgba" | "pixels" | "toPpm" | "toBmp" => Some(CType::IntList),
+                "setPixel" => res(CType::Unit, media()),
+                _ => None,
+            },
+            CType::Ext(ExtType::Database) => match name {
+                "tables" => Some(CType::TextList),
+                "createTable" | "dropTable" | "save" => res(CType::Unit, db()),
+                "insert" | "count" => res(CType::Int, db()),
+                "all" => {
+                    let inner = self.intern_list(CType::Json);
+                    res(inner, db())
+                }
+                "ids" => res(CType::IntList, db()),
+                "get" => {
+                    let opt = self.option_type(CType::Json);
+                    res(CType::Option(opt), db())
+                }
+                "update" | "delete" => res(CType::Bool, db()),
+                "toJson" => Some(CType::Json),
+                "path" => Some(CType::Text),
+                _ => None,
+            },
+            CType::Ext(ExtType::BufferedReader) => match name {
+                "readLine" => res(CType::Option(self.option_type(CType::Text)), io()),
+                "readAll" | "readToEnd" => res(CType::Text, io()),
+                "readChunk" | "readBytes" => res(CType::IntList, io()),
+                _ => None,
+            },
+            CType::Ext(ExtType::BufferedWriter) => match name {
+                "contents" => Some(CType::Text),
+                "byteLen" => Some(CType::Int),
+                "write" | "writeLine" | "writeBytes" | "flush" => res(CType::Int, io()),
+                _ => None,
+            },
+            CType::ArgParser => match name {
+                "help" | "format" => Some(CType::Text),
+                "parse" => Some(CType::Result(
+                    self.result_type(
+                        CType::ParsedArgs,
+                        self.main_enums
+                            .get("ParseError")
+                            .map(|i| self.enum_ctype(*i))?,
+                    ),
+                )),
+                _ => None,
+            },
+            CType::ParsedArgs => match name {
+                "flag" | "help" => Some(CType::Bool),
+                "option" | "positional" | "command" => {
+                    Some(CType::Option(self.option_type(CType::Text)))
+                }
+                "commandArgs" => Some(CType::Option(self.option_type(CType::ParsedArgs))),
+                "optionAll" | "positionals" => Some(CType::TextList),
+                "optionOr" | "format" => Some(CType::Text),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn closure_return_type(&self, arg: &Arg) -> Option<CType> {
+        match &arg.value.kind {
+            ExprKind::Closure { body, .. } => self.ty(body).ok().or_else(|| {
+                self.types
+                    .get(&body.span.start)
+                    .and_then(|ty| self.c_type_from_ty(ty, body.span).ok())
+            }),
+            _ => match self.ty(&arg.value).ok()? {
+                CType::Function(fid) => Some(self.fn_type(fid).ret),
+                _ => None,
+            },
+        }
+    }
+
     fn method_result_type(&self, receiver: CType, name: &str, args: &[Arg]) -> Option<CType> {
+        if let CType::Option(id) = receiver {
+            let inner = self.option_types.borrow()[id];
+            let list = || self.intern_list(inner);
+            return match name {
+                "isSome" | "isNone" => Some(CType::Bool),
+                "unwrap" | "unwrapOr" | "expect" | "unwrapOrElse" => Some(inner),
+                "map" | "filter" | "orElse" => Some(receiver),
+                "andThen" => Some(
+                    args.first()
+                        .and_then(|a| self.closure_return_type(a))
+                        .map(|ret| {
+                            if matches!(ret, CType::Option(_)) {
+                                ret
+                            } else {
+                                CType::Option(self.option_type(ret))
+                            }
+                        })
+                        .unwrap_or(receiver),
+                ),
+                "okOr" | "toResult" => args
+                    .first()
+                    .and_then(|a| self.ty(&a.value).ok())
+                    .map(|err| CType::Result(self.result_type(inner, err))),
+                "toList" | "intoList" => Some(list()),
+                _ => None,
+            };
+        }
+        if let CType::Result(id) = receiver {
+            let (ok_ty, err_ty) = self.result_types.borrow()[id];
+            let ret_closure = args.first().and_then(|a| self.closure_return_type(a));
+            return match name {
+                "isOk" | "isErr" => Some(CType::Bool),
+                "unwrap" | "unwrapOr" | "unwrapOrElse" | "expect" | "unwrapErr" | "expectErr" => {
+                    Some(ok_ty)
+                }
+                "ok" | "err" | "okOption" => {
+                    Some(CType::Option(self.option_type(if name == "err" {
+                        err_ty
+                    } else {
+                        ok_ty
+                    })))
+                }
+                "map" => Some(
+                    ret_closure
+                        .map(|ret| CType::Result(self.result_type(ret, err_ty)))
+                        .unwrap_or(receiver),
+                ),
+                "mapErr" => Some(
+                    ret_closure
+                        .map(|ret| CType::Result(self.result_type(ok_ty, ret)))
+                        .unwrap_or(receiver),
+                ),
+                "andThen" => Some(
+                    ret_closure
+                        .map(|ret| {
+                            if matches!(ret, CType::Result(_)) {
+                                ret
+                            } else {
+                                CType::Result(self.result_type(ret, err_ty))
+                            }
+                        })
+                        .unwrap_or(receiver),
+                ),
+                "toList" | "intoList" => Some(self.intern_list(ok_ty)),
+                _ => None,
+            };
+        }
+        let io = self.io_error_ty()?;
+        if let CType::Capability(kind) = receiver {
+            return match (kind, name) {
+                (CapKind::Args, "len") => Some(CType::Int),
+                (CapKind::Args, "get")
+                | (CapKind::Args, "first")
+                | (CapKind::Env, "get")
+                | (CapKind::System, "executablePath")
+                | (CapKind::Stdin, "readLine") => {
+                    Some(CType::Option(self.option_type(CType::Text)))
+                }
+                (CapKind::Args, "all") | (CapKind::Assets, "entries") => Some(CType::TextList),
+                (CapKind::Args, "isEmpty")
+                | (CapKind::Args, "contains")
+                | (CapKind::Assets, "exists")
+                | (CapKind::Env, "contains") => Some(CType::Bool),
+                (CapKind::Env, "getOrElse") => Some(CType::Text),
+                (CapKind::Env, "entries") => self
+                    .find_tuple_struct(&[CType::Text, CType::Text])
+                    .map(|index| self.intern_list(CType::Struct(index))),
+                (CapKind::Assets, "readText") => {
+                    Some(CType::Result(self.result_type(CType::Text, io)))
+                }
+                (CapKind::Assets, "readBytes") => {
+                    Some(CType::Result(self.result_type(CType::IntList, io)))
+                }
+                (CapKind::System, "osName")
+                | (CapKind::System, "arch")
+                | (CapKind::System, "family")
+                | (CapKind::System, "pathSeparator")
+                | (CapKind::System, "lineSeparator")
+                | (CapKind::System, "tempDir") => Some(CType::Text),
+                (CapKind::System, "currentDir") => {
+                    Some(CType::Result(self.result_type(CType::Text, io)))
+                }
+                (CapKind::System, "cpuCount") | (CapKind::System, "processId") => Some(CType::Int),
+                (CapKind::Clock, "nowMillis")
+                | (CapKind::Clock, "monotonicMillis")
+                | (CapKind::Clock, "nowSeconds") => Some(CType::Int),
+                (CapKind::Clock, "sleep") => Some(CType::Unit),
+                (CapKind::Stdin, "readAll") => Some(CType::Text),
+                (CapKind::Stdin, "readText") => {
+                    Some(CType::Result(self.result_type(CType::Text, io)))
+                }
+                (CapKind::Stdout, "write" | "writeLine")
+                | (CapKind::Stderr, "write" | "writeLine") => Some(CType::Unit),
+                (CapKind::Stdout, "flush") | (CapKind::Stderr, "flush") => Some(CType::Unit),
+                (CapKind::Fs, "readText") => Some(CType::Result(self.result_type(CType::Text, io))),
+                (
+                    CapKind::Fs,
+                    "writeText" | "appendText" | "createDir" | "createDirAll" | "removeFile"
+                    | "removeDir" | "removeDirAll" | "copy" | "rename" | "symlink" | "setReadOnly",
+                ) => Some(CType::Result(self.result_type(CType::Unit, io))),
+                (CapKind::Fs, "readBytes") => {
+                    Some(CType::Result(self.result_type(CType::IntList, io)))
+                }
+                (CapKind::Fs, "writeBytes") => {
+                    Some(CType::Result(self.result_type(CType::Unit, io)))
+                }
+                (CapKind::Fs, "exists" | "isFile" | "isDir" | "isSymlink" | "isReadOnly") => {
+                    Some(CType::Bool)
+                }
+                (CapKind::Fs, "listDir" | "walk") => {
+                    Some(CType::Result(self.result_type(CType::TextList, io)))
+                }
+                (CapKind::Fs, "size" | "modifiedMillis") => {
+                    Some(CType::Result(self.result_type(CType::Int, io)))
+                }
+                (CapKind::Fs, "openRead" | "openWrite" | "openAppend") => {
+                    Some(CType::Result(self.result_type(CType::File, io)))
+                }
+                _ => None,
+            };
+        }
+        if receiver == CType::File {
+            return match name {
+                "readLine" => Some(CType::Result(
+                    self.result_type(CType::Option(self.option_type(CType::Text)), io),
+                )),
+                "readAll" => Some(CType::Result(self.result_type(CType::Text, io))),
+                "readBytes" => Some(CType::Result(self.result_type(CType::IntList, io))),
+                "write" | "writeLine" | "writeBytes" | "flush" | "close" => {
+                    Some(CType::Result(self.result_type(CType::Unit, io)))
+                }
+                "isClosed" => Some(CType::Bool),
+                _ => None,
+            };
+        }
+        if let CType::Set(id) = receiver {
+            let elem = self.elem_types.borrow()[id];
+            return match name {
+                "len" | "count" => Some(CType::Int),
+                "isEmpty" | "contains" | "insert" | "add" | "remove" | "isSubsetOf"
+                | "isSupersetOf" | "any" | "all" => Some(CType::Bool),
+                "clear" => Some(CType::Unit),
+                "values" | "toList" | "sorted" => Some(self.intern_list(elem)),
+                "first" => Some(CType::Option(self.option_type(elem))),
+                "union" | "intersection" | "difference" | "symmetricDifference" | "filter" => {
+                    Some(receiver)
+                }
+                "iter" => Some(CType::Iterator(self.intern_elem(elem))),
+                "map" => args
+                    .first()
+                    .and_then(|arg| self.ty(&arg.value).ok())
+                    .and_then(|ty| match ty {
+                        CType::Function(id) => {
+                            Some(CType::Iterator(self.intern_elem(self.fn_type(id).ret)))
+                        }
+                        _ => None,
+                    }),
+                "fold" => args
+                    .get(1)
+                    .and_then(|arg| self.ty(&arg.value).ok())
+                    .and_then(|ty| match ty {
+                        CType::Function(id) => Some(self.fn_type(id).ret),
+                        _ => None,
+                    }),
+                _ => None,
+            };
+        }
+        if let CType::Queue(id) | CType::Stack(id) | CType::Deque(id) = receiver {
+            let elem = self.elem_types.borrow()[id];
+            return match name {
+                "len" | "count" => Some(CType::Int),
+                "isEmpty" | "contains" => Some(CType::Bool),
+                "clear" | "enqueue" | "push" | "pushFront" | "pushBack" => Some(CType::Unit),
+                "values" | "toList" => Some(self.intern_list(elem)),
+                "dequeue" | "pop" | "popFront" | "popBack" | "front" | "back" | "peek" => {
+                    Some(CType::Option(self.option_type(elem)))
+                }
+                "iter" => Some(CType::Iterator(self.intern_elem(elem))),
+                _ => None,
+            };
+        }
+        if let CType::Iterator(id) = receiver {
+            let elem = self.elem_types.borrow()[id];
+            let list = || self.intern_list(elem);
+            let iter_of = |inner: CType| CType::Iterator(self.intern_elem(inner));
+            let closure_ret = |name: &str| -> Option<CType> {
+                let fn_ty = args.first().and_then(|arg| self.ty(&arg.value).ok())?;
+                let CType::Function(fid) = fn_ty else {
+                    return None;
+                };
+                let function = self.fn_type(fid);
+                Some(match name {
+                    "map" => iter_of(function.ret),
+                    "flatMap" => match function.ret {
+                        CType::Iterator(inner_id) => CType::Iterator(inner_id),
+                        other => self
+                            .list_info(other)
+                            .map(|(inner, _, _, _)| iter_of(inner))
+                            .unwrap_or_else(|| iter_of(elem)),
+                    },
+                    "fold" => function.ret,
+                    _ => CType::Bool,
+                })
+            };
+            return match name {
+                "next" | "peek" => Some(CType::Option(self.option_type(elem))),
+                "toList" | "collect" => Some(list()),
+                "take" | "skip" | "filter" | "takeWhile" => Some(iter_of(elem)),
+                "map" | "flatMap" => closure_ret(name),
+                "enumerate" => {
+                    let tuple = self
+                        .find_tuple_struct(&[CType::Int, elem])
+                        .map(CType::Struct)
+                        .unwrap_or(CType::Int);
+                    Some(iter_of(tuple))
+                }
+                "zip" => {
+                    let other = args.first().and_then(|arg| {
+                        self.expr_type_robust(&arg.value)
+                            .or_else(|| self.ty(&arg.value).ok())
+                    })?;
+                    let CType::Iterator(other_id) = other else {
+                        return None;
+                    };
+                    let other_elem = self.elem_types.borrow()[other_id];
+                    let tuple = self
+                        .find_tuple_struct(&[elem, other_elem])
+                        .map(CType::Struct)
+                        .unwrap_or(CType::Int);
+                    Some(iter_of(tuple))
+                }
+                "chain" => Some(iter_of(elem)),
+                "sum" | "min" | "max" => Some(elem),
+                "count" => Some(CType::Int),
+                "any" | "all" => Some(CType::Bool),
+                "find" => Some(CType::Option(self.option_type(elem))),
+                "findIndex" => Some(CType::Option(self.option_type(CType::Int))),
+                "fold" => closure_ret("fold"),
+                "reduce" => Some(CType::Option(self.option_type(elem))),
+                "toSet" => Some(CType::Set(self.intern_elem(elem))),
+                "join" => Some(CType::Text),
+                "each" | "forEach" => Some(CType::Unit),
+                _ => None,
+            };
+        }
         if let CType::Struct(index) = receiver {
             if let Some(signature) = self.methods.get(&(index, name.to_string())) {
+                return Some(signature.ret);
+            }
+        }
+        if let CType::Enum(index) | CType::PayloadEnum(index) = receiver {
+            if let Some(signature) = self.enum_methods.get(&(index, name.to_string())) {
                 return Some(signature.ret);
             }
         }
@@ -6177,6 +13292,11 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                 "push" | "add" | "clear" | "reverse" | "sort" | "sortBy" | "insert" | "forEach"
                 | "retain" => Some(CType::Unit),
                 "join" => Some(CType::Text),
+                "iter" | "iterate" => Some(CType::Iterator(self.intern_elem(element))),
+                "toSet" => Some(CType::Set(self.intern_elem(element))),
+                "toQueue" => Some(CType::Queue(self.intern_elem(element))),
+                "toStack" => Some(CType::Stack(self.intern_elem(element))),
+                "toDeque" => Some(CType::Deque(self.intern_elem(element))),
                 "filter" | "reversed" | "sorted" | "sortedBy" | "take" | "drop" => Some(receiver),
                 "chunked" => Some(self.intern_list(self.intern_list(element))),
                 "map" => args
@@ -6215,19 +13335,149 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
         }
         match receiver {
             CType::Text => match name {
-                "len" => Some(CType::Int),
-                "isEmpty" | "contains" | "startsWith" | "endsWith" => Some(CType::Bool),
-                "trim" | "toLower" | "toUpper" | "replace" | "clone" => Some(CType::Text),
-                "split" | "splitWhitespace" | "lines" => Some(CType::TextList),
+                "len" | "byteLen" => Some(CType::Int),
+                "isEmpty" | "contains" | "startsWith" | "endsWith" | "equals" => Some(CType::Bool),
+                "compare" | "lessThan" | "lessThanOrEqual" | "greaterThan"
+                | "greaterThanOrEqual" => Some(CType::Int),
+                "iter" | "iterate" => Some(CType::Iterator(self.intern_elem(CType::Int))),
+                "trim" | "trimStart" | "trimEnd" | "toLower" | "toUpper" | "replace" | "clone"
+                | "toText" | "reverse" | "repeat" | "padStart" | "padEnd" => Some(CType::Text),
+                "split" | "splitWhitespace" | "lines" | "chars" => Some(CType::TextList),
                 "bytes" => Some(CType::IntList),
-                "indexOf" | "lastIndexOf" => Some(CType::Option(self.option_type(CType::Int))),
-                "slice" => Some(CType::Option(self.option_type(CType::Text))),
+                "indexOf" | "lastIndexOf" | "codePointAt" => {
+                    Some(CType::Option(self.option_type(CType::Int)))
+                }
+                "slice" | "charAt" => Some(CType::Option(self.option_type(CType::Text))),
+                _ => None,
+            },
+            CType::Map(id) => {
+                let (key_ty, value_ty) = *self.map_types.borrow().get(id)?;
+                match name {
+                    "len" | "count" => Some(CType::Int),
+                    "isEmpty" | "contains" | "containsKey" | "containsValue" => Some(CType::Bool),
+                    "remove" => Some(CType::Option(self.option_type(value_ty))),
+                    "clear" | "insert" => Some(CType::Unit),
+                    "get" => Some(CType::Option(self.option_type(value_ty))),
+                    "getOrElse" | "getOrInsert" => Some(value_ty),
+                    "keys" => Some(self.intern_list(key_ty)),
+                    "values" => Some(self.intern_list(value_ty)),
+                    "merge" | "mapValues" => Some(receiver),
+                    "clone" => Some(receiver),
+                    _ => None,
+                }
+            }
+            CType::Range => match name {
+                "start" | "end" | "len" => Some(CType::Int),
+                "isInclusive" => Some(CType::Bool),
+                "contains" => Some(CType::Bool),
+                "toText" | "clone" => Some(CType::Range),
+                _ => None,
+            },
+            CType::Json => match name {
+                "asText" | "text" => Some(CType::Option(self.option_type(CType::Text))),
+                "asInt" | "int" => Some(CType::Option(self.option_type(CType::Int))),
+                "asFloat" | "float" => Some(CType::Option(self.option_type(CType::Float))),
+                "asBool" | "bool" => Some(CType::Option(self.option_type(CType::Bool))),
+                "asArray" | "asList" | "array" => {
+                    let list = self.intern_list(CType::Json);
+                    Some(CType::Option(self.option_type(list)))
+                }
+                "has" => Some(CType::Bool),
+                "object" => Some(CType::Option(self.option_type(CType::Json))),
+                "len" => Some(CType::Int),
+                "at" | "get" => Some(CType::Option(self.option_type(CType::Json))),
+                "require" => {
+                    let json_enum = self.main_enums.get("JsonError").copied()?;
+                    Some(CType::Result(
+                        self.result_type(CType::Json, self.enum_ctype(json_enum)),
+                    ))
+                }
+                "toText" | "clone" => Some(CType::Json),
+                _ => None,
+            },
+            CType::TextBuilder => match name {
+                "len" => Some(CType::Int),
+                "isEmpty" => Some(CType::Bool),
+                "build" | "format" => Some(CType::Text),
+                "append" | "appendLine" | "appendChar" | "appendInt" | "appendFloat"
+                | "appendBool" | "clear" => Some(CType::Unit),
+                _ => None,
+            },
+            CType::Regex => match name {
+                "pattern" => Some(CType::Text),
+                "groupCount" => Some(CType::Int),
+                "isMatch" => Some(CType::Bool),
+                "find" => Some(CType::Option(self.option_type(CType::Text))),
+                "findIndex" => Some(CType::Option(self.option_type(CType::Int))),
+                "findAll" | "split" => Some(CType::TextList),
+                "replace" => Some(CType::Text),
+                _ => None,
+            },
+            CType::Int => match name {
+                "toText" | "toUpper" | "toLower" => Some(CType::Text),
+                "clone" | "hash" | "min" | "max" | "clamp" => Some(CType::Int),
+                "equals" => Some(CType::Bool),
+                "compare" | "lessThan" | "lessThanOrEqual" | "greaterThan"
+                | "greaterThanOrEqual" => Some(CType::Int),
                 _ => None,
             },
             CType::Float => match name {
-                "sqrt" | "abs" => Some(CType::Float),
+                "sqrt" | "abs" | "min" | "max" | "clamp" => Some(CType::Float),
+                "toText" | "clone" => Some(CType::Text),
+                "hash" => Some(CType::Int),
+                "isFinite" => Some(CType::Bool),
+                "toInt" | "roundToInt" => Some(CType::Option(self.option_type(CType::Int))),
+                "equals" => Some(CType::Bool),
+                "compare" | "lessThan" | "lessThanOrEqual" | "greaterThan"
+                | "greaterThanOrEqual" => Some(CType::Int),
                 _ => None,
             },
+            CType::Bool => match name {
+                "toText" => Some(CType::Text),
+                "clone" => Some(CType::Bool),
+                "equals" => Some(CType::Bool),
+                "compare" | "lessThan" | "lessThanOrEqual" | "greaterThan"
+                | "greaterThanOrEqual" => Some(CType::Int),
+                _ => None,
+            },
+            CType::Result(id) => {
+                let (ok_ty, err_ty) = *self.result_types.borrow().get(id)?;
+                match name {
+                    "isOk" | "isErr" => Some(CType::Bool),
+                    "ok" => Some(CType::Option(self.option_type(ok_ty))),
+                    "err" => Some(CType::Option(self.option_type(err_ty))),
+                    "unwrap" | "unwrapOr" | "unwrapOrElse" => Some(ok_ty),
+                    "map" => args
+                        .first()
+                        .and_then(|arg| self.ty(&arg.value).ok())
+                        .and_then(|ty| match ty {
+                            CType::Function(id) => Some(self.fn_type(id).ret),
+                            _ => None,
+                        })
+                        .map(|ret| CType::Result(self.result_type(ret, err_ty))),
+                    "mapErr" => args
+                        .first()
+                        .and_then(|arg| self.ty(&arg.value).ok())
+                        .and_then(|ty| match ty {
+                            CType::Function(id) => Some(self.fn_type(id).ret),
+                            _ => None,
+                        })
+                        .map(|ret| CType::Result(self.result_type(ok_ty, ret))),
+                    "andThen" => Some(
+                        args.first()
+                            .and_then(|arg| self.ty(&arg.value).ok())
+                            .and_then(|ty| match ty {
+                                CType::Function(id) => match self.fn_type(id).ret {
+                                    CType::Result(..) => Some(self.fn_type(id).ret),
+                                    _ => None,
+                                },
+                                _ => None,
+                            })
+                            .unwrap_or(receiver),
+                    ),
+                    _ => None,
+                }
+            }
             CType::Option(id) => {
                 let inner = *self.option_types.borrow().get(id)?;
                 match name {
@@ -6242,17 +13492,16 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
                             _ => None,
                         })
                         .map(|ret| CType::Option(self.option_type(ret))),
-                    "andThen" => args
-                        .first()
-                        .and_then(|arg| self.ty(&arg.value).ok())
-                        .and_then(|ty| match ty {
-                            CType::Function(id) => Some(self.fn_type(id).ret),
-                            _ => None,
-                        }),
+                    "andThen" => Some(
+                        args.first()
+                            .and_then(|arg| self.closure_return_type(arg))
+                            .filter(|ret| matches!(ret, CType::Option(_)))
+                            .unwrap_or(receiver),
+                    ),
                     _ => None,
                 }
             }
-            _ => None,
+            _ => self.ext_method_result_type(receiver, name),
         }
     }
 
@@ -6270,9 +13519,26 @@ static MStr *@P@_join(@C@ list, MStr *separator) {
             CType::Number => "m_num_int(0)".into(),
             CType::Pointer => "NULL".into(),
             CType::Option(id) => format!("m_opt_{id}_none()"),
-            CType::StructList(index) => format!("m_list_{}_empty()", self.structs[index].c_name),
-            CType::Enum(index) => format!("(({})0)", self.enums[index].c_name),
+            CType::Result(id) => format!("((mres_{id}){{0}})"),
+            CType::StructList(index) => format!("m_lstruct_{}_empty()", self.structs[index].c_name),
+            CType::Enum(index) | CType::PayloadEnum(index) => {
+                format!("(({}){{0}})", self.enums[index].c_name)
+            }
             CType::List(index) => format!("m_list_{index}_empty()"),
+            CType::Capability(_) => "0".into(),
+            CType::Ext(_) => "NULL".into(),
+            CType::Duration => "0".into(),
+            CType::DateTime => "m_rt_datetime_epoch()".into(),
+            CType::Json => "m_rt_json_null()".into(),
+            CType::Regex | CType::File | CType::ArgParser | CType::ParsedArgs => "NULL".into(),
+            CType::TextBuilder => "m_rt_tb_new()".into(),
+            CType::Range => "(MRange){0, 0, false}".into(),
+            CType::Map(_)
+            | CType::Set(_)
+            | CType::Queue(_)
+            | CType::Stack(_)
+            | CType::Deque(_)
+            | CType::Iterator(_) => "NULL".into(),
         }
     }
 
@@ -6540,962 +13806,32 @@ fn program_uses_non_strict_leniency(program: &Program) -> bool {
     walk(&value)
 }
 
-const RUNTIME_C: &str = r#"/* Morrow native runtime (generated) */
-#include <inttypes.h>
-#include <math.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <time.h>
-#ifdef _WIN32
-#include <direct.h>
-#include <io.h>
-#include <process.h>
-#else
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <unistd.h>
-#endif
-
-typedef struct MStr {
-    char *data;
-    size_t len;
-} MStr;
-
-static MStr *m_text_n(const char *data, size_t len) {
-    MStr *text = (MStr *)malloc(sizeof(MStr));
-    if (!text) { fputs("morrow: out of memory\n", stderr); exit(1); }
-    text->data = (char *)malloc(len + 1);
-    if (!text->data) { fputs("morrow: out of memory\n", stderr); exit(1); }
-    if (len) memcpy(text->data, data, len);
-    text->data[len] = '\0';
-    text->len = len;
-    return text;
-}
-
-static MStr *m_text(const char *literal) {
-    return m_text_n(literal, strlen(literal));
-}
-
-static MStr *m_ffi_text(const char *text) {
-    if (!text) return m_text("");
-    return m_text_n(text, strlen(text));
-}
-
-typedef struct MClosure {
-    void (*invoke)(void);
-    void *env;
-} MClosure;
-
-typedef struct MStrList {
-    size_t len;
-    MStr **items;
-    /* Original C array when this value came from C; NULL for a Morrow list. */
-    char **native;
-} MStrList;
-
-typedef struct MIntList {
-    size_t len;
-    int64_t *items;
-} MIntList;
-
-static void m_panic(MStr *message);
-
-static MStrList m_text_list(size_t len, MStr **items) {
-    MStrList list;
-    list.len = len;
-    list.native = NULL;
-    list.items = NULL;
-    if (len) {
-        list.items = (MStr **)malloc(len * sizeof(MStr *));
-        if (!list.items) { fputs("morrow: out of memory\n", stderr); exit(1); }
-        memcpy(list.items, items, len * sizeof(MStr *));
-    }
-    return list;
-}
-
-static MStrList m_ffi_text_list(char **native, size_t len) {
-    MStrList list;
-    list.len = len;
-    list.native = native;
-    list.items = NULL;
-    if (len) {
-        list.items = (MStr **)malloc(len * sizeof(MStr *));
-        if (!list.items) { fputs("morrow: out of memory\n", stderr); exit(1); }
-        for (size_t i = 0; i < len; i++) {
-            list.items[i] = m_ffi_text(native ? native[i] : NULL);
-        }
-    }
-    return list;
-}
-
-static MStrList m_ffi_text_list_scan(char **native) {
-    size_t len = 0;
-    if (native) {
-        while (native[len]) len++;
-    }
-    return m_ffi_text_list(native, len);
-}
-
-static char **m_ffi_text_list_to_c(MStrList list) {
-    if (list.native) return list.native;
-    if (!list.len) return NULL;
-    char **out = (char **)malloc(list.len * sizeof(char *));
-    if (!out) { fputs("morrow: out of memory\n", stderr); exit(1); }
-    for (size_t i = 0; i < list.len; i++) {
-        out[i] = list.items[i] ? list.items[i]->data : NULL;
-    }
-    return out;
-}
-
-static void m_ffi_text_list_free(char **out, MStrList list) {
-    if (out && out != list.native) free(out);
-}
-
-static MIntList m_int_list(size_t len, int64_t *items) {
-    MIntList list;
-    list.len = len;
-    list.items = NULL;
-    if (len) {
-        list.items = (int64_t *)malloc(len * sizeof(int64_t));
-        if (!list.items) { fputs("morrow: out of memory\n", stderr); exit(1); }
-        memcpy(list.items, items, len * sizeof(int64_t));
-    }
-    return list;
-}
-
-static MIntList m_ffi_int_list_scan(int *native) {
-    size_t len = 0;
-    if (native) {
-        while (native[len]) len++;
-    }
-    MIntList list;
-    list.len = len;
-    list.items = NULL;
-    if (len) {
-        list.items = (int64_t *)malloc(len * sizeof(int64_t));
-        if (!list.items) { fputs("morrow: out of memory\n", stderr); exit(1); }
-        for (size_t i = 0; i < len; i++) list.items[i] = (int64_t)native[i];
-    }
-    return list;
-}
-
-static int *m_ffi_int_list_to_c(MIntList list) {
-    if (!list.len) return NULL;
-    int *out = (int *)malloc(list.len * sizeof(int));
-    if (!out) { fputs("morrow: out of memory\n", stderr); exit(1); }
-    for (size_t i = 0; i < list.len; i++) out[i] = (int)list.items[i];
-    return out;
-}
-
-static void m_ffi_int_list_sync_free(int *out, MIntList list) {
-    if (!out) return;
-    for (size_t i = 0; i < list.len; i++) list.items[i] = (int64_t)out[i];
-    free(out);
-}
-
-static MStr *m_text_list_get(MStrList list, int64_t index) {
-    if (index < 0 || (size_t)index >= list.len) m_panic(m_text("list index out of bounds"));
-    return list.items[index];
-}
-
-static int64_t m_int_list_get(MIntList list, int64_t index) {
-    if (index < 0 || (size_t)index >= list.len) m_panic(m_text("list index out of bounds"));
-    return list.items[index];
-}
-
-static MStr *m_concat(MStr *left, MStr *right) {
-    MStr *text = (MStr *)malloc(sizeof(MStr));
-    if (!text) { fputs("morrow: out of memory\n", stderr); exit(1); }
-    text->len = left->len + right->len;
-    text->data = (char *)malloc(text->len + 1);
-    if (!text->data) { fputs("morrow: out of memory\n", stderr); exit(1); }
-    if (left->len) memcpy(text->data, left->data, left->len);
-    if (right->len) memcpy(text->data + left->len, right->data, right->len);
-    text->data[text->len] = '\0';
-    return text;
-}
-
-static bool m_text_eq(MStr *left, MStr *right) {
-    return left->len == right->len && (left->len == 0 || memcmp(left->data, right->data, left->len) == 0);
-}
-
-static bool m_text_lt(MStr *left, MStr *right) {
-    size_t shared = left->len < right->len ? left->len : right->len;
-    int order = shared ? memcmp(left->data, right->data, shared) : 0;
-    if (order != 0) return order < 0;
-    return left->len < right->len;
-}
-
-static void m_panic(MStr *message);
-
-static int64_t m_add_int(int64_t a, int64_t b) {
-    int64_t result;
-    if (__builtin_add_overflow(a, b, &result)) m_panic(m_text("integer overflow in `+`"));
-    return result;
-}
-
-static int64_t m_sub_int(int64_t a, int64_t b) {
-    int64_t result;
-    if (__builtin_sub_overflow(a, b, &result)) m_panic(m_text("integer overflow in `-`"));
-    return result;
-}
-
-static int64_t m_mul_int(int64_t a, int64_t b) {
-    int64_t result;
-    if (__builtin_mul_overflow(a, b, &result)) m_panic(m_text("integer overflow in `*`"));
-    return result;
-}
-
-static int64_t m_div_int(int64_t a, int64_t b) {
-    if (b == 0) m_panic(m_text("integer division by zero"));
-    if (a == INT64_MIN && b == -1) m_panic(m_text("integer overflow in `/`"));
-    return a / b;
-}
-
-static int64_t m_rem_int(int64_t a, int64_t b) {
-    if (b == 0) m_panic(m_text("integer remainder by zero"));
-    if (a == INT64_MIN && b == -1) m_panic(m_text("integer overflow in `%`"));
-    return a % b;
-}
-
-static int64_t m_neg_int(int64_t value) {
-    if (value == INT64_MIN) m_panic(m_text("integer overflow in unary `-`"));
-    return -value;
-}
-
-static MStr *m_text_of_int(int64_t value) {
-    char buffer[32];
-    snprintf(buffer, sizeof buffer, "%" PRId64, value);
-    return m_text(buffer);
-}
-
-static MStr *m_text_of_bool(bool value) {
-    return m_text(value ? "true" : "false");
-}
-
-static MStr *m_text_of_float_prec(double value, int precision) {
-    char buffer[512];
-    if (isnan(value)) return m_text("NaN");
-    if (isinf(value)) return m_text(signbit(value) ? "-inf" : "inf");
-    if (precision < 0) precision = 0;
-    if (precision > 100) precision = 100;
-    snprintf(buffer, sizeof buffer, "%.*f", precision, value);
-    return m_text(buffer);
-}
-
-/* Match Morrow's `Float` display: the shortest decimal that round-trips, never
-   in exponent form, and with `.0` on whole values. C's `%g` finds the shortest
-   significant digits; this expands them into plain decimal notation. */
-static MStr *m_text_of_float(double value) {
-    char buffer[1024];
-    if (isnan(value)) return m_text("NaN");
-    if (isinf(value)) return m_text(signbit(value) ? "-inf" : "inf");
-    /* The interpreter prints whole floats with one fixed decimal, which is the
-       exact binary value, not the shortest round-trip. */
-    if (value == trunc(value)) {
-        snprintf(buffer, sizeof buffer, "%.1f", value);
-        return m_text(buffer);
-    }
-    for (int precision = 1; precision <= 17; precision++) {
-        snprintf(buffer, sizeof buffer, "%.*g", precision, value);
-        char *end = NULL;
-        double round_trip = strtod(buffer, &end);
-        if (end && *end == '\0' && round_trip == value) break;
-    }
-    char digits[32];
-    int count = 0;
-    int negative = 0;
-    int exponent = 0;
-    int integer_digits = 0;
-    const char *cursor = buffer;
-    if (*cursor == '-') { negative = 1; cursor++; }
-    const char *exponent_at = strchr(cursor, 'e');
-    if (!exponent_at) exponent_at = strchr(cursor, 'E');
-    const char *end_of_digits = exponent_at ? exponent_at : cursor + strlen(cursor);
-    const char *dot = strchr(cursor, '.');
-    integer_digits = dot && dot < end_of_digits
-        ? (int)(dot - cursor)
-        : (int)(end_of_digits - cursor);
-    for (const char *scan = cursor; scan < end_of_digits; scan++) {
-        if (*scan >= '0' && *scan <= '9' && count < 31) digits[count++] = *scan;
-    }
-    if (exponent_at) exponent = atoi(exponent_at + 1);
-    int point = integer_digits + exponent;
-    char out[1024];
-    int length = 0;
-    if (negative) out[length++] = '-';
-    if (point <= 0) {
-        out[length++] = '0';
-        out[length++] = '.';
-        for (int i = 0; i < -point; i++) out[length++] = '0';
-        for (int i = 0; i < count; i++) out[length++] = digits[i];
-    } else if (point >= count) {
-        for (int i = 0; i < count; i++) out[length++] = digits[i];
-        for (int i = count; i < point; i++) out[length++] = '0';
-        out[length++] = '.';
-        out[length++] = '0';
-    } else {
-        for (int i = 0; i < point; i++) out[length++] = digits[i];
-        out[length++] = '.';
-        for (int i = point; i < count; i++) out[length++] = digits[i];
-    }
-    out[length] = '\0';
-    return m_text_n(out, (size_t)length);
-}
-
-typedef struct MNum {
-    bool is_float;
-    int64_t i;
-    double f;
-} MNum;
-
-static MNum m_num_int(int64_t value) {
-    MNum result;
-    result.is_float = false;
-    result.i = value;
-    result.f = (double)value;
-    return result;
-}
-
-static MNum m_num_float(double value) {
-    MNum result;
-    result.is_float = true;
-    result.i = 0;
-    result.f = value;
-    return result;
-}
-
-static double m_num_as_float(MNum value) {
-    return value.is_float ? value.f : (double)value.i;
-}
-
-static int64_t m_num_to_int(MNum value) {
-    return value.is_float ? (int64_t)value.f : value.i;
-}
-
-static double m_num_to_float(MNum value) {
-    return m_num_as_float(value);
-}
-
-static MNum m_num_add(MNum a, MNum b) {
-    if (a.is_float || b.is_float) return m_num_float(m_num_as_float(a) + m_num_as_float(b));
-    return m_num_int(m_add_int(a.i, b.i));
-}
-
-static MNum m_num_sub(MNum a, MNum b) {
-    if (a.is_float || b.is_float) return m_num_float(m_num_as_float(a) - m_num_as_float(b));
-    return m_num_int(m_sub_int(a.i, b.i));
-}
-
-static MNum m_num_mul(MNum a, MNum b) {
-    if (a.is_float || b.is_float) return m_num_float(m_num_as_float(a) * m_num_as_float(b));
-    return m_num_int(m_mul_int(a.i, b.i));
-}
-
-static MNum m_num_div(MNum a, MNum b) {
-    if (a.is_float || b.is_float) return m_num_float(m_num_as_float(a) / m_num_as_float(b));
-    return m_num_int(m_div_int(a.i, b.i));
-}
-
-static MNum m_num_rem(MNum a, MNum b) {
-    if (a.is_float || b.is_float) return m_num_float(fmod(m_num_as_float(a), m_num_as_float(b)));
-    return m_num_int(m_rem_int(a.i, b.i));
-}
-
-static MNum m_num_neg(MNum a) {
-    if (a.is_float) return m_num_float(-a.f);
-    return m_num_int(m_neg_int(a.i));
-}
-
-static int m_num_cmp(MNum a, MNum b) {
-    if (!a.is_float && !b.is_float) return a.i < b.i ? -1 : (a.i > b.i ? 1 : 0);
-    double x = m_num_as_float(a);
-    double y = m_num_as_float(b);
-    return x < y ? -1 : (x > y ? 1 : 0);
-}
-
-static bool m_num_eq(MNum a, MNum b) {
-    if (!a.is_float && !b.is_float) return a.i == b.i;
-    return m_num_as_float(a) == m_num_as_float(b);
-}
-
-static MStr *m_text_of_num(MNum value) {
-    return value.is_float ? m_text_of_float(value.f) : m_text_of_int(value.i);
-}
-
-static void m_print_text(MStr *text);
-static void m_eprint_text(MStr *text);
-
-static void m_print_num(MNum value) {
-    m_print_text(m_text_of_num(value));
-}
-
-static void m_eprint_num(MNum value) {
-    m_eprint_text(m_text_of_num(value));
-}
-
-static void m_print_text(MStr *text) {
-    if (text->len) fwrite(text->data, 1, text->len, stdout);
-    fputc('\n', stdout);
-}
-
-static void m_print_int(int64_t value) {
-    printf("%" PRId64 "\n", value);
-}
-
-static void m_print_bool(bool value) {
-    fputs(value ? "true\n" : "false\n", stdout);
-}
-
-static void m_print_float(double value) {
-    m_print_text(m_text_of_float(value));
-}
-
-static void m_eprint_text(MStr *text) {
-    if (text->len) fwrite(text->data, 1, text->len, stderr);
-    fputc('\n', stderr);
-}
-
-static void m_eprint_int(int64_t value) {
-    fprintf(stderr, "%" PRId64 "\n", value);
-}
-
-static void m_eprint_bool(bool value) {
-    fputs(value ? "true\n" : "false\n", stderr);
-}
-
-static void m_eprint_float(double value) {
-    m_eprint_text(m_text_of_float(value));
-}
-
-static void m_panic(MStr *message) {
-    fflush(stdout);
-    fprintf(stderr, "panic: %s\n", message->data);
-    exit(101);
-}
-
-static void m_assert(bool condition, MStr *message) {
-    if (!condition) m_panic(message);
-}
-
-/* std.math helpers: mirrored by crates/morrow-interpreter/src/host_math.rs. */
-static uint64_t m_math_rng_state = 0;
-static bool m_math_rng_ready = false;
-static uint64_t m_math_mix64(uint64_t value) {
-    value = (value ^ (value >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    value = (value ^ (value >> 27)) * 0x94D049BB133111EBULL;
-    return value ^ (value >> 31);
-}
-static uint64_t m_math_fresh_seed(void) {
-    struct timespec ts;
-    if (timespec_get(&ts, TIME_UTC) == 0) {
-        ts.tv_sec = time(NULL);
-        ts.tv_nsec = 0;
-    }
-    uint64_t nanos = (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
-#ifdef _WIN32
-    uint64_t pid = (uint64_t)_getpid();
-#else
-    uint64_t pid = (uint64_t)getpid();
-#endif
-    uint8_t marker = 0;
-    return m_math_mix64(nanos ^ (pid * 0x9E3779B97F4A7C15ULL) ^ (uint64_t)(uintptr_t)&marker);
-}
-static uint64_t m_math_hash1(int64_t index) {
-    return m_math_mix64(((uint64_t)index * 0x9E3779B97F4A7C15ULL) ^ 0x6A09E667F3BCC908ULL);
-}
-static uint64_t m_math_hash2(int64_t x, int64_t y) {
-    return m_math_mix64(((uint64_t)x * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)y * 0xC2B2AE3D27D4EB4FULL) ^ 0x6A09E667F3BCC908ULL);
-}
-static double m_math_hash_unit(uint64_t hash) {
-    return (double)(hash >> 11) * (1.0 / 9007199254740992.0);
-}
-static double m_math_fade(double t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0); }
-static double m_math_lerp(double a, double b, double t) { return a + (b - a) * t; }
-static double m_math_inverse_lerp(double a, double b, double value) {
-    double range = b - a;
-    return range == 0.0 ? 0.0 : (value - a) / range;
-}
-static double m_math_clamp(double value, double min, double max) {
-    return value < min ? min : (value > max ? max : value);
-}
-static double m_math_sign(double x) {
-    return x > 0.0 ? 1.0 : (x < 0.0 ? -1.0 : x);
-}
-static double m_math_smoothstep(double edge0, double edge1, double x) {
-    double t = m_math_clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
-    return t * t * (3.0 - 2.0 * t);
-}
-static double m_math_remap(double value, double in_min, double in_max, double out_min, double out_max) {
-    return m_math_lerp(out_min, out_max, m_math_inverse_lerp(in_min, in_max, value));
-}
-static double m_math_noise(double x) {
-    double base = floor(x);
-    int64_t ix = (int64_t)base;
-    double fx = x - base;
-    double a = m_math_hash_unit(m_math_hash1(ix));
-    double b = m_math_hash_unit(m_math_hash1(ix + 1));
-    return m_math_lerp(a, b, m_math_fade(fx));
-}
-static double m_math_noise2(double x, double y) {
-    double bx = floor(x);
-    double by = floor(y);
-    int64_t ix = (int64_t)bx;
-    int64_t iy = (int64_t)by;
-    double fx = x - bx;
-    double fy = y - by;
-    double a = m_math_hash_unit(m_math_hash2(ix, iy));
-    double b = m_math_hash_unit(m_math_hash2(ix + 1, iy));
-    double c = m_math_hash_unit(m_math_hash2(ix, iy + 1));
-    double d = m_math_hash_unit(m_math_hash2(ix + 1, iy + 1));
-    return m_math_lerp(m_math_lerp(a, b, m_math_fade(fx)), m_math_lerp(c, d, m_math_fade(fx)), m_math_fade(fy));
-}
-static double m_math_perlin(double x) {
-    double base = floor(x);
-    int64_t ix = (int64_t)base;
-    double fx = x - base;
-    double g0 = (m_math_hash1(ix) & 1) == 0 ? 1.0 : -1.0;
-    double g1 = (m_math_hash1(ix + 1) & 1) == 0 ? 1.0 : -1.0;
-    double a = g0 * fx;
-    double b = g1 * (fx - 1.0);
-    return m_math_lerp(a, b, m_math_fade(fx));
-}
-static void m_math_gradient(uint64_t index, double *gx, double *gy) {
-    const double s = 0.7071067811865476;
-    switch (index & 7) {
-        case 0: *gx = 1.0; *gy = 0.0; break;
-        case 1: *gx = s; *gy = s; break;
-        case 2: *gx = 0.0; *gy = 1.0; break;
-        case 3: *gx = -s; *gy = s; break;
-        case 4: *gx = -1.0; *gy = 0.0; break;
-        case 5: *gx = -s; *gy = -s; break;
-        case 6: *gx = 0.0; *gy = -1.0; break;
-        default: *gx = s; *gy = -s; break;
-    }
-}
-static double m_math_perlin2(double x, double y) {
-    double bx = floor(x);
-    double by = floor(y);
-    int64_t ix = (int64_t)bx;
-    int64_t iy = (int64_t)by;
-    double fx = x - bx;
-    double fy = y - by;
-    double gx00, gy00, gx10, gy10, gx01, gy01, gx11, gy11;
-    m_math_gradient(m_math_hash2(ix, iy), &gx00, &gy00);
-    m_math_gradient(m_math_hash2(ix + 1, iy), &gx10, &gy10);
-    m_math_gradient(m_math_hash2(ix, iy + 1), &gx01, &gy01);
-    m_math_gradient(m_math_hash2(ix + 1, iy + 1), &gx11, &gy11);
-    double n00 = gx00 * fx + gy00 * fy;
-    double n10 = gx10 * (fx - 1.0) + gy10 * fy;
-    double n01 = gx01 * fx + gy01 * (fy - 1.0);
-    double n11 = gx11 * (fx - 1.0) + gy11 * (fy - 1.0);
-    double nx0 = m_math_lerp(n00, n10, m_math_fade(fx));
-    double nx1 = m_math_lerp(n01, n11, m_math_fade(fx));
-    return m_math_lerp(nx0, nx1, m_math_fade(fy)) * 1.4142135623730951;
-}
-static double m_math_fbm(double x, double y, int64_t octaves) {
-    if (octaves < 1 || octaves > 16) m_panic(m_text("fbm: octaves must be between 1 and 16"));
-    double total = 0.0, amplitude = 1.0, normal = 0.0, frequency = 1.0;
-    for (int64_t index = 0; index < octaves; index++) {
-        total += m_math_noise2(x * frequency + (double)index * 17.0, y * frequency - (double)index * 13.0) * amplitude;
-        normal += amplitude;
-        amplitude *= 0.5;
-        frequency *= 2.0;
-    }
-    return total / normal;
-}
-static double m_math_fbm1(double x, int64_t octaves) {
-    if (octaves < 1 || octaves > 16) m_panic(m_text("fbm: octaves must be between 1 and 16"));
-    double total = 0.0, amplitude = 1.0, normal = 0.0, frequency = 1.0;
-    for (int64_t index = 0; index < octaves; index++) {
-        total += m_math_noise(x * frequency + (double)index * 17.0) * amplitude;
-        normal += amplitude;
-        amplitude *= 0.5;
-        frequency *= 2.0;
-    }
-    return total / normal;
-}
-static void m_math_seed(int64_t value) {
-    m_math_rng_state = (uint64_t)value;
-    m_math_rng_ready = true;
-}
-static uint64_t m_math_next(void) {
-    if (!m_math_rng_ready) {
-        m_math_rng_state = m_math_fresh_seed();
-        m_math_rng_ready = true;
-    }
-    m_math_rng_state += 0x9E3779B97F4A7C15ULL;
-    return m_math_mix64(m_math_rng_state);
-}
-static double m_math_random(void) {
-    return (double)(m_math_next() >> 11) * (1.0 / 9007199254740992.0);
-}
-static double m_math_random_range(double min, double max) {
-    if (min > max) m_panic(m_text("randomRange: min must not be greater than max"));
-    return min + m_math_random() * (max - min);
-}
-static int64_t m_math_random_int(int64_t min, int64_t max) {
-    if (min > max) m_panic(m_text("randomInt: min must not be greater than max"));
-    uint64_t span = (uint64_t)max - (uint64_t)min + 1;
-    uint64_t next = m_math_next();
-    uint64_t offset = span == 0 ? next : next % span;
-    return (int64_t)((uint64_t)min + offset);
-}
-static bool m_math_random_bool(void) { return (m_math_next() & 1) != 0; }
-static double m_math_random_gaussian(void) {
-    double u1 = 1.0 - m_math_random();
-    double u2 = m_math_random();
-    return sqrt(-2.0 * log(u1)) * cos(6.283185307179586 * u2);
-}
-static double m_math_random_normal(double mean, double stddev) {
-    return mean + stddev * m_math_random_gaussian();
-}
-static int64_t m_math_abs_i(int64_t value) {
-    if (value == INT64_MIN) m_panic(m_text("math.abs: result overflows Int"));
-    return value < 0 ? -value : value;
-}
-static int64_t m_math_min_i(int64_t a, int64_t b) { return a < b ? a : b; }
-static int64_t m_math_max_i(int64_t a, int64_t b) { return a > b ? a : b; }
-static int64_t m_math_clamp_i(int64_t value, int64_t min, int64_t max) {
-    return value < min ? min : (value > max ? max : value);
-}
-static int64_t m_math_gcd(int64_t a, int64_t b) {
-    uint64_t x = a < 0 ? (uint64_t)(-(a + 1)) + 1 : (uint64_t)a;
-    uint64_t y = b < 0 ? (uint64_t)(-(b + 1)) + 1 : (uint64_t)b;
-    while (y != 0) {
-        uint64_t rest = x % y;
-        x = y;
-        y = rest;
-    }
-    if (x > (uint64_t)INT64_MAX) m_panic(m_text("gcd: result overflows Int"));
-    return (int64_t)x;
-}
-static int64_t m_math_lcm(int64_t a, int64_t b) {
-    if (a == 0 || b == 0) return 0;
-    uint64_t a_abs = a < 0 ? (uint64_t)(-(a + 1)) + 1 : (uint64_t)a;
-    uint64_t b_abs = b < 0 ? (uint64_t)(-(b + 1)) + 1 : (uint64_t)b;
-    uint64_t divisor = (uint64_t)m_math_gcd(a, b);
-    unsigned __int128 result = (unsigned __int128)(a_abs / divisor) * (unsigned __int128)b_abs;
-    if (result > (unsigned __int128)INT64_MAX) m_panic(m_text("lcm: result overflows Int"));
-    return (int64_t)result;
-}
-static bool m_math_is_prime(int64_t n) {
-    if (n < 2) return false;
-    if (n < 4) return true;
-    if (n % 2 == 0 || n % 3 == 0) return false;
-    for (int64_t factor = 5; factor <= n / factor; factor += 6) {
-        if (n % factor == 0 || n % (factor + 2) == 0) return false;
-    }
-    return true;
-}
-static int64_t m_math_factorial(int64_t n) {
-    if (n < 0 || n > 20) m_panic(m_text("factorial: argument must be between 0 and 20"));
-    int64_t result = 1;
-    for (int64_t value = 2; value <= n; value++) result *= value;
-    return result;
-}
-
-/* Text helpers shared by Text methods and std.text. */
-typedef struct MBuf {
-    char *data;
-    size_t len;
-    size_t cap;
-} MBuf;
-
-static void m_buf_push(MBuf *buffer, const char *data, size_t len) {
-    if (buffer->len + len > buffer->cap) {
-        size_t cap = buffer->cap ? buffer->cap * 2 : 16;
-        while (cap < buffer->len + len) cap *= 2;
-        buffer->data = (char *)realloc(buffer->data, cap);
-        if (!buffer->data) { fputs("morrow: out of memory\n", stderr); exit(1); }
-        buffer->cap = cap;
-    }
-    if (len) memcpy(buffer->data + buffer->len, data, len);
-    buffer->len += len;
-}
-
-static MStr *m_buf_text(MBuf *buffer) {
-    MStr *text = m_text_n(buffer->data ? buffer->data : "", buffer->len);
-    free(buffer->data);
-    return text;
-}
-
-static void m_text_list_push_native(MStrList *list, MStr *item) {
-    list->items = (MStr **)realloc(list->items, (list->len + 1) * sizeof(MStr *));
-    if (!list->items) { fputs("morrow: out of memory\n", stderr); exit(1); }
-    list->items[list->len++] = item;
-    list->native = NULL;
-}
-
-static bool m_is_space(char c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\x0b' || c == '\x0c';
-}
-
-static int64_t m_text_char_len(MStr *text) {
-    int64_t count = 0;
-    for (size_t i = 0; i < text->len; i++) {
-        if (((unsigned char)text->data[i] & 0xC0) != 0x80) count++;
-    }
-    return count;
-}
-
-static int64_t m_utf8_chars_before(const char *data, size_t byte_index) {
-    int64_t count = 0;
-    for (size_t i = 0; i < byte_index; i++) {
-        if (((unsigned char)data[i] & 0xC0) != 0x80) count++;
-    }
-    return count;
-}
-
-static bool m_text_starts_with(MStr *text, MStr *prefix) {
-    return text->len >= prefix->len && (prefix->len == 0 || memcmp(text->data, prefix->data, prefix->len) == 0);
-}
-
-static bool m_text_ends_with(MStr *text, MStr *suffix) {
-    return text->len >= suffix->len && (suffix->len == 0 || memcmp(text->data + text->len - suffix->len, suffix->data, suffix->len) == 0);
-}
-
-static bool m_text_contains(MStr *text, MStr *needle) {
-    if (needle->len == 0) return true;
-    if (needle->len > text->len) return false;
-    for (size_t i = 0; i + needle->len <= text->len; i++) {
-        if (memcmp(text->data + i, needle->data, needle->len) == 0) return true;
-    }
-    return false;
-}
-
-static MStr *m_text_trim(MStr *text) {
-    size_t start = 0;
-    size_t end = text->len;
-    while (start < end && m_is_space(text->data[start])) start++;
-    while (end > start && m_is_space(text->data[end - 1])) end--;
-    return m_text_n(text->data + start, end - start);
-}
-
-static MStr *m_text_lower(MStr *text) {
-    MBuf out = {0};
-    m_buf_push(&out, text->data, text->len);
-    for (size_t i = 0; i < out.len; i++) {
-        if (out.data[i] >= 'A' && out.data[i] <= 'Z') out.data[i] = (char)(out.data[i] - 'A' + 'a');
-    }
-    return m_buf_text(&out);
-}
-
-static MStr *m_text_upper(MStr *text) {
-    MBuf out = {0};
-    m_buf_push(&out, text->data, text->len);
-    for (size_t i = 0; i < out.len; i++) {
-        if (out.data[i] >= 'a' && out.data[i] <= 'z') out.data[i] = (char)(out.data[i] - 'a' + 'A');
-    }
-    return m_buf_text(&out);
-}
-
-static MStr *m_text_replace(MStr *text, MStr *from, MStr *to) {
-    MBuf out = {0};
-    if (from->len == 0) {
-        m_buf_push(&out, to->data, to->len);
-        for (size_t i = 0; i < text->len; i++) {
-            m_buf_push(&out, text->data + i, 1);
-            if (i + 1 == text->len || ((unsigned char)text->data[i + 1] & 0xC0) != 0x80) {
-                m_buf_push(&out, to->data, to->len);
-            }
-        }
-        return m_buf_text(&out);
-    }
-    size_t i = 0;
-    while (i < text->len) {
-        if (i + from->len <= text->len && memcmp(text->data + i, from->data, from->len) == 0) {
-            m_buf_push(&out, to->data, to->len);
-            i += from->len;
-        } else {
-            m_buf_push(&out, text->data + i, 1);
-            i++;
-        }
-    }
-    return m_buf_text(&out);
-}
-
-static MStrList m_text_split(MStr *text, MStr *separator) {
-    MStrList list;
-    memset(&list, 0, sizeof(list));
-    if (separator->len == 0) {
-        m_text_list_push_native(&list, m_text(""));
-        for (size_t i = 0; i < text->len; ) {
-            size_t start = i;
-            i++;
-            while (i < text->len && ((unsigned char)text->data[i] & 0xC0) == 0x80) i++;
-            m_text_list_push_native(&list, m_text_n(text->data + start, i - start));
-        }
-        m_text_list_push_native(&list, m_text(""));
-        return list;
-    }
-    size_t start = 0;
-    size_t i = 0;
-    while (i + separator->len <= text->len) {
-        if (memcmp(text->data + i, separator->data, separator->len) == 0) {
-            m_text_list_push_native(&list, m_text_n(text->data + start, i - start));
-            i += separator->len;
-            start = i;
-        } else {
-            i++;
-        }
-    }
-    m_text_list_push_native(&list, m_text_n(text->data + start, text->len - start));
-    return list;
-}
-
-static MStrList m_text_split_whitespace(MStr *text) {
-    MStrList list;
-    memset(&list, 0, sizeof(list));
-    size_t i = 0;
-    while (i < text->len) {
-        while (i < text->len && m_is_space(text->data[i])) i++;
-        if (i >= text->len) break;
-        size_t start = i;
-        while (i < text->len && !m_is_space(text->data[i])) i++;
-        m_text_list_push_native(&list, m_text_n(text->data + start, i - start));
-    }
-    return list;
-}
-
-static MStrList m_text_lines(MStr *text) {
-    MStrList list;
-    memset(&list, 0, sizeof(list));
-    size_t i = 0;
-    while (i < text->len) {
-        size_t start = i;
-        while (i < text->len && text->data[i] != '\n') i++;
-        size_t end = i;
-        if (end > start && text->data[end - 1] == '\r') end--;
-        m_text_list_push_native(&list, m_text_n(text->data + start, end - start));
-        if (i < text->len && text->data[i] == '\n') i++;
-    }
-    return list;
-}
-
-static MIntList m_text_bytes(MStr *text) {
-    MIntList list;
-    list.len = text->len;
-    list.items = NULL;
-    if (text->len) {
-        list.items = (int64_t *)malloc(text->len * sizeof(int64_t));
-        if (!list.items) { fputs("morrow: out of memory\n", stderr); exit(1); }
-        for (size_t i = 0; i < text->len; i++) list.items[i] = (int64_t)(unsigned char)text->data[i];
-    }
-    return list;
-}
-
-static int64_t m_text_index_of(MStr *text, MStr *needle) {
-    if (needle->len == 0) return 0;
-    if (needle->len > text->len) return -1;
-    for (size_t i = 0; i + needle->len <= text->len; i++) {
-        if (memcmp(text->data + i, needle->data, needle->len) == 0) {
-            return m_utf8_chars_before(text->data, i);
-        }
-    }
-    return -1;
-}
-
-static int64_t m_text_last_index_of(MStr *text, MStr *needle) {
-    if (needle->len == 0) return m_text_char_len(text);
-    if (needle->len > text->len) return -1;
-    for (size_t i = text->len - needle->len + 1; i > 0; i--) {
-        size_t at = i - 1;
-        if (memcmp(text->data + at, needle->data, needle->len) == 0) {
-            return m_utf8_chars_before(text->data, at);
-        }
-    }
-    return -1;
-}
-
-static bool m_text_slice_chars(MStr *text, int64_t start, int64_t end, MStr **out) {
-    if (start < 0 || end < start) return false;
-    int64_t chars = m_text_char_len(text);
-    if (end > chars) return false;
-    size_t byte_start = text->len;
-    size_t byte_end = text->len;
-    int64_t index = 0;
-    for (size_t i = 0; i <= text->len; i++) {
-        if (i == text->len || ((unsigned char)text->data[i] & 0xC0) != 0x80) {
-            if (index == start) byte_start = i;
-            if (index == end) { byte_end = i; break; }
-            index++;
-        }
-    }
-    *out = m_text_n(text->data + byte_start, byte_end - byte_start);
-    return true;
-}
-
-static MStr *m_text_quote(MStr *text) {
-    MBuf out = {0};
-    m_buf_push(&out, "\"", 1);
-    for (size_t i = 0; i < text->len; i++) {
-        unsigned char c = (unsigned char)text->data[i];
-        switch (c) {
-            case '"': m_buf_push(&out, "\\\"", 2); break;
-            case '\\': m_buf_push(&out, "\\\\", 2); break;
-            case '\n': m_buf_push(&out, "\\n", 2); break;
-            case '\r': m_buf_push(&out, "\\r", 2); break;
-            case '\t': m_buf_push(&out, "\\t", 2); break;
-            default: m_buf_push(&out, (const char *)&c, 1); break;
-        }
-    }
-    m_buf_push(&out, "\"", 1);
-    return m_buf_text(&out);
-}
-
-static MStr *m_text_hex(MStr *text, int upper) {
-    const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
-    int64_t value = strtoll(text->data, NULL, 10);
-    char buffer[32];
-    int length = 0;
-    unsigned long long u = value < 0 ? (unsigned long long)(-(value + 1)) + 1ULL : (unsigned long long)value;
-    if (value < 0) buffer[length++] = '-';
-    char tmp[24];
-    int count = 0;
-    do { tmp[count++] = digits[u % 16]; u /= 16; } while (u);
-    while (count) buffer[length++] = tmp[--count];
-    buffer[length] = '\0';
-    return m_text_n(buffer, (size_t)length);
-}
-
-static MStr *m_text_bin(MStr *text) {
-    int64_t value = strtoll(text->data, NULL, 10);
-    char buffer[80];
-    int length = 0;
-    unsigned long long u = value < 0 ? (unsigned long long)(-(value + 1)) + 1ULL : (unsigned long long)value;
-    if (value < 0) buffer[length++] = '-';
-    char tmp[72];
-    int count = 0;
-    do { tmp[count++] = (char)('0' + (u & 1)); u >>= 1; } while (u);
-    while (count) buffer[length++] = tmp[--count];
-    buffer[length] = '\0';
-    return m_text_n(buffer, (size_t)length);
-}
-
-static MStr *m_text_oct(MStr *text) {
-    int64_t value = strtoll(text->data, NULL, 10);
-    char buffer[40];
-    int length = 0;
-    unsigned long long u = value < 0 ? (unsigned long long)(-(value + 1)) + 1ULL : (unsigned long long)value;
-    if (value < 0) buffer[length++] = '-';
-    char tmp[32];
-    int count = 0;
-    do { tmp[count++] = (char)('0' + (u & 7)); u >>= 3; } while (u);
-    while (count) buffer[length++] = tmp[--count];
-    buffer[length] = '\0';
-    return m_text_n(buffer, (size_t)length);
-}
-
-static MStr *m_text_pad_left(MStr *text, int64_t width) {
-    int64_t count = m_text_char_len(text);
-    if (count >= width) return text;
-    MBuf out = {0};
-    for (int64_t i = 0; i < width - count; i++) m_buf_push(&out, " ", 1);
-    m_buf_push(&out, text->data, text->len);
-    return m_buf_text(&out);
-}
-"#;
+const RUNTIME_C: &str = concat!(
+    include_str!("runtime/core.c"),
+    "\n",
+    include_str!("runtime/text_ext.c"),
+    "\n",
+    include_str!("runtime/json_data.c"),
+    "\n",
+    include_str!("runtime/crypto.c"),
+    "\n",
+    include_str!("runtime/time.c"),
+    "\n",
+    include_str!("runtime/fs_io.c"),
+    "\n",
+    include_str!("runtime/errors.c"),
+    "\n",
+    include_str!("runtime/collections.c"),
+    "\n",
+    include_str!("runtime/cli_text.c"),
+    "\n",
+    include_str!("runtime/ext_lib.c"),
+    "\n"
+);
+
+include!("codegen_ext.rs");
+include!("codegen_ext_data.rs");
+include!("codegen_ext_misc.rs");
+include!("codegen_ext_methods.rs");
+include!("codegen_ext_cli.rs");
+include!("codegen_ext_generics.rs");

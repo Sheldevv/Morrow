@@ -1,6 +1,6 @@
 # Morrow implementation status
 
-Version 0.6.4 — 24 December 2026.
+Version 0.7.0 — 24 December 2026.
 
 This file is the honest account of what the repository does. The specification
 in `spec/` describes the language; this implementation is the reference
@@ -14,9 +14,8 @@ Parsing alone is not support.
 |---|---|---|---|
 | Interpreter | `morrow run FILE [ARGS...]` | Implemented for the current language | 75 manifest entries (73 runnable, 1 test-runner, 1 compile-only check); `python3 tools/conformance.py`; `cargo test --workspace` |
 | Bytecode + VM | `morrow build --bytecode` then `morrow vm IMAGE\|PKG [ARGS...]` | Implemented; format `MBC1`, version 1.6; packages are verified and run from `bytecode/main.mbc` | Every runnable manifest program produces the same exact output as the interpreter (`bytecode_vm_matches_the_interpreter_for_every_manifest_program`); `tools/conformance.py` passes 73/73 runnable examples and 28/28 feature tests; `package_command_builds_*` runs an archive through the VM |
-| Native compiler | `morrow build FILE` | Implemented for a substantial core with documented `N001` limits; genuine C11 code generation and host C compiler | `tools/conformance.py`: 29/73 runnable examples and 11/28 feature tests pass natively with exact output, 44 examples and 17 feature tests report documented `N001` limits, zero mismatches; native parity tests in `cli.rs`, `core.rs`, `collections.rs`, `stdlib_milestone.rs`, `language_expansion.rs` (strict generated-C compile)
-| Fused VM + image | `morrow build --fused FILE` (legacy host) and `morrow build --fused --target NAME...` / `--target all` (prebuilt MorrowVM runtimes) | Implemented, with embedded assets, program arguments, multi-target output, checksum-verified runtime download/cache, offline and no-download modes, safe extraction and per-target reporting | `all_four_execution_models_print_the_same_output`, `fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`, `fused_executable_embeds_assets`; `fused_targets.rs` (19 tests); `fused_runtime.rs` (4 tests); runtime unit tests (8) |
-| True VM-fused + MPK | `morrow build --fused-vm [--target NAME...\|all] [FILE]` | Implemented for pure-Morrow and packaged C-library applications with target shared libraries; prebuilt v0.6.4 MorrowVM runtime + embedded MPK, no local compiler, release/offline/assets/cache/runtime-tag; FFI manifest v2 with target and target-resolved struct layouts; structs by value/returns, struct/opaque pointers, nested structs/arrays/typedef aliases, field access; x86_64 SysV, Windows x64 (fixed positional register/stack and sret stub), AArch64 dispatch; explicit unsupported-construct errors; relative asset paths preserved; Linux x86_64 and Windows x86_64 via Wine executed for FFI and raylib FlappyBird, macOS/AArch64 assembled only | `fused_targets.rs` VM-fused FFI/ABI/asset/Windows-assembly tests, `morrow-package` C ABI layout tests, `examples/raylib-flappybird` Linux/Xvfb and Windows/Wine acceptance; existing `vm_fused_c_library_builds_without_compiler_and_runs_standalone_with_assets`, `vm_fused_pure_app_all_targets_assets_release_cache_and_no_compiler`, `vm_fused_c_library_assembles_all_targets_with_target_shared_libraries`, `vm_fused_rejects_runtime_without_vm_fusion_marker_and_missing_shared_library` |
+| Native compiler | `morrow build FILE` | Implemented for the current language with full official conformance parity; genuine C11 code generation and host C compiler | `tools/conformance.py`: 73/73 runnable examples and 28/28 feature tests pass natively with exact output and no `N001` cases; native parity tests in `cli.rs`, `core.rs`, `collections.rs`, `stdlib_milestone.rs`, `language_expansion.rs` (strict generated-C compile) | Fused VM + image | `morrow build --fused FILE` (legacy host) and `morrow build --fused --target NAME...` / `--target all` (prebuilt MorrowVM runtimes) | Implemented, with embedded assets, program arguments, multi-target output, checksum-verified runtime download/cache, offline and no-download modes, safe extraction and per-target reporting | `all_four_execution_models_print_the_same_output`, `fused_and_vm_programs_take_the_same_arguments_as_the_interpreter`, `fused_executable_embeds_assets`; `fused_targets.rs` (19 tests); `fused_runtime.rs` (4 tests); runtime unit tests (8) |
+| True VM-fused + MPK | `morrow build --fused-vm [--target NAME...\|all] [FILE]` | Implemented for pure-Morrow and packaged C-library applications with target shared libraries; prebuilt v0.7.0 MorrowVM runtime + embedded MPK, no local compiler, release/offline/assets/cache/runtime-tag; FFI manifest v2 with target and target-resolved struct layouts; structs by value/returns, struct/opaque pointers, nested structs/arrays/typedef aliases, field access; x86_64 SysV, Windows x64 (fixed positional register/stack and sret stub), AArch64 dispatch; explicit unsupported-construct errors; relative asset paths preserved; Linux x86_64 and Windows x86_64 via Wine executed for FFI and raylib FlappyBird, macOS/AArch64 assembled only | `fused_targets.rs` VM-fused FFI/ABI/asset/Windows-assembly tests, `morrow-package` C ABI layout tests, `examples/raylib-flappybird` Linux/Xvfb and Windows/Wine acceptance; existing `vm_fused_c_library_builds_without_compiler_and_runs_standalone_with_assets`, `vm_fused_pure_app_all_targets_assets_release_cache_and_no_compiler`, `vm_fused_c_library_assembles_all_targets_with_target_shared_libraries`, `vm_fused_rejects_runtime_without_vm_fusion_marker_and_missing_shared_library` |
 
 The five models share the lexer, parser, checker, diagnostics and runtime.
 There is no second front end and no second error model.
@@ -76,11 +75,14 @@ Implemented limits that are not claimed as complete:
 - **Plugins from the registry:** `morrow plugin install` accepts a local
   directory or downloaded `.mpk`; it does not fetch by name from a registry.
 
-The language gaps below are unchanged from 0.4 except where noted: user
-generic functions and generic methods are implemented, while user generic types,
-generic aliases, bounds and traits parse and are refused with explicit
-diagnostics; FFI is refused, and concurrency and a fixed-width bytecode
-lowering are not implemented. Multi-file source organization is implemented for `morrow check`,
+User generic classes, aliases, methods, functions, bounds, traits and protocol
+collections are implemented on all four execution models. Remaining language
+and ecosystem limits are listed in this file, [docs/backends.md](docs/backends.md)
+and [docs/roadmap/progress.md](docs/roadmap/progress.md): there is no fixed-width
+bytecode lowering or full verifier, closures capture by read-only value, async
+parallelism and a persistent garbage collector are not implemented, and the
+native backend still maps `Text.toLower`/`toUpper` ASCII-only and targets the
+host platform in local CI. Multi-file source organization is implemented for `morrow check`,
 `run`, `test`, `lsp` and `morrow build` (native, bytecode and fused) through
 project OOP modes, logical packages and file/package/glob imports. Project
 dependency imports use `use`/`import`; pure-Morrow dependency modules embed
@@ -138,8 +140,8 @@ through `--fused-vm`.
 
 ### Native backend
 
-Implemented for this core (verified by `tools/conformance.py`, the native
-positive tests and the existing strict generated-C FFI test):
+Implemented for the current language (verified by `tools/conformance.py`,
+the native positive tests and the existing strict generated-C FFI test):
 
 - `Int`, `Float`, `Bool`, `Text`, `Number`, `Unit`, functions, recursion,
   literal constants, global variables, bindings, destructuring `let` for
@@ -174,21 +176,26 @@ positive tests and the existing strict generated-C FFI test):
 - `-O0`, `-O1`, `-O2`, `-O3`, `-Os`, `-Oz`; `--release` means `-O2` unless a
   level is given;
 - `--cc PATH`, `MORROW_CC_<TARGET>`, `<triple>-gcc`, and `clang --target=...`;
-- `--emit-c PATH` keeps the generated C11 source.
+- `--emit-c PATH` keeps the generated C11 source;
+- payload enums and pattern matching (including recursive payload enums),
+  `Result`, errors and `throws`/`?`/`catch`; default/variadic parameters and
+  spread; generic functions, methods, classes, aliases, bounds and explicit or
+  inferred type arguments; classes, constructors, `init` blocks and
+  auto-parameter fields; user traits, default/static dispatch and primitive
+  protocol methods; `Map`, `Set`, `Queue`, `Stack`, `Deque`, `TextBuilder`,
+  lazy `Iterator` adapters and conversions; `Json`, regex, `Char`/`Bytes`,
+  `std.data`, `std.text` codecs and namespace helpers, `std.fs`, `std.io`
+  input and formatted output, `std.time`, `std.sys`, `std.cli`,
+  `std.collections` namespace functions and `main` capabilities (`Args`,
+  `Env`, `System`, `Clock`, `Assets`); non-strict leniency and embedded
+  assets as exercised by the official examples and feature tests.
 
-Refused with `N001` (a clear diagnostic, never a silent fallback): payload
-enums and payload pattern matching, `Result`, errors and `throws`, generic
-functions/methods and explicit type arguments, default/variadic parameters and
-spread, classes/constructors/`init`, `Map`, `Set`, `Queue`, `Stack`, `Deque`,
-`TextBuilder`, lazy `Iterator`, `Json`, `std.data`, regex, `std.text`
-codec/namespace helpers, `std.fs`, `std.io` input/formatted output, `std.sys`,
-`std.time`, `std.cli`, `std.collections` namespace functions, `main`
-capabilities (`Args`, `Env`, `System`, `Clock`, `Assets`), `Char`/`Bytes`, FFI
-and C libraries, non-strict leniency, contracts, and embedded assets. Use
-`--fused` or `--bytecode` for those. `N002` means the program has no `main`;
-`N003` is an internal missing type. Strict programs still require exact types in
-this tier: an annotated binding, a binary operand and a call argument must all
-have exactly the expected type.
+All official runnable examples and feature-conformance cases pass natively,
+with no remaining declared `N001` cases in
+[docs/conformance/features.md](docs/conformance/features.md). Constructs outside
+the tested native core that code generation cannot lower still report `N001`
+and write no executable instead of miscompiling. `N002` means the program has no
+`main`; `N003` is an internal missing type.
 
 Known native limits that are not `N001`: `Text.toLower`/`toUpper` map ASCII
 only (the interpreter/VM map Unicode case); text and list storage is allocated
@@ -415,9 +422,9 @@ New code should use the new spellings.
   standalone `morrowvm` fused loader).
 - Native `hello`, `fizzbuzz`, `functions` and `models` are compared with the
   interpreter, as are floats, checked overflow/division, loop shadowing and NUL
-  bytes in text. A feature outside the native core is expected to fail with
-  `N001`; `native_backend_refuses_unsupported_features_instead_of_miscompiling`
-  asserts that no executable is written.
+  bytes in text. All 73 runnable examples and 28 feature cases pass natively;
+  `native_backend_refuses_unsupported_features_instead_of_miscompiling` still
+  asserts that an unlowerable construct writes no executable.
 - Integer literals do not adapt to `Float` by default; `2.0 + 1`,
   `let n: Float = 1` and `1.0 == 1` are `T030` errors under `strict`
   (`numeric_literals_do_not_adapt_to_float`).
@@ -671,9 +678,31 @@ by design.
   feature cases. Native passes 29/73 runnable examples and 11/28 feature cases,
   including `traits-static-dispatch`; all remaining cases report documented
   `N001` diagnostics with zero mismatches.
-- **Incomplete modules/limits:** native generic specialization for user
-  generic types and generic functions; full time-zone database; async
-  networking and scheduler; SQL/driver-backed `std.db`; platform-native
-  windowing/rendering for `std.gui`; full XML/TOML streaming parsers; generic
-  reflection metadata; and native support for Map/Set/Iterator/Json/I/O
-  modules.
+- **Incomplete modules/limits:** full time-zone database; async networking
+  and scheduler; SQL/driver-backed `std.db`; platform-native windowing/rendering
+  for `std.gui`; full XML/TOML streaming parsers; and generic reflection
+  metadata.
+
+## Native backend parity and v0.7.0 (24 December 2026)
+
+- **Native lowering:** generic functions and methods are monomorphized on
+  demand into cached concrete C helpers; generic classes and structs are
+  pre-specialized from the checker type table; class constructors, `init`
+  blocks and auto-parameter fields are inlined; recursive payload enums are
+  pre-registered and boxed; throwing functions, `Result`, variadics and spread,
+  traits, collections, iterators, capabilities, file I/O, data formats,
+  time/system/CLI helpers, regex and `Json` are emitted against generated C11
+  runtime helpers.
+- **Correctness fixes:** `Map.remove` returns `Option<V>` with the removed
+  value; struct-list element field assignment uses lvalues; iterator `zip`
+  receiver typing and `Int.toText`/scalar method result types are corrected;
+  tuple and structural-record conversion handles equal field layouts; list
+  constructor inference and closure result inference match the checker.
+- **Conformance:** 75 manifest entries (73 runnable, one test-runner, one
+  compile-only check) and 28 feature tests. Interpreter, bytecode VM, fused VM
+  and native pass 73/73 runnable examples and 28/28 features with exact output;
+  there are no native `N001` limitations in the conformance inventory.
+- **Release:** version 0.7.0 updates the workspace, CLI runtime tag, VS Code and
+  Zed extensions, changelog, website documentation data, stable snapshot and
+  WebAssembly playground; the generated conformance inventory and backend docs
+  are synchronized with the verified results.

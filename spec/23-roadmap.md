@@ -4,7 +4,7 @@ Status: **proposal**. Dates are estimates with stated assumptions, not promises.
 The honest framing: a general-purpose language with this scope is a decade-scale
 effort, and the plan says so.
 
-Current state (v0.6.4): one front end in Rust (lexer, parser, checker) feeds
+Current state (v0.7.0): one front end in Rust (lexer, parser, checker) feeds
 four execution models: a value-semantics interpreter, a versioned bytecode VM,
 a native C11 backend for a documented scalar core, and a fused VM-plus-image
 executable with embedded assets and prebuilt-runtime multi-target builds for

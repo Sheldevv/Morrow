@@ -153,7 +153,7 @@ fn number_is_not_dynamic_or_lenient() {
 }
 
 #[test]
-fn number_runs_in_vm_fused_and_is_refused_by_the_native_core() {
+fn number_runs_in_vm_fused_and_native() {
     let (root, file) = source_file("number-models", NUMBER_PROGRAM);
     let interpreter = ok(&morrow(&root, &["run", file.to_str().unwrap()]));
     assert_eq!(interpreter, NUMBER_OUTPUT);
@@ -192,7 +192,7 @@ fn number_runs_in_vm_fused_and_is_refused_by_the_native_core() {
     assert_eq!(ok(&fused_output), NUMBER_OUTPUT);
 
     let native = root.join("number-native");
-    let text = failed(&morrow(
+    let built = morrow(
         &root,
         &[
             "build",
@@ -200,9 +200,13 @@ fn number_runs_in_vm_fused_and_is_refused_by_the_native_core() {
             "-o",
             native.to_str().unwrap(),
         ],
-    ));
-    assert!(text.contains("N001"), "{text}");
-    assert!(!native.exists());
+    );
+    assert!(built.status.success(), "{}", failed(&built));
+    let native_output = Command::new(&native)
+        .current_dir(&root)
+        .output()
+        .expect("run native number executable");
+    assert_eq!(ok(&native_output), NUMBER_OUTPUT);
 }
 
 #[test]

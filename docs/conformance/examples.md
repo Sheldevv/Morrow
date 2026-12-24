@@ -8,80 +8,80 @@ Manifest `check` and `test` entries are compile-only or test-runner cases and ar
 | Case | Category | Interpreter | Bytecode VM | Fused VM | Native |
 |---|---|---|---|---|---|
 | `assets` | check | pass | skipped | skipped | skipped |
-| `args` | run | pass | pass | pass | N001 unsupported |
+| `args` | run | pass | pass | pass | pass |
 | `arrays` | run | pass | pass | pass | pass |
 | `closures` | run | pass | pass | pass | pass |
-| `collections` | run | pass | pass | pass | N001 unsupported |
-| `core` | run | pass | pass | pass | N001 unsupported |
+| `collections` | run | pass | pass | pass | pass |
+| `core` | run | pass | pass | pass | pass |
 | `data` | run | pass | pass | pass | pass |
-| `enums` | run | pass | pass | pass | N001 unsupported |
-| `errors` | run | pass | pass | pass | N001 unsupported |
-| `files` | run | pass | pass | pass | N001 unsupported |
+| `enums` | run | pass | pass | pass | pass |
+| `errors` | run | pass | pass | pass | pass |
+| `files` | run | pass | pass | pass | pass |
 | `fizzbuzz` | run | pass | pass | pass | pass |
 | `functions` | run | pass | pass | pass | pass |
-| `generics` | run | pass | pass | pass | N001 unsupported |
-| `generic-functions` | run | pass | pass | pass | N001 unsupported |
+| `generics` | run | pass | pass | pass | pass |
+| `generic-functions` | run | pass | pass | pass | pass |
 | `hello` | run | pass | pass | pass | pass |
-| `io` | run | pass | pass | pass | N001 unsupported |
-| `leniency` | run | pass | pass | pass | N001 unsupported |
+| `io` | run | pass | pass | pass | pass |
+| `leniency` | run | pass | pass | pass | pass |
 | `iteration` | run | pass | pass | pass | pass |
-| `json-decode` | run | pass | pass | pass | N001 unsupported |
-| `json` | run | pass | pass | pass | N001 unsupported |
-| `maps` | run | pass | pass | pass | N001 unsupported |
+| `json-decode` | run | pass | pass | pass | pass |
+| `json` | run | pass | pass | pass | pass |
+| `maps` | run | pass | pass | pass | pass |
 | `math` | run | pass | pass | pass | pass |
 | `models` | run | pass | pass | pass | pass |
-| `nested` | run | pass | pass | pass | N001 unsupported |
+| `nested` | run | pass | pass | pass | pass |
 | `nullable` | run | pass | pass | pass | pass |
 | `objects` | run | pass | pass | pass | pass |
-| `patterns` | run | pass | pass | pass | N001 unsupported |
+| `patterns` | run | pass | pass | pass | pass |
 | `pipelines` | run | pass | pass | pass | pass |
 | `ranges` | run | pass | pass | pass | pass |
 | `structs` | run | pass | pass | pass | pass |
 | `temperature` | run | pass | pass | pass | pass |
 | `tests` | test | pass | skipped | skipped | skipped |
-| `text-encoding` | run | pass | pass | pass | N001 unsupported |
-| `types` | run | pass | pass | pass | N001 unsupported |
-| `variadics` | run | pass | pass | pass | N001 unsupported |
+| `text-encoding` | run | pass | pass | pass | pass |
+| `types` | run | pass | pass | pass | pass |
+| `variadics` | run | pass | pass | pass | pass |
 | `variables` | run | pass | pass | pass | pass |
-| `wordcount` | run | pass | pass | pass | N001 unsupported |
+| `wordcount` | run | pass | pass | pass | pass |
 | `spec17-01-hello` | run | pass | pass | pass | pass |
 | `spec17-02-variables` | run | pass | pass | pass | pass |
-| `spec17-03-functions` | run | pass | pass | pass | N001 unsupported |
+| `spec17-03-functions` | run | pass | pass | pass | pass |
 | `spec17-04-closures` | run | pass | pass | pass | pass |
-| `spec17-05-collections` | run | pass | pass | pass | N001 unsupported |
-| `spec17-06-patterns` | run | pass | pass | pass | N001 unsupported |
-| `spec17-07-generics` | run | pass | pass | pass | N001 unsupported |
-| `spec17-08-objects` | run | pass | pass | pass | N001 unsupported |
+| `spec17-05-collections` | run | pass | pass | pass | pass |
+| `spec17-06-patterns` | run | pass | pass | pass | pass |
+| `spec17-07-generics` | run | pass | pass | pass | pass |
+| `spec17-08-objects` | run | pass | pass | pass | pass |
 | `spec17-09-data-oriented` | run | pass | pass | pass | pass |
-| `spec17-10-errors` | run | pass | pass | pass | N001 unsupported |
-| `spec17-11-files` | run | pass | pass | pass | N001 unsupported |
-| `spec17-12-json` | run | pass | pass | pass | N001 unsupported |
-| `spec17-13-http` | run | pass | pass | pass | N001 unsupported |
+| `spec17-10-errors` | run | pass | pass | pass | pass |
+| `spec17-11-files` | run | pass | pass | pass | pass |
+| `spec17-12-json` | run | pass | pass | pass | pass |
+| `spec17-13-http` | run | pass | pass | pass | pass |
 | `spec17-14-async` | run | pass | pass | pass | pass |
 | `spec17-15-parallel` | run | pass | pass | pass | pass |
-| `spec17-16-gui` | run | pass | pass | pass | N001 unsupported |
+| `spec17-16-gui` | run | pass | pass | pass | pass |
 | `spec17-17-game` | run | pass | pass | pass | pass |
 | `spec17-18-foreign` | run | pass | pass | pass | pass |
 | `spec17-19-memory` | run | pass | pass | pass | pass |
 | `spec17-20-compile-time` | run | pass | pass | pass | pass |
 | `spec17-21-plugin` | run | pass | pass | pass | pass |
 | `spec17-22-systems` | run | pass | pass | pass | pass |
-| `spec17-23-application` | run | pass | pass | pass | N001 unsupported |
-| `spec17-24-leniency` | run | pass | pass | pass | N001 unsupported |
-| `spec17-25-dynamic` | run | pass | pass | pass | N001 unsupported |
-| `spec17-26-isolation` | run | pass | pass | pass | N001 unsupported |
-| `language-expansion` | run | pass | pass | pass | N001 unsupported |
-| `iterators` | run | pass | pass | pass | N001 unsupported |
-| `regex` | run | pass | pass | pass | N001 unsupported |
-| `data-formats` | run | pass | pass | pass | N001 unsupported |
-| `cli-tool` | run | pass | pass | pass | N001 unsupported |
-| `time` | run | pass | pass | pass | N001 unsupported |
-| `file-streams` | run | pass | pass | pass | N001 unsupported |
-| `paths` | run | pass | pass | pass | N001 unsupported |
-| `system` | run | pass | pass | pass | N001 unsupported |
-| `traits-and-generics` | run | pass | pass | pass | N001 unsupported |
+| `spec17-23-application` | run | pass | pass | pass | pass |
+| `spec17-24-leniency` | run | pass | pass | pass | pass |
+| `spec17-25-dynamic` | run | pass | pass | pass | pass |
+| `spec17-26-isolation` | run | pass | pass | pass | pass |
+| `language-expansion` | run | pass | pass | pass | pass |
+| `iterators` | run | pass | pass | pass | pass |
+| `regex` | run | pass | pass | pass | pass |
+| `data-formats` | run | pass | pass | pass | pass |
+| `cli-tool` | run | pass | pass | pass | pass |
+| `time` | run | pass | pass | pass | pass |
+| `file-streams` | run | pass | pass | pass | pass |
+| `paths` | run | pass | pass | pass | pass |
+| `system` | run | pass | pass | pass | pass |
+| `traits-and-generics` | run | pass | pass | pass | pass |
 | `traits-static-dispatch` | run | pass | pass | pass | pass |
-| `stdlib-foundations` | run | pass | pass | pass | N001 unsupported |
+| `stdlib-foundations` | run | pass | pass | pass | pass |
 
 ## Runnable summary
 
@@ -90,4 +90,4 @@ Manifest `check` and `test` entries are compile-only or test-runner cases and ar
 | interpreter | 73 | 0 | 0 | 0 |
 | bytecode | 73 | 0 | 0 | 0 |
 | fused | 73 | 0 | 0 | 0 |
-| native | 29 | 44 | 0 | 0 |
+| native | 73 | 0 | 0 | 0 |

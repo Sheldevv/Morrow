@@ -23,7 +23,7 @@ Every Morrow release publishes `morrow-zed-<version>.tar.gz` and
 `morrow-zed-<version>.json`. These are the packaged extension archive and
 manifest produced by Zed's official `zed-extension` CLI for the Zed extension
 registry. They contain the compiled extension, the compiled grammar, the
-language configuration and the queries. The archive requires version `0.6.4`.
+language configuration and the queries. The archive requires version `0.7.0`.
 
 ## Install as a dev extension
 

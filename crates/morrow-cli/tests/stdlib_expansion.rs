@@ -1082,7 +1082,7 @@ fn runtime_edge_cases_and_errors_are_clear() {
 }
 
 #[test]
-fn native_backend_refuses_new_stdlib_features_with_n001() {
+fn native_backend_lowers_new_stdlib_features() {
     for source in [
         "fn main() { print(\"abc\".byteLen()) }\n",
         "fn main() { let x: Regex = Regex.new(\"[a-z]\").unwrap(); print(x.isMatch(\"a\")) }\n",
@@ -1111,13 +1111,29 @@ fn native_backend_refuses_new_stdlib_features_with_n001() {
             ],
         );
         assert!(
-            !build.status.success(),
-            "{source}: native build unexpectedly succeeded"
-        );
-        assert!(
-            stderr(&build).contains("error[N001]"),
+            build.status.success(),
             "{source}: {}",
             stderr(&build)
+        );
+        let interpreted = morrow(&directory, &["run", file.to_str().unwrap()]);
+        assert!(
+            interpreted.status.success(),
+            "{source}: {}",
+            stderr(&interpreted)
+        );
+        let run = std::process::Command::new(&native)
+            .current_dir(&directory)
+            .output()
+            .expect("run native executable");
+        assert!(
+            run.status.success(),
+            "{source}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&interpreted.stdout),
+            "{source}"
         );
     }
 }

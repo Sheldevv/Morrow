@@ -428,9 +428,18 @@ mod tests {
     }
 
     #[test]
-    fn refuses_maps_with_a_clear_code() {
+    fn generates_maps() {
         let (program, types) = checked(
             "fn main() {\n    var values: Map<Text, Int> = Map.new()\n    print(values.len())\n}\n",
+        );
+        let c = generate_c(&program, &types).expect("generate");
+        assert!(c.contains("MRtMap"), "{c}");
+    }
+
+    #[test]
+    fn refuses_contracts_with_a_clear_code() {
+        let (program, types) = checked(
+            "fn positive(x: Int) -> Int requires x > 0 { return x }\nfn main() { print(positive(1)) }\n",
         );
         let error = generate_c(&program, &types).expect_err("refused");
         match error {
@@ -441,7 +450,6 @@ mod tests {
             other => panic!("unexpected: {other:?}"),
         }
     }
-
     #[test]
     fn generates_generic_lists() {
         let (program, types) =

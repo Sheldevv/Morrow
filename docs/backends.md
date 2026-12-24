@@ -35,26 +35,26 @@ diagnostic and no executable written.
 | `Option<T>`: `.Some`/`.None`, `??`, `map`/`filter`/`andThen`/`orElse`/`unwrap*`/`contains`, equality, `match`, formatting | Yes | Yes | Yes | Yes |
 | Text methods: `len`, `isEmpty`, `trim`, `contains`, `startsWith`, `endsWith`, `split`, `splitWhitespace`, `lines`, `bytes`, `replace`, `indexOf`, `lastIndexOf`, `slice`, `clone`, ASCII `toLower`/`toUpper` | Yes | Yes | Yes | Partial (case mapping ASCII-only) |
 | Unit enums, enum formatting/equality | Yes | Yes | Yes | Yes |
-| Payload enums, exhaustive `match` on payload variants | Yes | Yes | Yes | N001 |
-| `Result`, `throws`/`?`/`catch`, typed error propagation | Yes | Yes | Yes | N001 |
-| Default parameters, variadic parameters and spread | Yes | Yes | Yes | N001 |
-| Generic functions, generic methods, explicit type arguments | Yes | Yes | Yes | N001 |
-| User generic classes/aliases, multiple/nested parameters, trait bounds | Yes | Yes | Yes | N001 |
-| User traits, default methods, static dispatch, built-in protocols (`Comparable`, `ToText`, `Clone`, `Equatable`, primitive `toText`/`compare`) | Yes | Yes | Yes | Partial (traits and static/default dispatch work; generic bounds report `N001`) |
-| Classes with constructors/`init`, `@struct`/`@cstruct`/`extern c type` conversions, `Number` class products | Yes | Yes | Yes | N001 (`Counter`/constructors) |
-| `Map`, `Set`, `Queue`, `Stack`, `Deque`, `TextBuilder`, conversions (`toSet`/`toQueue`/`toStack`/`toDeque`) | Yes | Yes | Yes | N001 |
-| Lazy `Iterator<T>` and terminal operations | Yes | Yes | Yes | N001 |
-| `std.text` qualified helpers, UTF-8/hex/Base64/URL/UTF-16 codecs, `Char`/`Bytes`, Unicode indexing helpers | Yes | Yes | Yes | N001 |
-| Regex (`Regex`, `std.text.regex*`) | Yes | Yes | Yes | N001 |
-| `Json`, `std.data` CSV/TOML/XML, typed data parsing | Yes | Yes | Yes | N001 |
-| `Fs`, `File` streams, `std.fs` path helpers, `std.io` input/formatted output | Yes | Yes | Yes | N001 |
-| Capabilities `Args`, `Env`, `System`, `Process`, `Clock`, `Assets` (`main` parameters) | Yes | Yes | Yes | N001 |
-| `std.time`, `std.sys`, `std.cli` (`ArgParser`), `std.collections` namespace functions | Yes | Yes | Yes | N001 |
-| `std.math`/`std.core` functions, `Option`/`List`/`Text` core methods listed above | Yes | Yes | Yes | Partial (the tested core helpers above pass; unlisted namespace functions report `N001`) |
-| Multi-file project modules (`morrow.toml`, `project`/`file`/`hybrid` discovery), project functions/constants | Yes | Yes | Yes | Partial (module functions/constants supported; C libraries/FFI report `N001`) |
-| Leniency profiles other than strict, purity/contracts/attributes beyond the supported struct attribute | Yes | Yes | Yes | Partial (`@struct` and `pure` declarations work; non-strict leniency and contracts report `N001`) |
-| FFI / C libraries / plugins / concurrency | Yes (capability/FFI rules as documented) | Limited (C-library imports rejected) | Yes (shared libraries via `--fused-vm`) | N001 |
-| Embedded assets (`--asset`/`--assets`, `Assets` capability) | Yes with fused host | Yes in image | Yes | N001 |
+| Payload enums, exhaustive `match` on payload variants | Yes | Yes | Yes | Yes |
+| `Result`, `throws`/`?`/`catch`, typed error propagation | Yes | Yes | Yes | Yes |
+| Default parameters, variadic parameters and spread | Yes | Yes | Yes | Yes |
+| Generic functions, generic methods, explicit type arguments | Yes | Yes | Yes | Yes |
+| User generic classes/aliases, multiple/nested parameters, trait bounds | Yes | Yes | Yes | Yes |
+| User traits, default methods, static dispatch, built-in protocols (`Comparable`, `ToText`, `Clone`, `Equatable`, primitive `toText`/`compare`) | Yes | Yes | Yes | Yes |
+| Classes with constructors/`init`, `@struct`/`@cstruct`/`extern c type` conversions, `Number` class products | Yes | Yes | Yes | Yes |
+| `Map`, `Set`, `Queue`, `Stack`, `Deque`, `TextBuilder`, conversions (`toSet`/`toQueue`/`toStack`/`toDeque`) | Yes | Yes | Yes | Yes |
+| Lazy `Iterator<T>` and terminal operations | Yes | Yes | Yes | Yes |
+| `std.text` qualified helpers, UTF-8/hex/Base64/URL/UTF-16 codecs, `Char`/`Bytes`, Unicode indexing helpers | Yes | Yes | Yes | Yes |
+| Regex (`Regex`, `std.text.regex*`) | Yes | Yes | Yes | Yes |
+| `Json`, `std.data` CSV/TOML/XML, typed data parsing | Yes | Yes | Yes | Yes |
+| `Fs`, `File` streams, `std.fs` path helpers, `std.io` input/formatted output | Yes | Yes | Yes | Yes |
+| Capabilities `Args`, `Env`, `System`, `Process`, `Clock`, `Assets` (`main` parameters) | Yes | Yes | Yes | Yes |
+| `std.time`, `std.sys`, `std.cli` (`ArgParser`), `std.collections` namespace functions | Yes | Yes | Yes | Yes |
+| `std.math`/`std.core` functions, `Option`/`List`/`Text` core methods listed above | Yes | Yes | Yes | Yes |
+| Multi-file project modules (`morrow.toml`, `project`/`file`/`hybrid` discovery), project functions/constants | Yes | Yes | Yes | Yes |
+| Leniency profiles other than strict, purity/contracts/attributes beyond the supported struct attribute | Yes | Yes | Yes | Partial (profiles, purity and `@struct` pass official examples; contracts remain untested natively) |
+| FFI / C libraries / plugins / concurrency | Yes (capability/FFI rules as documented) | Limited (C-library imports rejected) | Yes (shared libraries via `--fused-vm`) | Partial (packaged C libraries link natively; arbitrary `extern` blocks are not lowered) |
+| Embedded assets (`--asset`/`--assets`, `Assets` capability) | Yes with fused host | Yes in image | Yes | Yes (official assets check and capability cases pass) |
 
 The specialized `--fused-vm` MPK model and the WebAssembly playground are
 covered by their own tests (`fused_targets.rs`, `fused_runtime.rs`,
@@ -80,18 +80,16 @@ Implemented native features, matching the table above:
 - `morrow build` with `-O0`..`-Oz`, `--release`, `--cc`, `--emit-c`,
   `MORROW_CC_<TARGET>`, and the target list.
 
-Intentional native limitations, each giving `N001` and writing no output:
-
-- throwing functions (`throws`, `?`, `catch`) and `Result`;
-- payload enums and pattern matching on payload variants;
-- default/variadic parameters, generic functions/methods, generic user types and explicit type
-  arguments;
-- classes and constructors (`Counter`, header constructors, `init`);
-- `Map`, `Set`, `Queue`, `Stack`, `Deque`, `TextBuilder`, lazy `Iterator`;
-- `Json`, regex, `std.data`, `std.text` codecs/helpers, `std.fs`, `std.io`,
-  `std.sys`, `std.time`, `std.cli`, `std.collections` namespace functions and
-  the `Args`/`Env`/`System`/`Clock`/`Assets` capabilities (`main` parameters);
-- `Char`/`Bytes`, FFI and C libraries, non-strict leniency, contracts.
+The native backend now lowers throwing functions, `Result`, payload and
+recursive enums, pattern matching, default/variadic parameters and spread,
+generic functions/methods/classes/aliases/bounds, classes and constructors,
+traits and protocol dispatch, the extended collections and iterators,
+`Json`/regex/data/text/filesystem/I/O/time/system/CLI namespaces, `std.net`,
+`std.concurrent`, `std.db`, `std.media`, `std.gui`, `Char`/`Bytes`,
+capabilities and non-strict leniency examples. There are no remaining declared
+native `N001` cases in the official example or feature-conformance inventory.
+A construct outside the tested native core that code generation cannot lower
+still reports `N001` and writes no executable instead of miscompiling.
 
 Known semantic/policy limits of the current native tier:
 
@@ -104,6 +102,8 @@ Known semantic/policy limits of the current native tier:
 - The generated runtime is C11 and depends on the selected C toolchain/ABI.
   Only the host target is exercised by local CI; cross targets are reported by
   `morrow target list` and require a matching cross compiler.
+- Contracts and arbitrary `extern` FFI blocks outside the packaged-library
+  path are not lowered by the native tier.
 
 ## Conformance harness
 
@@ -139,12 +139,11 @@ Current results (24 December 2026):
 - 75 manifest entries: 73 runnable examples, 1 test-runner example
   (`tests.morrow`), 1 compile-only check (`assets.morrow`). The two non-run
   entries are documented skips for executable backends.
-- Interpreter, bytecode VM and fused VM: 73/73 runnable examples pass.
-- Native: 29/73 runnable examples pass, 44 report documented `N001` limits;
-  0 output mismatches and 0 unexpected failures.
-- Feature conformance tests: 28 cases; interpreter, bytecode VM and fused VM
-  pass 28/28; native passes 11/28 and reports expected, declared `N001` for the
-  other 17 (each verified by its diagnostic).
+- Interpreter, bytecode VM, fused VM and native: 73/73 runnable examples pass
+  with exact output; 0 output mismatches and 0 unexpected failures.
+- Feature conformance tests: 28 cases; interpreter, bytecode VM, fused VM and
+  native all pass 28/28. There are no remaining expected or unexpected `N001`
+  cases.
 
 ## Semantic mismatches found and fixed in this increment
 
@@ -164,3 +163,9 @@ Current results (24 December 2026):
 - Strict C compilation (`-Wall -Wextra -Werror`) exposed const/indentation/
   pointer warnings in the generated sort helpers; the generated code now
   compiles cleanly under the existing FFI strict-compile test.
+- `Map.remove` now returns `Option<V>` with the removed value instead of a
+  `Bool`; it returns `.None` when the key is absent.
+- Struct-list element field assignment uses lvalues, recursive payload enums
+  are pre-registered and boxed, generic helpers are prototyped before
+  definitions, and tuple/structural-record conversions accept equal field
+  layouts.

@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.7.0 — 24 December 2026
+
+### Added
+
+- **Full native-backend parity**: the native compiler now passes all 73
+  runnable examples and all 28 feature-conformance cases with exact output.
+  Interpreter, bytecode VM, fused VM and native pass the same official
+  examples and feature tests. Newly lowered natively: throwing functions,
+  `throws`/`?`/`catch` and `Result`; payload enums, recursive payload enums
+  and exhaustive pattern matching; default and variadic parameters with
+  spread; user generic functions, methods, classes, aliases, multiple/nested
+  parameters, bounds and explicit or inferred type arguments; classes,
+  constructors, `init` blocks and auto-parameter fields; user traits,
+  static/default method dispatch and primitive protocol methods; `Map`, `Set`,
+  `Queue`, `Stack`, `Deque`, `TextBuilder`, `Json`, regex and lazy `Iterator`
+  adapters; `Char`/`Bytes`; file streams, paths and `std.io` input/formatting;
+  `std.data`, `std.text`, `std.time`, `std.sys`, `std.cli`, `std.math`,
+  `std.collections` namespace functions; and `main` capabilities (`Args`,
+  `Env`, `System`, `Clock`, `Assets`).
+- **Generic type system and traits**: user generic classes, generic aliases,
+  multiple and nested type parameters, generic functions and methods with
+  explicit or inferred type arguments, trait bounds, substitution and
+  diagnostics; parsed user traits with required and default methods,
+  `extend Target : Trait` implementations, supertraits, multiple bounds,
+  predeclared protocol traits and conflict checks.
+- **Protocol collections and iterators**: protocol-driven iteration for
+  built-in and user iterable types, lazy adapters, `collect`/`toList`/`toSet`,
+  Comparable-based sorting, hashing and equality paths for `Map`/`Set`, and
+  generic bounded algorithms.
+- **Standard-library modules**: `std.crypto`, expanded `std.io`/`std.fs`
+  readers, writers and streams, `std.data`/`std.text` codecs and data helpers,
+  `std.time`/`std.sys` durations, dates, environment and child processes,
+  `std.concurrent` channels, mutexes, atomics and task queues, `std.net` TCP
+  and UDP sockets, `std.reflect`, `std.debug`, `std.test`, `std.bench`,
+  `std.db`, `std.media` and `std.gui` foundations.
+- **Documentation and tooling**: expanded language, collection, text, data,
+  filesystem, iterator, regex, time, system, CLI and standard-library
+  references; language-server hover, completion and signature help; a complete
+  four-backend conformance inventory with no remaining native `N001` cases.
+
+### Changed
+
+- Native `Map.remove` now returns `Option<V>` with the removed value, matching
+  the interpreter and bytecode VM.
+- Rebuilt v0.7.0 release assets and metadata: CLI, standalone MorrowVM runtime
+  and editor packages are version `0.7.0`; regenerated website documentation
+  data, stable docs snapshot and the WebAssembly playground module.
+
 ## 0.6.4 — 19 December 2026
 
 ### Fixed

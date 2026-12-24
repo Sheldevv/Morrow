@@ -398,7 +398,7 @@ fn generic_functions_report_inference_argument_and_purity_errors() {
 }
 
 #[test]
-fn native_backend_refuses_generic_functions_methods_and_calls_with_n001() {
+fn native_backend_lowers_generic_functions_methods_and_calls() {
     for source in [
         "fn identity<T>(x: T) -> T { return x }\nfn main() { print(identity(1)) }\n",
         "fn identity<T>(x: T) -> T { return x }\nfn main() { print(identity<Int>(1)) }\n",
@@ -417,13 +417,29 @@ fn native_backend_refuses_generic_functions_methods_and_calls_with_n001() {
             ],
         );
         assert!(
-            !build.status.success(),
-            "{source}: native build unexpectedly succeeded"
-        );
-        assert!(
-            stderr(&build).contains("error[N001]"),
+            build.status.success(),
             "{source}: {}",
             stderr(&build)
+        );
+        let interpreted = morrow(&directory, &["run", file.to_str().unwrap()]);
+        assert!(
+            interpreted.status.success(),
+            "{source}: {}",
+            stderr(&interpreted)
+        );
+        let run = std::process::Command::new(&native)
+            .current_dir(&directory)
+            .output()
+            .expect("run native executable");
+        assert!(
+            run.status.success(),
+            "{source}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&interpreted.stdout),
+            "{source}"
         );
     }
 }

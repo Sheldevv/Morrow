@@ -771,7 +771,7 @@ fn list_chunk_and_slice_sizes_report_runtime_errors() {
 }
 
 #[test]
-fn native_backend_refuses_new_collections_text_and_core_features_with_n001() {
+fn native_backend_lowers_new_collections_text_and_core_features() {
     for source in [
         "fn main() { let q = Queue.of(1, 2); print(q) }\n",
         "fn main() { var q: Queue<Int> = Queue.new(); q.enqueue(1) }\n",
@@ -803,17 +803,32 @@ fn native_backend_refuses_new_collections_text_and_core_features_with_n001() {
             ],
         );
         assert!(
-            !build.status.success(),
-            "{source}: native build unexpectedly succeeded"
-        );
-        assert!(
-            stderr(&build).contains("error[N001]"),
+            build.status.success(),
             "{source}: {}",
             stderr(&build)
         );
+        let interpreted = morrow(&directory, &["run", file.to_str().unwrap()]);
+        assert!(
+            interpreted.status.success(),
+            "{source}: {}",
+            stderr(&interpreted)
+        );
+        let run = std::process::Command::new(&native)
+            .current_dir(&directory)
+            .output()
+            .expect("run native executable");
+        assert!(
+            run.status.success(),
+            "{source}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&interpreted.stdout),
+            "{source}"
+        );
     }
 }
-
 #[test]
 fn native_supported_milestone_helpers_match_the_interpreter() {
     let source = r#"fn main() {

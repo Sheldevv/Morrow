@@ -175,7 +175,7 @@ fn text_functions_match_across_interpreter_vm_and_fused() {
 }
 
 #[test]
-fn native_backend_refuses_std_text_with_n001() {
+fn native_backend_lowers_std_text() {
     for source in [
         "fn main() { print(std.text.trim(\"  x  \")) }\n",
         "fn main() { print(std.text.encodeUtf8(\"x\")) }\n",
@@ -192,18 +192,29 @@ fn native_backend_refuses_std_text_with_n001() {
                 native.to_str().unwrap(),
             ],
         );
+        assert!(build.status.success(), "{source}: {}", stderr(&build));
+        let interpreted = morrow(&directory, &["run", file.to_str().unwrap()]);
         assert!(
-            !build.status.success(),
-            "{source}: native build unexpectedly succeeded"
-        );
-        assert!(
-            stderr(&build).contains("error[N001]"),
+            interpreted.status.success(),
             "{source}: {}",
-            stderr(&build)
+            stderr(&interpreted)
+        );
+        let run = std::process::Command::new(&native)
+            .current_dir(&directory)
+            .output()
+            .expect("run native executable");
+        assert!(
+            run.status.success(),
+            "{source}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&interpreted.stdout),
+            "{source}"
         );
     }
 }
-
 #[test]
 fn text_reports_type_arity_and_runtime_errors() {
     for (source, code) in [

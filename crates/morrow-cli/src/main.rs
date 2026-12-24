@@ -193,7 +193,7 @@ fn print_help() {
                                MorrowVM target\n\
                                (linux-x86_64, linux-aarch64, macos-x86_64,\n\
                                macos-aarch64, windows-x86_64, or all)\n\
-           --runtime-tag TAG   MorrowVM release tag to download (default v0.6.4)\n\
+           --runtime-tag TAG   MorrowVM release tag to download (default v0.7.0)\n\
            --offline           use only cached MorrowVM runtimes\n\
            --no-download       never download missing MorrowVM runtimes\n\
            --toolchain NAME    build or run with an installed toolchain\n\

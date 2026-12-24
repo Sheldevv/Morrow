@@ -158,7 +158,7 @@ fn core_helpers_match_across_interpreter_vm_and_fused() {
 }
 
 #[test]
-fn native_backend_refuses_core_helpers_with_n001() {
+fn native_backend_lowers_core_helpers() {
     for source in [
         "enum CoreError { Bad }\nfn main() { let value: Result<Int, CoreError> = .Ok(2); print(value.map(|x| x + 1).unwrapOr(0)) }\n",
         "fn main() { let range = 0..3; print(range.start()) }\n",
@@ -175,17 +175,32 @@ fn native_backend_refuses_core_helpers_with_n001() {
             ],
         );
         assert!(
-            !build.status.success(),
-            "{source}: native build unexpectedly succeeded"
-        );
-        assert!(
-            stderr(&build).contains("error[N001]"),
+            build.status.success(),
             "{source}: {}",
             stderr(&build)
         );
+        let interpreted = morrow(&directory, &["run", file.to_str().unwrap()]);
+        assert!(
+            interpreted.status.success(),
+            "{source}: {}",
+            stderr(&interpreted)
+        );
+        let run = std::process::Command::new(&native)
+            .current_dir(&directory)
+            .output()
+            .expect("run native executable");
+        assert!(
+            run.status.success(),
+            "{source}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&interpreted.stdout),
+            "{source}"
+        );
     }
 }
-
 #[test]
 fn native_supported_option_helpers_match_the_interpreter() {
     let source = r#"fn main() {

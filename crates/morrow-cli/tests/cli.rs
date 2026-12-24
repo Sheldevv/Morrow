@@ -391,7 +391,7 @@ fn fused_executable_embeds_assets() {
 }
 
 #[test]
-fn native_backend_refuses_unsupported_features_instead_of_miscompiling() {
+fn native_backend_builds_maps_and_refuses_unsupported_contracts() {
     let directory = temp_project();
     let source = repo_root().join("examples/maps.morrow");
     let output = directory.join("maps-native");
@@ -404,6 +404,39 @@ fn native_backend_refuses_unsupported_features_instead_of_miscompiling() {
             output.to_str().unwrap(),
         ],
     );
+    assert!(built.status.success(), "{}", stderr(&built));
+    let interpreted = build(&directory, &["run", source.to_str().unwrap()]);
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    let run = std::process::Command::new(&output)
+        .current_dir(&directory)
+        .output()
+        .expect("run native maps example");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&interpreted.stdout)
+    );
+
+    let contract = directory.join("contract.morrow");
+    std::fs::write(
+        &contract,
+        "fn positive(x: Int) -> Int requires x > 0 { return x }\nfn main() { print(positive(1)) }\n",
+    )
+    .unwrap();
+    let output = directory.join("contract-native");
+    let built = build(
+        &directory,
+        &[
+            "build",
+            contract.to_str().unwrap(),
+            "-o",
+            output.to_str().unwrap(),
+        ],
+    );
     assert_eq!(built.status.code(), Some(1));
     let text = stderr(&built);
     assert!(text.contains("N001"), "{text}");
@@ -411,7 +444,6 @@ fn native_backend_refuses_unsupported_features_instead_of_miscompiling() {
     assert!(!output.exists(), "no executable should be written");
     let _ = std::fs::remove_dir_all(directory);
 }
-
 #[test]
 fn bytecode_images_are_versioned_and_corruption_is_rejected() {
     let directory = temp_project();

@@ -23,8 +23,7 @@
           "passed": 73
         },
         "native": {
-          "unsupported": 44,
-          "passed": 29
+          "passed": 73
         }
       }
     },
@@ -44,8 +43,7 @@
         },
         "native": {
           "skipped": 2,
-          "unsupported": 44,
-          "passed": 29
+          "passed": 73
         }
       }
     }
@@ -65,8 +63,7 @@
           "passed": 28
         },
         "native": {
-          "passed": 11,
-          "unsupported-expected": 17
+          "passed": 28
         }
       }
     }
@@ -140,10 +137,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support `main` parameters in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -248,10 +245,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support this type in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -284,10 +281,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support this type in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -356,10 +353,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support the type `Shape` in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -392,10 +389,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support throwing functions in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -428,10 +425,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support throwing functions in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -536,10 +533,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support the type `Index` in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -572,10 +569,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support generic functions yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -644,10 +641,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support `std.io` input and formatted output yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -680,10 +677,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support throwing functions in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -752,10 +749,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support throwing functions in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -788,10 +785,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support throwing functions in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -824,10 +821,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support this value type in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -932,10 +929,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support this type in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -1040,10 +1037,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support the type `Token` in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -1256,10 +1253,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend cannot call `std.text.encodeUtf8`"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -1292,10 +1289,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support this type in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -1328,10 +1325,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support default or variadic parameters in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -1400,10 +1397,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support this type in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -1508,10 +1505,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support default or variadic parameters in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -1580,10 +1577,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support this type in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -1616,10 +1613,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support the type `Expr` in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -1652,10 +1649,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support generic functions yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -1688,10 +1685,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support the type `Shape` in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -1760,10 +1757,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support throwing functions in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -1796,10 +1793,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support throwing functions in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -1832,10 +1829,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support throwing functions in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -1868,10 +1865,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support throwing functions in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -1976,10 +1973,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support method calls on this value in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -2228,10 +2225,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support throwing functions in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -2264,10 +2261,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support `Char` and `Bytes` in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -2300,10 +2297,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support the type `Json` in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -2336,10 +2333,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support throwing functions in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -2372,10 +2369,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support the type `UserMap` in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -2408,10 +2405,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support the list method `toList` yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -2444,10 +2441,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend cannot call `std.text.regexIsValid`"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -2480,10 +2477,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support the list method `unwrap` yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -2516,10 +2513,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support the type `ArgParser` in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -2552,10 +2549,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support `main` parameters in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -2588,10 +2585,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support throwing functions in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -2624,10 +2621,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend cannot call `std.fs.join`"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -2660,10 +2657,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support `main` parameters in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -2696,10 +2693,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support generic type declaration `Box yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -2768,10 +2765,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend cannot call `std.crypto.sha256`"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     }
@@ -2914,10 +2911,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported-expected",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support this type in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -2950,10 +2947,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported-expected",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support Queue, Stack and Deque values in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -3022,10 +3019,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported-expected",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support throwing functions in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -3094,10 +3091,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported-expected",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support generic functions yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -3130,10 +3127,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported-expected",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support default or variadic parameters in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -3166,10 +3163,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported-expected",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend cannot call `Counter`"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -3202,10 +3199,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported-expected",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support the type `Shape` in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -3238,10 +3235,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported-expected",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend cannot call `std.text.encodeUtf8`"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -3274,10 +3271,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported-expected",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support throwing functions in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -3310,10 +3307,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported-expected",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support throwing functions in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -3349,10 +3346,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported-expected",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support `main` parameters in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -3421,10 +3418,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported-expected",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support `main` parameters in the native backend yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -3457,10 +3454,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported-expected",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support the list method `toList` yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -3493,10 +3490,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported-expected",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend cannot call `std.text.regexIsValid`"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -3673,10 +3670,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported-expected",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support generic type declaration `Box yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -3745,10 +3742,10 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported-expected",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend does not support generic functions yet"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     },
@@ -3781,225 +3778,13 @@
         },
         "native": {
           "backend": "native",
-          "status": "unsupported-expected",
-          "phase": "compile",
-          "exit_code": 1,
-          "detail": "the native backend cannot call `std.crypto.sha256`"
+          "status": "passed",
+          "phase": "runtime",
+          "exit_code": 0,
+          "detail": ""
         }
       }
     }
   ],
-  "native_limitations": [
-    {
-      "diagnostic": "the native backend does not support throwing functions in the native backend yet",
-      "count": 15,
-      "cases": [
-        "errors",
-        "files",
-        "leniency",
-        "json-decode",
-        "json",
-        "spec17-10-errors",
-        "spec17-11-files",
-        "spec17-12-json",
-        "spec17-13-http",
-        "spec17-23-application",
-        "spec17-26-isolation",
-        "file-streams",
-        "result-errors",
-        "json-data",
-        "io-fs"
-      ]
-    },
-    {
-      "diagnostic": "the native backend does not support this type in the native backend yet",
-      "count": 7,
-      "cases": [
-        "collections",
-        "core",
-        "nested",
-        "types",
-        "wordcount",
-        "spec17-05-collections",
-        "collections-map-set"
-      ]
-    },
-    {
-      "diagnostic": "the native backend does not support `main` parameters in the native backend yet",
-      "count": 5,
-      "cases": [
-        "args",
-        "time",
-        "system",
-        "args-capability",
-        "time-sys"
-      ]
-    },
-    {
-      "diagnostic": "the native backend does not support generic functions yet",
-      "count": 4,
-      "cases": [
-        "generic-functions",
-        "spec17-07-generics",
-        "generics",
-        "traits-protocols"
-      ]
-    },
-    {
-      "diagnostic": "the native backend does not support default or variadic parameters in the native backend yet",
-      "count": 3,
-      "cases": [
-        "variadics",
-        "spec17-03-functions",
-        "variadics-spread"
-      ]
-    },
-    {
-      "diagnostic": "the native backend does not support the type `Shape` in the native backend yet",
-      "count": 3,
-      "cases": [
-        "enums",
-        "spec17-08-objects",
-        "enums-match"
-      ]
-    },
-    {
-      "diagnostic": "the native backend cannot call `std.crypto.sha256`",
-      "count": 2,
-      "cases": [
-        "stdlib-foundations",
-        "stdlib-ext-foundations"
-      ]
-    },
-    {
-      "diagnostic": "the native backend cannot call `std.text.encodeUtf8`",
-      "count": 2,
-      "cases": [
-        "text-encoding",
-        "text-encoding"
-      ]
-    },
-    {
-      "diagnostic": "the native backend cannot call `std.text.regexIsValid`",
-      "count": 2,
-      "cases": [
-        "regex",
-        "regex"
-      ]
-    },
-    {
-      "diagnostic": "the native backend does not support generic type declaration `Box yet",
-      "count": 2,
-      "cases": [
-        "traits-and-generics",
-        "traits-generics"
-      ]
-    },
-    {
-      "diagnostic": "the native backend does not support the list method `toList` yet",
-      "count": 2,
-      "cases": [
-        "iterators",
-        "iterators"
-      ]
-    },
-    {
-      "diagnostic": "the native backend cannot call `Counter`",
-      "count": 1,
-      "cases": [
-        "classes-oop"
-      ]
-    },
-    {
-      "diagnostic": "the native backend cannot call `std.fs.join`",
-      "count": 1,
-      "cases": [
-        "paths"
-      ]
-    },
-    {
-      "diagnostic": "the native backend does not support Queue, Stack and Deque values in the native backend yet",
-      "count": 1,
-      "cases": [
-        "collections-adapters"
-      ]
-    },
-    {
-      "diagnostic": "the native backend does not support `Char` and `Bytes` in the native backend yet",
-      "count": 1,
-      "cases": [
-        "spec17-24-leniency"
-      ]
-    },
-    {
-      "diagnostic": "the native backend does not support `std.io` input and formatted output yet",
-      "count": 1,
-      "cases": [
-        "io"
-      ]
-    },
-    {
-      "diagnostic": "the native backend does not support method calls on this value in the native backend yet",
-      "count": 1,
-      "cases": [
-        "spec17-16-gui"
-      ]
-    },
-    {
-      "diagnostic": "the native backend does not support the list method `unwrap` yet",
-      "count": 1,
-      "cases": [
-        "data-formats"
-      ]
-    },
-    {
-      "diagnostic": "the native backend does not support the type `ArgParser` in the native backend yet",
-      "count": 1,
-      "cases": [
-        "cli-tool"
-      ]
-    },
-    {
-      "diagnostic": "the native backend does not support the type `Expr` in the native backend yet",
-      "count": 1,
-      "cases": [
-        "spec17-06-patterns"
-      ]
-    },
-    {
-      "diagnostic": "the native backend does not support the type `Index` in the native backend yet",
-      "count": 1,
-      "cases": [
-        "generics"
-      ]
-    },
-    {
-      "diagnostic": "the native backend does not support the type `Json` in the native backend yet",
-      "count": 1,
-      "cases": [
-        "spec17-25-dynamic"
-      ]
-    },
-    {
-      "diagnostic": "the native backend does not support the type `Token` in the native backend yet",
-      "count": 1,
-      "cases": [
-        "patterns"
-      ]
-    },
-    {
-      "diagnostic": "the native backend does not support the type `UserMap` in the native backend yet",
-      "count": 1,
-      "cases": [
-        "language-expansion"
-      ]
-    },
-    {
-      "diagnostic": "the native backend does not support this value type in the native backend yet",
-      "count": 1,
-      "cases": [
-        "maps"
-      ]
-    }
-  ]
+  "native_limitations": []
 }

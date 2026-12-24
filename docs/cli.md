@@ -93,7 +93,7 @@ a temporary folder, runs it and removes the folder.
 | `--release` | same as `-O2` |
 | `-O0 -O1 -O2 -O3 -Os -Oz` | optimisation level (default `-O0`) |
 | `--target NAME` | native target from `morrow target list`; with `--fused` or `--fused-vm`, repeatable MorrowVM target (`linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64`, `windows-x86_64`, or `all`; `--fused` also accepts legacy `host`) |
-| `--runtime-tag TAG` | MorrowVM release tag to download (default `v0.6.4`; env `MORROW_RUNTIME_TAG`) |
+| `--runtime-tag TAG` | MorrowVM release tag to download (default `v0.7.0`; env `MORROW_RUNTIME_TAG`) |
 | `--offline` | build with cached MorrowVM runtimes only; never use the network |
 | `--no-download` | do not download missing MorrowVM runtimes |
 | `--toolchain NAME[@VERSION]` | use an installed toolchain for this build or run |
@@ -165,7 +165,7 @@ additionally requires the v0.6.2 `MORROW-VMFUSE-1` runtime marker.
 
 ### Runtime download, checksums and cache
 
-The default release tag is `v<compiler version>` (for this release `v0.6.4`).
+The default release tag is `v<compiler version>` (for this release `v0.7.0`).
 `--runtime-tag TAG` or `MORROW_RUNTIME_TAG` selects another tag. The compiler
 reads GitHub release metadata at
 `<MORROW_RELEASE_API_BASE>/repos/Sheldevv/Morrow/releases/tags/<tag>` (default

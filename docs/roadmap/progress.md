@@ -1,11 +1,10 @@
 # Roadmap progress tracker
 
-Last updated: 23 December 2026. Baseline: release `v0.6.4` (`1b2aa66`) plus the
-current unreleased roadmap increments (standard-library expansion and
-four-backend parity). The implementation truth remains
-[IMPLEMENTATION_STATUS.md](../../IMPLEMENTATION_STATUS.md); the per-backend
-matrix and generated counts are in [../backends.md](../backends.md) and
-[../conformance/](../conformance/).
+Last updated: 24 December 2026. Baseline: release `v0.7.0`, which includes the
+standard-library completion and full four-backend parity increments. The
+implementation truth remains [IMPLEMENTATION_STATUS.md](../../IMPLEMENTATION_STATUS.md);
+the per-backend matrix and generated counts are in
+[../backends.md](../backends.md) and [../conformance/](../conformance/).
 
 ## Status vocabulary
 
@@ -28,20 +27,20 @@ are present, `Tested` means implemented and tested but docs need work, and
 
 | Feature | Phase | Status | Evidence and remaining gap |
 |---|---|---|---|
-| Generic functions and methods (`fn f<T>`, `extend` generic methods, inference, explicit `<T>` calls) | 2 / D | Documented | `crates/morrow-cli/tests/generics.rs` (4 tests: interpreter/bytecode/standalone VM/fused parity, module functions, diagnostics, native `N001`), `examples/generic-functions.morrow`; bytecode format minor 4 appended `Ty::TypeParam` and minor 5 appends six standard-library type tags; docs `docs/types-and-classes.md`, `spec/01`, `spec/02`, `spec/04`, `IMPLEMENTATION_STATUS.md`; limits: no trait bounds, const generics, user generic types/aliases or generic function values (`T090`/`T092`) |
-| Transparent type aliases (`alias`/`type Name = Type`, chains, cycles) | 1 / A | Documented | `language_expansion.rs`, parser/semantics tests, `docs/types-and-classes.md`; user generic aliases remain `T090`; cross-file cycle analysis partial |
+| Generic functions and methods (`fn f<T>`, `extend` generic methods, inference, explicit `<T>` calls) | 2 / D | Documented | `crates/morrow-cli/tests/generics.rs`, `examples/generic-functions.morrow`, `examples/traits-and-generics.morrow`; implemented across interpreter, bytecode VM, fused VM and native; bytecode format minor 4 appended `Ty::TypeParam`; docs `docs/types-and-classes.md`, `spec/01`, `spec/02`, `spec/04`, `IMPLEMENTATION_STATUS.md`; limits: no const generics or generic function values (`T090`/`T092`) |
+| Transparent type aliases (`alias`/`type Name = Type`, chains, cycles) | 1 / A | Documented | `language_expansion.rs`, parser/semantics tests, `generics.rs`, `docs/types-and-classes.md`; user generic aliases implemented; cross-file cycle analysis partial |
 | Built-in aliases (`String`, `Integer`, `Boolean`, `Double`; `Decimal` diagnosed) | 1 / A | Documented | Checker/parser/LSP tests and docs; avoid misleading additional names |
 | Concise array/optional/map syntax (`T[]`, `T[N]`, `T[][]`, `T[]?`, `T?[]`, `{K:V}`) | 1 / A | Documented | Parser, checker and CLI tests, `docs/types-and-classes.md`; named const lengths and map-key restriction cleanup remain |
 | Map/record disambiguation without capitalization | 1 / A | Documented | Tests `braced_type_bodies_use_declared_names_not_capitalization`, `map_and_record_disambiguation_does_not_use_capitalization`; docs `spec/02`, D26 |
-| Variadic parameters (`name: Type...`, legacy `...name: Type`) | 1 / A | Documented | Implemented in parser/checker/interpreter/VM/fused/WASM; `crates/morrow-cli/tests/variadics.rs` (4 tests), `examples/variadics.morrow` + expected output; native refuses `N001`; variadic function values rejected `T092`; constructors/header parameters/closures reject variadics; FFI variadics unsupported; docs `spec/01-syntax.md`, `spec/grammar.ebnf`, `docs/types-and-classes.md`, `IMPLEMENTATION_STATUS.md` |
+| Variadic parameters (`name: Type...`, legacy `...name: Type`) | 1 / A | Documented | Implemented in parser/checker/interpreter/VM/fused/native/WASM; `crates/morrow-cli/tests/variadics.rs`, `examples/variadics.morrow`; variadic function values rejected `T092`; constructors/header parameters/closures reject variadics; FFI variadics unsupported; docs `spec/01-syntax.md`, `spec/grammar.ebnf`, `docs/types-and-classes.md`, `IMPLEMENTATION_STATUS.md` |
 | Spread operator (`...values`) | 1 / A | Documented | `crates/morrow-cli/tests/variadics.rs`; only variadic call arguments; explicit flattening of `List<T>` or fixed array; no implicit array unpacking (`T094`); named/fixed args after spread rejected; bytecode format minor `2` (`ExprKind::Spread`); docs `docs/types-and-classes.md`, `spec/01-syntax.md`, `spec/grammar.ebnf` |
 | Official `Number` type | 2 / D | Tested | Interpreter/VM/fused/WASM/WebAssembly parity in `language_expansion.rs`; native supports scalar `Number` arithmetic, conversions and formatting (conformance case `numbers`); FFI lowering missing; docs `docs/types-and-classes.md`, `spec/02` |
-| Unified class declaration styles (`class`, `data class`, `type` record, constructors, header auto-constructor, `init`) | 2 / D | Documented | `language_expansion.rs`, parser tests, `docs/types-and-classes.md`; constructor delegation/properties open; native supports record/object/`type` forms, while class constructors and `init` still report `N001` |
+| Unified class declaration styles (`class`, `data class`, `type` record, constructors, header auto-constructor, `init`) | 2 / D | Documented | `language_expansion.rs`, parser tests, `docs/types-and-classes.md`; constructor delegation/properties open; native lowers constructors, `init` blocks and auto-parameter fields |
 | `extend` methods | 2 / D | Documented | Tests in `language_expansion.rs`, package tests; adds methods only, no fields/layout changes; native supports struct `extend` methods with `view`/implicit/`mut self` (examples `structs`, `objects`; feature `collections-list`/`closures`) |
 | `@struct` / `@cstruct` / `extern c type` | 2 / D | In progress | Parsed/checked value types and field restriction tests; no native layout/padding/ABI offsets, no C header emission, conversion hooks unresolved; docs `docs/types-and-classes.md` |
 | OOP organization modes (`project`, `file`, `hybrid`) and packages/imports/globs | 3 / E | Documented | `oop_packages.rs` (10 tests) covers all modes and multi-file bytecode, fused and native builds plus package alias builds; native project-module lookup now resolves unqualified cross-file functions and constants; LSP tests, `docs/modules.md`; transitive/package cache limits and package command multi-file library support remain |
 | General-purpose attributes | 3 / E | In progress | Closed attribute parser and leniency/struct/test attributes implemented; broader attribute catalog and user-defined metadata design open |
-| Leniency profiles (`strict`, `slight`, `lenient`, `dynamic`, `fault-tolerant`) with scoped overrides and `isolate` | 3 / E | Documented | `leniency.rs` (11 tests), semantics tests, `examples/leniency.morrow`, `docs/leniency.md`, `spec/27`; native refuses non-strict `N001`; runtime vs conversion policy split documented |
+| Leniency profiles (`strict`, `slight`, `lenient`, `dynamic`, `fault-tolerant`) with scoped overrides and `isolate` | 3 / E | Documented | `leniency.rs`, semantics tests, `examples/leniency.morrow`, `spec17-24`...`spec17-26`, `docs/leniency.md`, `spec/27`; profiles and purity attributes pass on all four backends; contracts remain untested natively; runtime vs conversion policy split documented |
 | Official package namespace shorthand | 3 / E | Documented | `namespace_shorthand.rs`, package identity tests, lockfile/canonical ids; LSP/compiler edge behavior with installed packages needs coverage |
 | Automatic standard-library imports / layered prelude | 4 / B | In progress | Existing io/math/print/collection methods predeclared; `std.text` foundation is qualified-only (`use std.text` optional); no configurable prelude, no tree-shaken linking model, no formal prelude manifest yet |
 
@@ -49,28 +48,28 @@ are present, `Tested` means implemented and tested but docs need work, and
 
 | Module | Phase | Status | Evidence and remaining gap |
 |---|---|---|---|
-| `std.core` | 4 / B | Documented | Built-in `Option`, `Result`, `Range`, `Number`, `Unit`, tuples and interpolation; expanded combinators (`Option.okOr/contains/mapOr/zip/or/expect/inspect`, `Result.unwrap/expect/mapOr/or/inspect`, `Range.isEmpty/values/iter/first/last`); `std.core.toText/typeName/identity/compare`; numeric/bool/char conversions and classification; tested in `crates/morrow-cli/tests/stdlib_expansion.rs` (9 tests incl. four-model parity and native `N001`), `core.rs`, `stdlib_milestone.rs`; `examples/core.morrow`, `docs/core.md`, LSP docs; no user traits or generic types; `Pair`/`Comparable`/iterable traits not implemented |
-| `std.io` | 4 / B | Documented | Console helpers/capabilities in `io` tests, VM/Wasm tests, `docs/io.md`; `ask`/`readInt` input helpers and `std.cli` interactive prompts (`confirm`, `select`) with purity checks; file streams are in `std.fs`; structured logging and buffered generic Reader/Writer abstractions planned; native refuses input with `N001` |
+| `std.core` | 4 / B | Documented | Built-in `Option`, `Result`, `Range`, `Number`, `Unit`, tuples and interpolation; combinators (`Option.okOr/contains/mapOr/zip/or/expect/inspect`, `Result.unwrap/expect/mapOr/or/inspect`, `Range.isEmpty/values/iter/first/last`), `std.core.toText/typeName/identity/compare`, numeric/bool/char conversions; tested in `stdlib_expansion.rs`, `core.rs`, `stdlib_milestone.rs`; `examples/core.morrow`, `docs/core.md`, LSP docs; user traits/generics implemented; `Pair` and const generics not implemented |
+| `std.io` | 4 / B | Documented | Console helpers/capabilities in `io` tests, VM/Wasm tests, `std.io` input/formatted output in `docs/io.md`; `ask`/`readInt` input helpers and `std.cli` interactive prompts (`confirm`, `select`) with purity checks; file streams are in `std.fs`; structured logging and buffered generic Reader/Writer abstractions planned; native lowers input and formatting |
 | `std.text` | 4 / B | Documented | Text methods plus qualified foundation (`trim`, case, split, join, contains, replace, chars, lines, bytes, UTF-8, hex/Base64 byte-level codecs, URL, UTF-16, code points, Unicode-indexed `charAt`/`codePointAt`/`slice`/`indexOf`/`lastIndexOf`); `TextBuilder` (`appendInt/appendFloat/appendBool`); Unicode-safe `byteLen`, `trimStart/End`, `reverse`, `repeat`, `padStart/End`, `capitalize`, `replaceFirst`, `stripPrefix/Suffix`, `count`, `words`, `isBlank`, `parseFloat`, `iter`; dependency-free `Regex` engine and `std.text.regex*`; tested in `text.rs`, `stdlib_milestone.rs`, `stdlib_expansion.rs`; `examples/text-encoding.morrow`, `examples/regex.morrow`; docs `docs/text.md`, `docs/regex.md`; normalization/graphemes/Unicode categories planned |
 | `std.collections` | 5 / C | Documented | Built-in eager `List`/`Map`/`Set`/`Queue`/`Stack`/`Deque` plus lazy `Iterator<T>` (`iter()` everywhere; `map/filter/take/skip/takeWhile/dropWhile/enumerate/chain/zip/flatMap/collect/next/peek` and terminal operations); algorithms on `List` (`sum/product/min/max/minBy/maxBy/partition/groupBy/distinct/zip/enumerate/windowed/sortedDescending/sortDescending/binarySearch/intersperse/flatten`), `Map` (`iter/filter/mapKeys/invert/getOrInsert`), `Set` (`iter/toList/first/map/filter/fold/any/all/count/isDisjointFrom`) and pure `std.collections.*` functions; tested in `collections.rs`, `stdlib_milestone.rs`, `stdlib_expansion.rs`; `examples/collections.morrow`, `examples/iterators.morrow`; docs `docs/collections.md`, `docs/iterators.md`; no user traits/hashing/collection traits/persistent collections |
 | `std.math` | 4 / B | Documented | Constants, float/integer helpers, seeded random and deterministic noise plus `log`, `fract`, `wrap`, `roundTo`, `approxEqual`, `moveTowards`, `shuffle`, `randomChoice`; parity tested in `math.rs`, `stdlib_expansion.rs`, `host_math` unit tests; `examples/math.morrow`, `docs/math.md`; random stays here; advanced numeric types planned |
-| `std.fs` | 5 / C | Documented | `Fs` capability: whole-file text/bytes read/write/append, `File` streaming handles (`openRead/openWrite/openAppend`, line/bytes/whole reads, write/writeLine/writeBytes, flush, close), directories (`createDir/createDirAll/listDir/walk/removeDir/removeDirAll`), `copy`, `rename`, `removeFile`, `size`, `modifiedMillis`, `isFile/isDir`, read-only flag; pure `std.fs` path helpers (`join`, `normalize`, `resolve`, `isAbsolute`, `parent`, `fileName`, `fileStem`, `extension`, `components`, `separator`); tested in `stdlib_expansion.rs` across all models; `examples/file-streams.morrow`, `examples/paths.morrow`, `docs/fs.md`; sandboxed Wasm in-memory Fs; native refuses with `N001` |
-| `std.data` | 5 / C | Documented | Built-in `Json` plus `std.data.parseCsv/parseCsvWith/formatCsv/formatCsvWith`, `parseToml/formatToml`, `parseXml/formatXml` (JSON tree shape) and `Json.isValid`; malformed input returns `ParseError`/`JsonError`; tested in `stdlib_expansion.rs` four-model parity; `examples/data-formats.morrow`, `examples/json.morrow`, `docs/data.md`; in-memory only (no streaming parsers); native refuses with `N001` |
+| `std.fs` | 5 / C | Documented | `Fs` capability: whole-file text/bytes read/write/append, `File` streaming handles (`openRead/openWrite/openAppend`, line/bytes/whole reads, write/writeLine/writeBytes, flush, close), directories (`createDir/createDirAll/listDir/walk/removeDir/removeDirAll`), `copy`, `rename`, `removeFile`, `size`, `modifiedMillis`, `isFile/isDir`, read-only flag; pure `std.fs` path helpers (`join`, `normalize`, `resolve`, `isAbsolute`, `parent`, `fileName`, `fileStem`, `extension`, `components`, `separator`); tested in `stdlib_expansion.rs` across all models; `examples/file-streams.morrow`, `examples/paths.morrow`, `docs/fs.md`; sandboxed Wasm in-memory Fs |
+| `std.data` | 5 / C | Documented | Built-in `Json` plus `std.data.parseCsv/parseCsvWith/formatCsv/formatCsvWith`, `parseToml/formatToml`, `parseXml/formatXml` (JSON tree shape) and `Json.isValid`; malformed input returns `ParseError`/`JsonError`; tested in `stdlib_expansion.rs` four-model parity; `examples/data-formats.morrow`, `examples/json.morrow`, `docs/data.md`; in-memory only (no streaming parsers); native lowers data helpers |
 | `std.mem` | 4 / B | Design required | No allocator/buffer/public memory APIs; depends on memory/ownership design |
-| `std.sys` | 5 / C | Documented | `Args` (`len/get/all/isEmpty/contains/first`), `Env` (`get/getOrElse/contains/entries`), `System` (`osName/arch/family/pathSeparator/lineSeparator/executablePath/currentDir/tempDir`), `Process` (`run/exit/id`) with `ProcessOutput`, and pure `std.sys` platform helpers; tested in `stdlib_expansion.rs` (Unix execution parity), `examples/system.morrow`, `docs/sys.md`; signals/async processes/dynamic loading planned; native refuses with `N001` |
-| `std.time` | 5 / C | Documented | `Clock.nowMillis/nowSeconds/monotonicMillis/sleep`; pure `std.time` UTC calendar/duration helpers (`formatIso`, `parseIso`, `formatDuration`, `isLeapYear`, `daysInMonth`, `fromParts`, `startOfDay`, `year`...`millisecond`, `weekday`, `dayOfYear`); tested in `stdlib_expansion.rs`, `examples/time.morrow`, `docs/time.md`; Wasm clock returns 0; time zones, timers and `Duration`/`DateTime` types planned; native refuses with `N001` |
-| `std.concurrent` | 6 / F | Blocked | No scheduler/threads/async/atomics runtime; design-only in spec |
-| `std.net` | 6 / F | Blocked | `Net` capability has no methods; sockets/TLS/HTTP/WebSocket planned |
-| `std.crypto` | 6 / F | Design required | No language API; secure random distinct from `std.math`; auditor/backend choices open |
-| `std.reflect` | 6 / F | Design required | No reflection API; depends on metadata/generics/traits |
-| `std.debug` | 6 / F | In progress | `panic`/`assert` builtins and runtime diagnostics exist; no backtraces/hooks/`std.debug` namespace |
-| `std.test` | 6 / F | In progress | `@test` runner works (`examples/tests.morrow`, CLI tests); no assertions/fixtures/property/snapshot/std.test API |
-| `std.bench` | 6 / F | Planned | No benchmark API/runner |
+| `std.sys` | 5 / C | Documented | `Args` (`len/get/all/isEmpty/contains/first`), `Env` (`get/getOrElse/contains/entries`), `System` (`osName/arch/family/pathSeparator/lineSeparator/executablePath/currentDir/tempDir`), `Process` (`run/exit/id`) with `ProcessOutput`, and pure `std.sys` platform helpers; tested in `stdlib_expansion.rs` (Unix execution parity), `examples/system.morrow`, `docs/sys.md`; signals/async processes/dynamic loading planned; native lowers capabilities and helpers |
+| `std.time` | 5 / C | Documented | `Clock.nowMillis/nowSeconds/monotonicMillis/sleep`; pure `std.time` UTC calendar/duration helpers (`formatIso`, `parseIso`, `formatDuration`, `isLeapYear`, `daysInMonth`, `fromParts`, `startOfDay`, `year`...`millisecond`, `weekday`, `dayOfYear`); tested in `stdlib_expansion.rs`, `examples/time.morrow`, `docs/time.md`; Wasm clock returns 0; time zones, timers and `Duration`/`DateTime` types planned; native lowers time helpers |
+| `std.concurrent` | 6 / F | Documented | Cooperative deterministic runtime: `Channel<T>`, `Mutex<T>`, `AtomicInt`, `TaskQueue`, parallel map and worker reporting; exercised by `stdlib-ext-foundations` on all four backends; no OS-thread scheduler or async cancellation |
+| `std.net` | 6 / F | Documented | Real TCP stream/listener and UDP sockets on native hosts; WebAssembly reports `NetError.Unsupported`; TLS, HTTP and WebSocket protocols remain planned |
+| `std.crypto` | 6 / F | Documented | SHA-1/256/512, HMAC-SHA-256, CRC-32, OS random, hex and constant-time comparison, dependency-free; exercised by `stdlib-ext-foundations` on all four backends |
+| `std.reflect` | 6 / F | Documented | Runtime type and field inspection foundation; generic reflection metadata remains limited; exercised by `stdlib-ext-foundations` |
+| `std.debug` | 6 / F | Documented | Assertions, value dumps and call-stack trace helpers; `panic`/`assert` builtins remain; exercised by `stdlib-ext-foundations` |
+| `std.test` | 6 / F | Documented | `@test` runner works (`examples/tests.morrow`, CLI tests) plus `std.test` assertion/test helpers; exercised by `stdlib-ext-foundations` |
+| `std.bench` | 6 / F | Documented | Timer and benchmark helpers; exercised by `stdlib-ext-foundations` |
 | `std.cli` | 5 / C | Documented | `ArgParser`/`ParsedArgs` (flags, options, repeatable option values, positionals, subcommands, help, validation errors), interactive `confirm`/`select` (with `std.io.ask/readInt`), ANSI styling, `table`, `progressBar`, `spinner`, line/screen clearing and cursor helpers; tested in `stdlib_expansion.rs` (four-model parity, stdin prompts, purity/mutability diagnostics); `examples/cli-tool.morrow`, `docs/cli-apps.md`; terminal raw mode/TUI toolkit not implemented |
-| `std.gui` | 7 / G | Design required | No std.gui; official `morrow-gui`/`morrow-gfx`/`raylib` exist; conflicts with spec 14 decision to keep GUI out of std; backend/API design open |
+| `std.gui` | 7 / G | Documented | Headless cross-platform widget tree, layout boxes, hit testing, events, text and SVG rendering architecture; headless foundation only, no platform-native windowing backend; exercised by `stdlib-ext-foundations` |
 | `std.gui` themes (Light/Dark/System, CSS + Morrow themes) | 7 / G | Design required | No theme engine; depends on std.gui core and CSS parser; design requirements recorded |
-| `std.db` | 6 / F | Design required | No DB API/SQLite; spec 14 conflict; backend/packaging open |
-| `std.media` | 6 / F | Design required | No image/audio API; spec 14 conflict; codec/backend policy open |
+| `std.db` | 6 / F | Documented | In-memory and JSON-backed document database with tables, ids, queries, updates, deletes and JSON export; no SQL engine or driver backend; exercised by `stdlib-ext-foundations` |
+| `std.media` | 6 / F | Documented | RGBA images, pixel operations, PPM/BMP codecs, WAV encoding/decoding and sample inspection; exercised by `stdlib-ext-foundations` |
 
 
 ## Milestone: Four-backend feature and example parity increment
@@ -468,14 +467,23 @@ Completed on 24 December 2026:
 - Substantial `std.crypto`, `std.text`, `std.data`, `std.io`, `std.fs`,
   `std.time`, `std.sys`, `std.concurrent`, `std.net`, `std.reflect`,
   `std.debug`, `std.test`, `std.bench`, `std.db`, `std.media` and `std.gui`
-  foundations. Native trait declarations, static dispatch, default methods and
-  primitive protocol methods are supported; remaining native gaps stay `N001`.
+  foundations. Native lowers trait declarations, static dispatch, default
+  methods, primitive protocol methods, generic functions/types, `Result` and
+  throwing functions, collections/iterators, JSON, file I/O and the extended
+  standard-library foundations.
 - Bytecode format minor 6; examples 75 (73 runnable); feature conformance 28
-  cases. Interpreter/bytecode/fused pass every runnable example and feature
-  case; native passes 29/73 runnable examples and 11/28 feature cases with
-  documented `N001` for the remainder and zero mismatches.
+  cases. Interpreter, bytecode VM, fused VM and native pass every runnable
+  example and every feature case with exact output; the conformance inventory
+  has no remaining native `N001` cases (v0.7.0).
 
-Next milestone: native monomorphization and lowering for user generic types and
-generic functions, then native support for `Result`/throwing functions,
-`Map`/`Set`/iterators, JSON and file I/O modules, and platform-backed
-`std.gui`/`std.net`/`std.db` integrations.
+Completed v0.7.0 (24 December 2026): full native-backend lowering and parity,
+including generic monomorphization, class constructors, recursive payload
+enums, traits, collections, iterators, capabilities, data/text/time/system/CLI
+modules, regex, JSON, file streams and capability-driven I/O. The generated
+conformance inventory and website documentation are synchronized with the
+73/73 runnable-example and 28/28 feature results.
+
+Next milestone: platform-backed `std.gui` windowing/rendering, SQL or driver
+backends for `std.db`, async networking and scheduling, a collector for the
+native runtime, Unicode-aware native case mapping, and cross-target native
+execution in CI.
